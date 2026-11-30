@@ -10,8 +10,9 @@
 //! somewhere else. Each applied edit carries its inverse, which is the undo.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +26,8 @@ const ROOT: &str = "root";
 
 /// One change to the playlists.
 ///
-/// Tracks are named by `djmdContent.ID` and entries by `djmdSongPlaylist.ID`.
+/// Tracks are named by `djmdContent.ID`, never by entry: undoing a removal
+/// writes new entries, and an older undo must still find its tracks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Edit {
@@ -36,15 +38,15 @@ pub enum Edit {
         tracks: Vec<String>,
         before: Option<String>,
     },
-    /// Entries to tombstone.
-    Remove { playlist: String, entries: Vec<String> },
+    /// Every live entry of these tracks.
+    Remove { playlist: String, tracks: Vec<String> },
     /// Tracks put back at 1-based positions, duplicates kept. Undoes a `Remove`.
     Restore {
         playlist: String,
         slots: Vec<(usize, String)>,
     },
-    /// Every live entry, in its new order.
-    Order { playlist: String, entries: Vec<String> },
+    /// Every live track in its new order, a duplicated track once per entry.
+    Order { playlist: String, tracks: Vec<String> },
     Create { name: String, parent: Option<String> },
     /// Undoes a `Create`. Refused once the playlist holds tracks.
     Delete { playlist: String, uuid: String },
@@ -166,20 +168,6 @@ pub fn check_schema(db: &MasterDb) -> Result<()> {
     Ok(())
 }
 
-/// Remove every live entry of `tracks` from `playlist`.
-pub fn plan_remove(db: &MasterDb, playlist: &str, tracks: &[String]) -> Result<Edit> {
-    let wanted: HashSet<&str> = tracks.iter().map(String::as_str).collect();
-    let entries = live_entries(db, playlist)?
-        .into_iter()
-        .filter(|e| wanted.contains(e.content.as_str()))
-        .map(|e| e.id)
-        .collect();
-    Ok(Edit::Remove {
-        playlist: playlist.to_string(),
-        entries,
-    })
-}
-
 /// Move the first entry of each of `tracks`, keeping their relative order.
 pub fn plan_move(db: &MasterDb, playlist: &str, tracks: &[String], dest: Dest<'_>) -> Result<Edit> {
     let live = live_entries(db, playlist)?;
@@ -196,15 +184,15 @@ pub fn plan_move(db: &MasterDb, playlist: &str, tracks: &[String], dest: Dest<'_
         },
         Dest::Index(i) => i.min(rest.len()),
     };
-    let entries = rest[..at]
+    let tracks = rest[..at]
         .iter()
         .chain(&moved)
         .chain(&rest[at..])
-        .map(|e| e.id.clone())
+        .map(|e| e.content.clone())
         .collect();
     Ok(Edit::Order {
         playlist: playlist.to_string(),
-        entries,
+        tracks,
     })
 }
 
@@ -216,9 +204,9 @@ pub fn plan(db: &MasterDb, edit: &Edit) -> Result<Plan> {
             tracks,
             before,
         } => plan_insert(db, playlist, tracks, before.as_deref()),
-        Edit::Remove { playlist, entries } => plan_drop(db, playlist, entries),
+        Edit::Remove { playlist, tracks } => plan_drop(db, playlist, tracks),
         Edit::Restore { playlist, slots } => plan_restore(db, playlist, slots),
-        Edit::Order { playlist, entries } => plan_order(db, playlist, entries),
+        Edit::Order { playlist, tracks } => plan_order(db, playlist, tracks),
         Edit::Create { name, parent } => plan_create(db, name, parent.as_deref()),
         Edit::Delete { playlist, uuid } => plan_delete(db, playlist, uuid),
     }
@@ -390,9 +378,7 @@ enum Slot<'a> {
 }
 
 /// Number `order` 1..n: renumber old entries that moved, insert new ones.
-/// Returns the new entries' IDs.
-fn number(playlist: &str, order: &[Slot<'_>], writes: &mut Vec<Write>) -> Vec<String> {
-    let mut created = Vec::new();
+fn number(playlist: &str, order: &[Slot<'_>], writes: &mut Vec<Write>) {
     for (i, slot) in order.iter().enumerate() {
         let track_no = i as i64 + 1;
         match slot {
@@ -402,10 +388,8 @@ fn number(playlist: &str, order: &[Slot<'_>], writes: &mut Vec<Write>) -> Vec<St
                 track_no,
             }),
             Slot::New(content) => {
-                let id = uuid::Uuid::new_v4().to_string();
-                created.push(id.clone());
                 writes.push(Write::NewEntry {
-                    id,
+                    id: uuid::Uuid::new_v4().to_string(),
                     uuid: uuid::Uuid::new_v4().to_string(),
                     playlist: playlist.to_string(),
                     content: content.clone(),
@@ -414,7 +398,6 @@ fn number(playlist: &str, order: &[Slot<'_>], writes: &mut Vec<Write>) -> Vec<St
             }
         }
     }
-    created
 }
 
 /// "Artist — Title" for each track that exists, live or not.
@@ -497,11 +480,9 @@ fn plan_insert(db: &MasterDb, playlist: &str, wanted: &[String], before: Option<
         .chain(live[at..].iter().map(Slot::Old))
         .collect();
     let mut writes = Vec::new();
-    let created = if adding.is_empty() {
-        Vec::new()
-    } else {
-        number(playlist, &order, &mut writes)
-    };
+    if !adding.is_empty() {
+        number(playlist, &order, &mut writes);
+    }
 
     let mut summary = if adding.is_empty() {
         format!("Nothing to add to {path}")
@@ -519,36 +500,37 @@ fn plan_insert(db: &MasterDb, playlist: &str, wanted: &[String], before: Option<
         lines,
         inverse: Edit::Remove {
             playlist: playlist.to_string(),
-            entries: created,
+            tracks: adding,
         },
         created: None,
         writes,
     })
 }
 
-fn plan_drop(db: &MasterDb, playlist: &str, entries: &[String]) -> Result<Plan> {
+fn plan_drop(db: &MasterDb, playlist: &str, wanted: &[String]) -> Result<Plan> {
     let path = editable(db, playlist)?;
     let live = live_entries(db, playlist)?;
-    let dropping: HashSet<&str> = entries.iter().map(String::as_str).collect();
-    let live_ids: HashSet<&str> = live.iter().map(|e| e.id.as_str()).collect();
-    if let Some(stale) = dropping.iter().find(|e| !live_ids.contains(*e)) {
-        bail!("entry {stale} is no longer in {path}; nothing was changed");
+    let dropping: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+    let present: HashSet<&str> = live.iter().map(|e| e.content.as_str()).collect();
+    if let Some(stale) = dropping.iter().find(|c| !present.contains(*c)) {
+        let name = labels(db, [stale.to_string()])?.remove(*stale).unwrap_or_else(|| format!("track {stale}"));
+        bail!("{name} is no longer in {path}; nothing was changed");
     }
 
     let mut writes: Vec<Write> = live
         .iter()
-        .filter(|e| dropping.contains(e.id.as_str()))
+        .filter(|e| dropping.contains(e.content.as_str()))
         .map(|e| Write::DropEntry { id: e.id.clone() })
         .collect();
     let slots: Vec<(usize, String)> = live
         .iter()
         .enumerate()
-        .filter(|(_, e)| dropping.contains(e.id.as_str()))
+        .filter(|(_, e)| dropping.contains(e.content.as_str()))
         .map(|(i, e)| (i + 1, e.content.clone()))
         .collect();
     let order: Vec<Slot<'_>> = live
         .iter()
-        .filter(|e| !dropping.contains(e.id.as_str()))
+        .filter(|e| !dropping.contains(e.content.as_str()))
         .map(Slot::Old)
         .collect();
     if !writes.is_empty() {
@@ -587,7 +569,7 @@ fn plan_restore(db: &MasterDb, playlist: &str, slots: &[(usize, String)]) -> Res
 
     let mut order: Vec<Slot<'_>> = live.iter().map(Slot::Old).collect();
     let mut lines = Vec::new();
-    let mut restored = 0;
+    let mut restored: Vec<String> = Vec::new();
     for (pos, content) in &sorted {
         let name = names.get(content).cloned().unwrap_or_else(|| format!("track {content}"));
         if !live_track(db, content)? {
@@ -596,55 +578,61 @@ fn plan_restore(db: &MasterDb, playlist: &str, slots: &[(usize, String)]) -> Res
         }
         order.insert(pos.saturating_sub(1).min(order.len()), Slot::New(content.clone()));
         lines.push(format!("  + {name}"));
-        restored += 1;
+        if !restored.contains(content) {
+            restored.push(content.clone());
+        }
     }
     let mut writes = Vec::new();
-    let created = if restored == 0 {
-        Vec::new()
-    } else {
-        number(playlist, &order, &mut writes)
-    };
+    if !restored.is_empty() {
+        number(playlist, &order, &mut writes);
+    }
     Ok(Plan {
-        summary: format!("Put {} back in {path}", tracks(restored)),
+        summary: format!("Put {} back in {path}", tracks(restored.len())),
         lines,
         inverse: Edit::Remove {
             playlist: playlist.to_string(),
-            entries: created,
+            tracks: restored,
         },
         created: None,
         writes,
     })
 }
 
-fn plan_order(db: &MasterDb, playlist: &str, entries: &[String]) -> Result<Plan> {
+fn plan_order(db: &MasterDb, playlist: &str, wanted: &[String]) -> Result<Plan> {
     let path = editable(db, playlist)?;
     let live = live_entries(db, playlist)?;
-    let by_id: HashMap<&str, &Entry> = live.iter().map(|e| (e.id.as_str(), e)).collect();
-    let unique: HashSet<&str> = entries.iter().map(String::as_str).collect();
-    if entries.len() != live.len() || unique.len() != live.len() || !unique.iter().all(|e| by_id.contains_key(e)) {
-        bail!("{path} has changed since this order was worked out; nothing was changed");
+    // Each track's entries in their current order; a duplicated track's
+    // copies keep their relative order.
+    let mut queues: HashMap<&str, std::collections::VecDeque<(usize, &Entry)>> = HashMap::new();
+    for (i, e) in live.iter().enumerate() {
+        queues.entry(e.content.as_str()).or_default().push_back((i, e));
+    }
+    let stale = || anyhow!("{path} has changed since this order was worked out; nothing was changed");
+    let mut placed: Vec<(usize, &Entry)> = Vec::with_capacity(wanted.len());
+    for c in wanted {
+        placed.push(queues.get_mut(c.as_str()).and_then(|q| q.pop_front()).ok_or_else(stale)?);
+    }
+    if placed.len() != live.len() {
+        return Err(stale());
     }
 
-    let order: Vec<Slot<'_>> = entries.iter().map(|e| Slot::Old(by_id[e.as_str()])).collect();
+    let order: Vec<Slot<'_>> = placed.iter().map(|(_, e)| Slot::Old(e)).collect();
     let mut writes = Vec::new();
     number(playlist, &order, &mut writes);
 
     let names = labels(db, live.iter().map(|e| e.content.clone()))?;
-    let was_at: HashMap<&str, usize> = live.iter().enumerate().map(|(i, e)| (e.id.as_str(), i)).collect();
-    let lines = entries
+    let lines = placed
         .iter()
         .enumerate()
-        .filter_map(|(i, id)| {
-            let was = was_at[id.as_str()];
-            (was != i).then(|| {
-                let c = &by_id[id.as_str()].content;
-                format!(
-                    "  {:>4} → {:<4} {}",
-                    was + 1,
-                    i + 1,
-                    names.get(c).cloned().unwrap_or_else(|| format!("track {c}"))
-                )
-            })
+        .filter(|(i, (was, _))| was != i)
+        .map(|(i, (was, e))| {
+            let c = &e.content;
+            format!(
+                "  {:>4} → {:<4} {}",
+                was + 1,
+                i + 1,
+                names.get(c).cloned().unwrap_or_else(|| format!("track {c}"))
+            )
         })
         .collect();
     let summary = if writes.is_empty() {
@@ -657,7 +645,7 @@ fn plan_order(db: &MasterDb, playlist: &str, entries: &[String]) -> Result<Plan>
         lines,
         inverse: Edit::Order {
             playlist: playlist.to_string(),
-            entries: live.iter().map(|e| e.id.clone()).collect(),
+            tracks: live.iter().map(|e| e.content.clone()).collect(),
         },
         created: None,
         writes,
@@ -759,6 +747,63 @@ fn plan_delete(db: &MasterDb, playlist: &str, uuid: &str) -> Result<Plan> {
     })
 }
 
+/// What a CLI edit changed, written beside its backup so `undo` can reverse it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Note {
+    pub summary: String,
+    pub inverse: Edit,
+    pub edited_at: String,
+    pub backup: String,
+    #[serde(default)]
+    pub undone_at: Option<String>,
+}
+
+fn note_path(backup: &Path) -> PathBuf {
+    let mut name = backup.file_name().unwrap_or_default().to_os_string();
+    name.push(".playlist.json");
+    backup.with_file_name(name)
+}
+
+/// Record `plan`'s inverse beside `backup`.
+pub fn write_note(backup: &Path, plan: &Plan) -> Result<PathBuf> {
+    let note = Note {
+        summary: plan.summary.clone(),
+        inverse: plan.inverse.clone(),
+        edited_at: now_db_string(),
+        backup: backup.to_string_lossy().into_owned(),
+        undone_at: None,
+    };
+    let path = note_path(backup);
+    std::fs::write(&path, serde_json::to_vec_pretty(&note)?)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+/// The newest note in `dir` not yet undone.
+pub fn latest_note(dir: &Path) -> Result<(PathBuf, Note)> {
+    let mut newest: Option<(PathBuf, Note)> = None;
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        if !path.to_string_lossy().ends_with(".playlist.json") {
+            continue;
+        }
+        let note: Note = serde_json::from_slice(&std::fs::read(&path)?)
+            .with_context(|| format!("reading {}", path.display()))?;
+        // Backup names are stamped in order, which breaks a same-millisecond tie.
+        let key = |n: &Note| (n.edited_at.clone(), n.backup.clone());
+        if note.undone_at.is_none() && newest.as_ref().is_none_or(|(_, n)| key(&note) > key(n)) {
+            newest = Some((path, note));
+        }
+    }
+    newest.ok_or_else(|| anyhow!("no playlist edit to undo"))
+}
+
+/// Stamp a note undone, so the next `undo` takes the one before it.
+pub fn mark_undone(path: &Path, mut note: Note) -> Result<()> {
+    note.undone_at = Some(now_db_string());
+    std::fs::write(path, serde_json::to_vec_pretty(&note)?).with_context(|| format!("writing {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -837,6 +882,13 @@ mod tests {
         }
     }
 
+    fn remove(playlist: &str, tracks: &[&str]) -> Edit {
+        Edit::Remove {
+            playlist: playlist.into(),
+            tracks: ids(tracks),
+        }
+    }
+
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -900,7 +952,7 @@ mod tests {
     #[test]
     fn remove_tombstones_and_renumbers_the_rest() {
         let db = db();
-        let edit = plan_remove(&db, "p", &ids(&["t2"])).unwrap();
+        let edit = remove("p", &["t2"]);
         apply(&db, &edit).unwrap();
         assert_eq!(live(&db, "p"), [("t1".into(), 1), ("t3".into(), 2)]);
         let (deleted, track_no): (i64, i64) = db
@@ -928,7 +980,7 @@ mod tests {
             )
             .unwrap();
         let before = live(&db, "p");
-        let plan = apply(&db, &plan_remove(&db, "p", &ids(&["t1"])).unwrap()).unwrap();
+        let plan = apply(&db, &remove("p", &["t1"])).unwrap();
         assert_eq!(plan.summary, "Removed 1 track from Gigs/Warmup");
         assert_eq!(contents(&db, "p"), ["t2", "t3", "t5"]);
         apply(&db, &plan.inverse).unwrap();
@@ -940,7 +992,7 @@ mod tests {
         let edits = |db: &MasterDb| {
             vec![
                 insert("p", &["t4", "t5"], Some("t2")),
-                plan_remove(db, "p", &ids(&["t1", "t3"])).unwrap(),
+                remove("p", &["t1", "t3"]),
                 plan_move(db, "p", &ids(&["t3"]), Dest::Index(0)).unwrap(),
                 Edit::Create {
                     name: "New".into(),
@@ -960,6 +1012,46 @@ mod tests {
             let after: Vec<String> = crate::playlists::tree(&db).unwrap().into_iter().map(|n| n.id).collect();
             assert_eq!(after, tree, "{edit:?}");
         }
+    }
+
+    #[test]
+    fn undoing_a_chain_of_edits_newest_first_restores_everything() {
+        let db = db();
+        let before = live(&db, "p");
+        let tree: Vec<String> = crate::playlists::tree(&db).unwrap().into_iter().map(|n| n.id).collect();
+        let mut inverses = Vec::new();
+        let made = apply(
+            &db,
+            &Edit::Create {
+                name: "Chain".into(),
+                parent: None,
+            },
+        )
+        .unwrap();
+        let new = made.created.clone().unwrap();
+        inverses.push(made.inverse);
+        let steps = [
+            insert("p", &["t4", "t5"], None),
+            insert("p", &["t1", "t4"], Some("t2")),
+            plan_move(&db, "p", &ids(&["t1"]), Dest::Index(3)).unwrap(),
+            remove("p", &["t2", "t4"]),
+            insert(&new, &["t3"], None),
+            remove(&new, &["t3"]),
+        ];
+        for step in steps {
+            // Planned against the state the previous steps left.
+            let step = match step {
+                Edit::Order { .. } => plan_move(&db, "p", &ids(&["t1"]), Dest::Index(3)).unwrap(),
+                other => other,
+            };
+            inverses.push(apply(&db, &step).unwrap().inverse);
+        }
+        for inverse in inverses.iter().rev() {
+            apply(&db, inverse).unwrap_or_else(|e| panic!("{inverse:?}: {e}"));
+        }
+        assert_eq!(live(&db, "p"), before);
+        let after: Vec<String> = crate::playlists::tree(&db).unwrap().into_iter().map(|n| n.id).collect();
+        assert_eq!(after, tree);
     }
 
     #[test]
@@ -995,8 +1087,8 @@ mod tests {
     #[test]
     fn a_stale_remove_is_refused_whole() {
         let db = db();
-        let edit = plan_remove(&db, "p", &ids(&["t1", "t2"])).unwrap();
-        apply(&db, &plan_remove(&db, "p", &ids(&["t2"])).unwrap()).unwrap();
+        let edit = remove("p", &["t1", "t2"]);
+        apply(&db, &remove("p", &["t2"])).unwrap();
         assert!(apply(&db, &edit).is_err());
         assert_eq!(contents(&db, "p"), ["t1", "t3"]);
     }
@@ -1163,6 +1255,29 @@ mod tests {
         let err = apply(&db, &insert("p", &["t5"], None)).unwrap_err().to_string();
         assert!(err.contains("djmdSongPlaylist has no usn"), "{err}");
         assert_eq!(db.read_local_usn().unwrap(), 10);
+    }
+
+    #[test]
+    fn undo_takes_the_newest_note_not_yet_undone() {
+        let db = db();
+        let dir = std::env::temp_dir().join(format!("rr-playlist-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = apply(&db, &insert("p", &["t4"], None)).unwrap();
+        write_note(&dir.join("master.db.1.bak"), &first).unwrap();
+        let second = apply(&db, &insert("p", &["t5"], None)).unwrap();
+        write_note(&dir.join("master.db.2.bak"), &second).unwrap();
+
+        let (path, note) = latest_note(&dir).unwrap();
+        assert_eq!(note.inverse, second.inverse);
+        apply(&db, &note.inverse).unwrap();
+        mark_undone(&path, note).unwrap();
+        let (path, note) = latest_note(&dir).unwrap();
+        assert_eq!(note.inverse, first.inverse);
+        apply(&db, &note.inverse).unwrap();
+        mark_undone(&path, note).unwrap();
+        assert!(latest_note(&dir).is_err());
+        assert_eq!(contents(&db, "p"), ["t1", "t2", "t3"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

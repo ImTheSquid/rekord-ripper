@@ -32,6 +32,63 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum PlaylistCmd {
+    /// Add the tracks QUERY picks, skipping any already in the playlist.
+    Add {
+        playlist: String,
+        /// Insert at this 1-based position instead of at the end.
+        #[arg(long)]
+        at: Option<usize>,
+        #[command(flatten)]
+        write: WriteArgs,
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Remove the tracks QUERY picks from the playlist.
+    Remove {
+        playlist: String,
+        #[command(flatten)]
+        write: WriteArgs,
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Move the tracks QUERY picks to a 1-based position, keeping their order.
+    Move {
+        playlist: String,
+        #[arg(long)]
+        to: usize,
+        #[command(flatten)]
+        write: WriteArgs,
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Create an empty playlist.
+    Create {
+        name: String,
+        /// The folder to create it in. Top level when omitted.
+        #[arg(long = "in")]
+        folder: Option<String>,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Reverse the most recent playlist edit made here, then the one before.
+    Undo {
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+}
+
+#[derive(clap::Args)]
+struct WriteArgs {
+    /// Actually write to master.db. Without this, prints the change.
+    #[arg(long)]
+    apply: bool,
+    /// Skip the confirmation prompt.
+    #[arg(short = 'y', long)]
+    yes: bool,
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Dump analysis state for tracks. With no query, lists every track.
     ///
@@ -460,6 +517,17 @@ enum Cmd {
         undo: bool,
     },
 
+    /// Add tracks to a rekordbox playlist, remove or reorder them, or create
+    /// a playlist. Default = dry-run.
+    ///
+    /// PLAYLIST is the playlist's ID, its path (`"gigs/warmup"`), or its name
+    /// when no other playlist shares it. QUERY is the search `dump` takes, or
+    /// track IDs. Put a query with a leading `-` after `--`.
+    Playlist {
+        #[command(subcommand)]
+        cmd: PlaylistCmd,
+    },
+
     /// Compare two audio files by fingerprint and print the raw numbers.
     ///
     /// This is the calibration tool. The accept thresholds shipped in config are
@@ -649,6 +717,7 @@ fn main() -> Result<()> {
             yes,
             undo,
         )?,
+        Cmd::Playlist { cmd } => run_playlist(db.as_mut().expect("playlist needs the db"), safety, cmd)?,
         Cmd::Fp { a, b, secs } => {
             let cfg = Config::load(&config_path)?;
             run_fp(&a, &b, secs.unwrap_or(cfg.fingerprint.window_secs), &cfg)?
@@ -2203,6 +2272,116 @@ fn run_relink(
     Ok(())
 }
 
+fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Result<()> {
+    use owo_colors::OwoColorize;
+    use rekord_ripper::playlist_edit::{self as edit, Dest, Edit};
+    use rekord_ripper::{playlists, select};
+
+    // A playlist that holds tracks; folders and smart lists are refused by
+    // the edit itself, with the path in the message.
+    let target = |db: &MasterDb, spec: &str| playlists::resolve(db, spec).map(|n| n.id);
+    let pick = |db: &MasterDb, query: &[String], within: Option<&[String]>| -> Result<Vec<String>> {
+        Ok(select::pick(db, &query::join_argv(query), within)?
+            .into_iter()
+            .map(|h| h.id)
+            .collect())
+    };
+
+    let (edit, write) = match cmd {
+        PlaylistCmd::Undo { write } => {
+            let (note_path, note) = edit::latest_note(&paths::backup_dir()?)?;
+            println!("undoing: {} ({})", note.summary, note.edited_at);
+            println!("  {}", format!("note: {}", note_path.display()).dimmed());
+            let inverse = note.inverse.clone();
+            let plan = edit::plan(db, &inverse)?;
+            return finish(db, safety, &inverse, &plan, write, Some((note_path, note)));
+        }
+        PlaylistCmd::Add {
+            playlist,
+            at,
+            write,
+            query,
+        } => {
+            let id = target(db, &playlist)?;
+            let tracks = pick(db, &query, None)?;
+            let before = match at {
+                Some(n) => playlists::members(db, &id)?.get(n.saturating_sub(1)).cloned(),
+                None => None,
+            };
+            (
+                Edit::Insert {
+                    playlist: id,
+                    tracks,
+                    before,
+                },
+                write,
+            )
+        }
+        PlaylistCmd::Remove { playlist, write, query } => {
+            let id = target(db, &playlist)?;
+            let tracks = pick(db, &query, Some(&playlists::members(db, &id)?))?;
+            (Edit::Remove { playlist: id, tracks }, write)
+        }
+        PlaylistCmd::Move {
+            playlist,
+            to,
+            write,
+            query,
+        } => {
+            let id = target(db, &playlist)?;
+            let tracks = pick(db, &query, Some(&playlists::members(db, &id)?))?;
+            (edit::plan_move(db, &id, &tracks, Dest::Index(to.saturating_sub(1)))?, write)
+        }
+        PlaylistCmd::Create { name, folder, write } => {
+            let parent = match folder {
+                Some(f) => Some(target(db, &f)?),
+                None => None,
+            };
+            (Edit::Create { name, parent }, write)
+        }
+    };
+    let plan = edit::plan(db, &edit)?;
+    return finish(db, safety, &edit, &plan, write, None);
+
+    fn finish(
+        db: &mut MasterDb,
+        safety: SafetyOpts,
+        edit: &Edit,
+        plan: &edit::Plan,
+        write: WriteArgs,
+        undoing: Option<(PathBuf, edit::Note)>,
+    ) -> Result<()> {
+        for line in &plan.lines {
+            println!("{line}");
+        }
+        if plan.is_noop() {
+            eprintln!("{} {}", "ok:".green(), plan.summary);
+            return Ok(());
+        }
+        if !write.apply {
+            eprintln!("{}. Dry-run; pass --apply to write.", plan.summary);
+            return Ok(());
+        }
+        if !write.yes && !confirm_stdin("write this to master.db?")? {
+            println!("cancelled.");
+            return Ok(());
+        }
+        db::safety_preflight(safety)?;
+        let backup = db.backup()?;
+        eprintln!("backed up to: {}", backup.display());
+        let applied = edit::apply(db, edit)?;
+        eprintln!("{} {}", "ok:".green(), applied.summary);
+        match undoing {
+            Some((path, note)) => edit::mark_undone(&path, note)?,
+            None => {
+                edit::write_note(&backup, &applied)?;
+                eprintln!("undo with {}.", "rekord-ripper playlist undo --apply".bold());
+            }
+        }
+        Ok(())
+    }
+}
+
 fn confirm_stdin(question: &str) -> Result<bool> {
     use std::io::{BufRead, Write};
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -2297,6 +2476,7 @@ fn needs_database(cmd: &Cmd) -> bool {
         | Cmd::Import { .. }
         | Cmd::Artwork { .. }
         | Cmd::Relink { .. }
+        | Cmd::Playlist { .. }
         | Cmd::Repair { .. } => true,
     }
 }
