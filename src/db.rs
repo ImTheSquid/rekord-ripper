@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Result, anyhow, bail};
 use flate2::read::ZlibDecoder;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 // Obfuscated SQLCipher key for rekordbox 6.x and 7.x `master.db`, byte-identical
 // to the constants pyrekordbox ships. Deobfuscation: base85-decode -> XOR with
@@ -103,6 +103,21 @@ impl MasterDb {
             bail!("localUpdateCount row missing or updated {n} rows");
         }
         Ok(())
+    }
+
+    /// An `ID` from `generate` that no row of `table` uses, tombstones included.
+    ///
+    /// `table` is interpolated: callers pass their own constants.
+    pub(crate) fn unused_id(&self, table: &str, mut generate: impl FnMut() -> String) -> Result<String> {
+        let sql = format!("SELECT 1 FROM {table} WHERE ID = ?1");
+        for _ in 0..64 {
+            let candidate = generate();
+            let taken = self.conn.query_row(&sql, params![candidate], |_| Ok(())).optional()?;
+            if taken.is_none() {
+                return Ok(candidate);
+            }
+        }
+        bail!("could not find an unused {table}.ID after 64 tries")
     }
 
     /// Copy `master.db` (+ wal/shm sidecars if present) into our data dir.

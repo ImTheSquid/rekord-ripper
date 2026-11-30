@@ -47,6 +47,14 @@ pub fn blobs_by_track(db: &MasterDb) -> Result<HashMap<String, String>> {
 
 /// Every live playlist's folder-qualified path, lowercased, by playlist ID.
 pub(crate) fn paths_by_id(db: &MasterDb) -> Result<HashMap<String, String>> {
+    Ok(names_by_id(db)?
+        .into_iter()
+        .map(|(id, path)| (id, path.to_lowercase()))
+        .collect())
+}
+
+/// Every live playlist's folder-qualified path as rekordbox shows it, by ID.
+pub fn names_by_id(db: &MasterDb) -> Result<HashMap<String, String>> {
     let mut stmt = db.conn.prepare(
         "SELECT ID, Name, ParentID FROM djmdPlaylist
          WHERE rb_local_deleted = 0 OR rb_local_deleted IS NULL",
@@ -69,8 +77,8 @@ pub(crate) fn paths_by_id(db: &MasterDb) -> Result<HashMap<String, String>> {
         .collect())
 }
 
-/// `"folder/sub/name"`, lowercased. Depth-capped, so a `ParentID` cycle in a
-/// synced database cannot hang the load.
+/// `"folder/sub/name"`. Depth-capped, so a `ParentID` cycle in a synced
+/// database cannot hang the load.
 fn path_of(nodes: &HashMap<String, (String, Option<String>)>, id: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let mut cur = id;
@@ -85,7 +93,7 @@ fn path_of(nodes: &HashMap<String, (String, Option<String>)>, id: &str) -> Strin
         }
     }
     parts.reverse();
-    parts.join("/").to_lowercase()
+    parts.join("/")
 }
 
 /// One entry in rekordbox's playlist sidebar.
@@ -174,6 +182,47 @@ pub fn members(db: &MasterDb, id: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The one live playlist or folder `spec` names: its ID, its folder-qualified
+/// path, or its bare name, case-insensitively. Several matches is an error that
+/// lists them.
+pub fn resolve(db: &MasterDb, spec: &str) -> Result<PlaylistNode> {
+    let nodes = tree(db)?;
+    let names = names_by_id(db)?;
+    let want = spec.trim().trim_matches('/').to_lowercase();
+    let found: Vec<&PlaylistNode> = nodes
+        .iter()
+        .filter(|n| {
+            n.id == spec.trim()
+                || names.get(&n.id).is_some_and(|p| p.to_lowercase() == want)
+                || n.name.to_lowercase() == want
+        })
+        .collect();
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => anyhow::bail!("no playlist or folder is called {spec:?}"),
+        many => {
+            let list: Vec<String> = many
+                .iter()
+                .map(|n| {
+                    let kind = if n.folder {
+                        "  [folder]"
+                    } else if n.smart {
+                        "  [smart]"
+                    } else {
+                        ""
+                    };
+                    format!("  {}  {}{kind}", n.id, names.get(&n.id).map_or("", String::as_str))
+                })
+                .collect();
+            anyhow::bail!(
+                "{spec:?} names {} playlists; give the path or the ID:\n{}",
+                many.len(),
+                list.join("\n")
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +277,27 @@ mod tests {
     fn a_playlist_lists_its_tracks_in_order() {
         assert_eq!(members(&db(), "a").unwrap(), ["t1", "t2"]);
         assert_eq!(members(&db(), "b").unwrap(), ["t1", "t3"], "deleted entries are skipped");
+    }
+
+    #[test]
+    fn resolve_takes_an_id_a_path_or_a_unique_name() {
+        let db = db();
+        assert_eq!(resolve(&db, "a").unwrap().id, "a");
+        assert_eq!(resolve(&db, "gigs/warmup").unwrap().id, "a");
+        assert_eq!(resolve(&db, "PEAK").unwrap().id, "b");
+        assert!(resolve(&db, "Gone").is_err(), "deleted playlists are not found");
+        assert!(resolve(&db, "nothing").is_err());
+    }
+
+    #[test]
+    fn resolve_lists_every_candidate_when_a_name_is_shared() {
+        let db = db();
+        db.conn
+            .execute("INSERT INTO djmdPlaylist VALUES ('w', 5, 'Warmup', 0, 'root', '', 0)", [])
+            .unwrap();
+        let err = resolve(&db, "warmup").unwrap_err().to_string();
+        assert!(err.contains("Gigs/Warmup") && err.contains("  w  Warmup"), "{err}");
+        assert_eq!(resolve(&db, "gigs/warmup").unwrap().id, "a", "a full path still resolves");
     }
 
     #[test]

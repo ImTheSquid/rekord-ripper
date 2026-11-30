@@ -1,0 +1,1177 @@
+//! Add, remove and reorder playlist entries, and create playlists.
+//!
+//! Writes what rekordbox itself leaves in `master.db`: an entry's `ID` and
+//! `UUID` are two uuid4s, live entries are numbered 1..n without gaps, and a
+//! removed entry is tombstoned (`rb_local_deleted = 1`) keeping its `TrackNo`.
+//! Every changed row gets its own USN, so sync pushes it.
+//!
+//! An [`Edit`] is planned against the current rows and applied in one
+//! transaction that re-plans first, so a stale edit fails rather than landing
+//! somewhere else. Each applied edit carries its inverse, which is the undo.
+
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{Result, bail};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::random_numeric_id;
+use crate::db::{MasterDb, now_db_string};
+
+/// `djmdPlaylist.Attribute` for a folder.
+const FOLDER: i64 = 1;
+/// `djmdPlaylist.ParentID` at the top level.
+const ROOT: &str = "root";
+
+/// One change to the playlists.
+///
+/// Tracks are named by `djmdContent.ID` and entries by `djmdSongPlaylist.ID`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Edit {
+    /// Tracks not already in the playlist, placed before `before`'s first
+    /// entry, or at the end.
+    Insert {
+        playlist: String,
+        tracks: Vec<String>,
+        before: Option<String>,
+    },
+    /// Entries to tombstone.
+    Remove { playlist: String, entries: Vec<String> },
+    /// Tracks put back at 1-based positions, duplicates kept. Undoes a `Remove`.
+    Restore {
+        playlist: String,
+        slots: Vec<(usize, String)>,
+    },
+    /// Every live entry, in its new order.
+    Order { playlist: String, entries: Vec<String> },
+    Create { name: String, parent: Option<String> },
+    /// Undoes a `Create`. Refused once the playlist holds tracks.
+    Delete { playlist: String, uuid: String },
+}
+
+impl Edit {
+    /// The playlist this edits, or the folder a `Create` goes into.
+    pub fn playlist(&self) -> Option<&str> {
+        match self {
+            Edit::Insert { playlist, .. }
+            | Edit::Remove { playlist, .. }
+            | Edit::Restore { playlist, .. }
+            | Edit::Order { playlist, .. }
+            | Edit::Delete { playlist, .. } => Some(playlist),
+            Edit::Create { parent, .. } => parent.as_deref(),
+        }
+    }
+}
+
+/// Where `plan_move` puts the tracks.
+pub enum Dest<'a> {
+    /// Before this track's first entry; `None` is the end.
+    Before(Option<&'a str>),
+    /// 0-based position among the tracks not being moved.
+    Index(usize),
+}
+
+/// What an edit will write, worked out against the current rows.
+#[derive(Debug)]
+pub struct Plan {
+    /// One line, for a notice.
+    pub summary: String,
+    /// One line per track touched or skipped, for the CLI.
+    pub lines: Vec<String>,
+    pub inverse: Edit,
+    /// The new playlist's ID, for a `Create`.
+    pub created: Option<String>,
+    writes: Vec<Write>,
+}
+
+impl Plan {
+    pub fn is_noop(&self) -> bool {
+        self.writes.is_empty()
+    }
+}
+
+#[derive(Debug)]
+enum Write {
+    NewEntry {
+        id: String,
+        uuid: String,
+        playlist: String,
+        content: String,
+        track_no: i64,
+    },
+    TrackNo { id: String, track_no: i64 },
+    DropEntry { id: String },
+    NewPlaylist {
+        id: String,
+        uuid: String,
+        name: String,
+        parent: String,
+        seq: i64,
+    },
+    Seq { id: String, seq: i64 },
+    DropPlaylist { id: String },
+}
+
+const ENTRY_COLUMNS: &[&str] = &[
+    "ID",
+    "PlaylistID",
+    "ContentID",
+    "TrackNo",
+    "UUID",
+    "rb_data_status",
+    "rb_local_data_status",
+    "rb_local_deleted",
+    "rb_local_synced",
+    "usn",
+    "rb_local_usn",
+    "created_at",
+    "updated_at",
+];
+
+const PLAYLIST_COLUMNS: &[&str] = &[
+    "ID",
+    "Seq",
+    "Name",
+    "ImagePath",
+    "Attribute",
+    "ParentID",
+    "SmartList",
+    "UUID",
+    "rb_data_status",
+    "rb_local_data_status",
+    "rb_local_deleted",
+    "rb_local_synced",
+    "usn",
+    "rb_local_usn",
+    "created_at",
+    "updated_at",
+];
+
+/// Refuse a database whose playlist tables lack a column this module writes.
+pub fn check_schema(db: &MasterDb) -> Result<()> {
+    let mut problems = Vec::new();
+    for (table, wanted) in [("djmdSongPlaylist", ENTRY_COLUMNS), ("djmdPlaylist", PLAYLIST_COLUMNS)] {
+        let missing = crate::import::missing_columns(db, table, wanted)?;
+        if !missing.is_empty() {
+            problems.push(format!("{table} has no {}", missing.join(", ")));
+        }
+    }
+    if !problems.is_empty() {
+        bail!(
+            "this rekordbox database's schema is not the one playlist editing was written against: {}",
+            problems.join("; ")
+        );
+    }
+    Ok(())
+}
+
+/// Remove every live entry of `tracks` from `playlist`.
+pub fn plan_remove(db: &MasterDb, playlist: &str, tracks: &[String]) -> Result<Edit> {
+    let wanted: HashSet<&str> = tracks.iter().map(String::as_str).collect();
+    let entries = live_entries(db, playlist)?
+        .into_iter()
+        .filter(|e| wanted.contains(e.content.as_str()))
+        .map(|e| e.id)
+        .collect();
+    Ok(Edit::Remove {
+        playlist: playlist.to_string(),
+        entries,
+    })
+}
+
+/// Move the first entry of each of `tracks`, keeping their relative order.
+pub fn plan_move(db: &MasterDb, playlist: &str, tracks: &[String], dest: Dest<'_>) -> Result<Edit> {
+    let live = live_entries(db, playlist)?;
+    let wanted: HashSet<&str> = tracks.iter().map(String::as_str).collect();
+    let mut taken = HashSet::new();
+    let (moved, rest): (Vec<&Entry>, Vec<&Entry>) = live
+        .iter()
+        .partition(|e| wanted.contains(e.content.as_str()) && taken.insert(e.content.as_str()));
+    let at = match dest {
+        Dest::Before(None) => rest.len(),
+        Dest::Before(Some(before)) => match rest.iter().position(|e| e.content == before) {
+            Some(i) => i,
+            None => bail!("track {before} is not in the playlist, or is one of the tracks being moved"),
+        },
+        Dest::Index(i) => i.min(rest.len()),
+    };
+    let entries = rest[..at]
+        .iter()
+        .chain(&moved)
+        .chain(&rest[at..])
+        .map(|e| e.id.clone())
+        .collect();
+    Ok(Edit::Order {
+        playlist: playlist.to_string(),
+        entries,
+    })
+}
+
+/// Work out what `edit` writes, without writing it.
+pub fn plan(db: &MasterDb, edit: &Edit) -> Result<Plan> {
+    match edit {
+        Edit::Insert {
+            playlist,
+            tracks,
+            before,
+        } => plan_insert(db, playlist, tracks, before.as_deref()),
+        Edit::Remove { playlist, entries } => plan_drop(db, playlist, entries),
+        Edit::Restore { playlist, slots } => plan_restore(db, playlist, slots),
+        Edit::Order { playlist, entries } => plan_order(db, playlist, entries),
+        Edit::Create { name, parent } => plan_create(db, name, parent.as_deref()),
+        Edit::Delete { playlist, uuid } => plan_delete(db, playlist, uuid),
+    }
+}
+
+/// Re-plan `edit` against the rows as they are now and write it, in one
+/// transaction. The caller takes the backup and runs the rekordbox preflight.
+pub fn apply(db: &MasterDb, edit: &Edit) -> Result<Plan> {
+    check_schema(db)?;
+    // Immediate, so nothing changes between reading the rows and the USN and
+    // writing them.
+    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate)?;
+    let plan = plan(db, edit)?;
+    if plan.is_noop() {
+        return Ok(plan);
+    }
+    let now = now_db_string();
+    let mut usn = db.read_local_usn()?;
+    for w in &plan.writes {
+        usn += 1;
+        write(&tx, w, usn, &now)?;
+    }
+    db.write_local_usn(usn)?;
+    tx.commit()?;
+    Ok(plan)
+}
+
+fn write(tx: &Transaction<'_>, w: &Write, usn: i64, now: &str) -> Result<()> {
+    let changed = match w {
+        Write::NewEntry {
+            id,
+            uuid,
+            playlist,
+            content,
+            track_no,
+        } => tx.execute(
+            "INSERT INTO djmdSongPlaylist
+               (ID, PlaylistID, ContentID, TrackNo, UUID,
+                rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced,
+                usn, rb_local_usn, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 256, 0, 0, 0, NULL, ?6, ?7, ?7)",
+            params![id, playlist, content, track_no, uuid, usn, now],
+        )?,
+        Write::TrackNo { id, track_no } => tx.execute(
+            "UPDATE djmdSongPlaylist
+             SET TrackNo = ?2, rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            params![id, track_no, usn, now],
+        )?,
+        Write::DropEntry { id } => tx.execute(
+            "UPDATE djmdSongPlaylist
+             SET rb_local_deleted = 1, rb_local_synced = 0, rb_local_usn = ?2, updated_at = ?3
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            params![id, usn, now],
+        )?,
+        Write::NewPlaylist {
+            id,
+            uuid,
+            name,
+            parent,
+            seq,
+        } => tx.execute(
+            "INSERT INTO djmdPlaylist
+               (ID, Seq, Name, ImagePath, Attribute, ParentID, SmartList, UUID,
+                rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced,
+                usn, rb_local_usn, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, 0, ?4, NULL, ?5, 256, 0, 0, 0, NULL, ?6, ?7, ?7)",
+            params![id, seq, name, parent, uuid, usn, now],
+        )?,
+        Write::Seq { id, seq } => tx.execute(
+            "UPDATE djmdPlaylist
+             SET Seq = ?2, rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            params![id, seq, usn, now],
+        )?,
+        Write::DropPlaylist { id } => tx.execute(
+            "UPDATE djmdPlaylist
+             SET rb_local_deleted = 1, rb_local_synced = 0, rb_local_usn = ?2, updated_at = ?3
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            params![id, usn, now],
+        )?,
+    };
+    if changed != 1 {
+        bail!("expected to write one row for {w:?}, wrote {changed}; nothing was changed");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    id: String,
+    content: String,
+    track_no: Option<i64>,
+}
+
+/// Live entries in playlist order. `rowid` breaks a `TrackNo` tie.
+fn live_entries(db: &MasterDb, playlist: &str) -> Result<Vec<Entry>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT ID, ContentID, TrackNo FROM djmdSongPlaylist
+         WHERE PlaylistID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
+         ORDER BY TrackNo, rowid",
+    )?;
+    let rows = stmt
+        .query_map([playlist], |r| {
+            Ok(Entry {
+                id: r.get(0)?,
+                content: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                track_no: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+struct Node {
+    name: String,
+    attribute: Option<i64>,
+    smart: bool,
+    parent: String,
+    uuid: Option<String>,
+}
+
+fn live_node(db: &MasterDb, id: &str) -> Result<Option<Node>> {
+    Ok(db
+        .conn
+        .query_row(
+            "SELECT Name, Attribute, SmartList, ParentID, UUID FROM djmdPlaylist
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            [id],
+            |r| {
+                Ok(Node {
+                    name: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    attribute: r.get(1)?,
+                    smart: r.get::<_, Option<String>>(2)?.is_some_and(|s| !s.is_empty()),
+                    parent: r.get::<_, Option<String>>(3)?.unwrap_or_else(|| ROOT.to_string()),
+                    uuid: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// The path rekordbox shows for `id`, for messages.
+fn path(db: &MasterDb, id: &str) -> Result<String> {
+    Ok(crate::playlists::names_by_id(db)?
+        .remove(id)
+        .unwrap_or_else(|| id.to_string()))
+}
+
+/// A playlist that holds entries: live, not a folder, not smart.
+fn editable(db: &MasterDb, id: &str) -> Result<String> {
+    let Some(node) = live_node(db, id)? else {
+        bail!("playlist {id} is not in the library");
+    };
+    let path = path(db, id)?;
+    if node.attribute == Some(FOLDER) {
+        bail!("{path} is a folder; pick a playlist inside it");
+    }
+    if node.smart {
+        bail!("{path} is a smart playlist; rekordbox fills it from its rules");
+    }
+    Ok(path)
+}
+
+/// A slot in a playlist's new order.
+enum Slot<'a> {
+    Old(&'a Entry),
+    New(String),
+}
+
+/// Number `order` 1..n: renumber old entries that moved, insert new ones.
+/// Returns the new entries' IDs.
+fn number(playlist: &str, order: &[Slot<'_>], writes: &mut Vec<Write>) -> Vec<String> {
+    let mut created = Vec::new();
+    for (i, slot) in order.iter().enumerate() {
+        let track_no = i as i64 + 1;
+        match slot {
+            Slot::Old(e) if e.track_no == Some(track_no) => {}
+            Slot::Old(e) => writes.push(Write::TrackNo {
+                id: e.id.clone(),
+                track_no,
+            }),
+            Slot::New(content) => {
+                let id = uuid::Uuid::new_v4().to_string();
+                created.push(id.clone());
+                writes.push(Write::NewEntry {
+                    id,
+                    uuid: uuid::Uuid::new_v4().to_string(),
+                    playlist: playlist.to_string(),
+                    content: content.clone(),
+                    track_no,
+                });
+            }
+        }
+    }
+    created
+}
+
+/// "Artist — Title" for each track that exists, live or not.
+fn labels(db: &MasterDb, ids: impl IntoIterator<Item = String>) -> Result<HashMap<String, String>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT c.Title, a.Name FROM djmdContent c
+         LEFT JOIN djmdArtist a ON a.ID = c.ArtistID WHERE c.ID = ?1",
+    )?;
+    let mut out = HashMap::new();
+    for id in ids {
+        let found: Option<(Option<String>, Option<String>)> =
+            stmt.query_row([&id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((title, artist)) = found {
+            let title = title.unwrap_or_default();
+            let label = match artist.filter(|a| !a.is_empty()) {
+                Some(artist) => format!("{artist} — {title}"),
+                None => title,
+            };
+            out.insert(id, label);
+        }
+    }
+    Ok(out)
+}
+
+fn live_track(db: &MasterDb, id: &str) -> Result<bool> {
+    Ok(db
+        .conn
+        .query_row(
+            "SELECT 1 FROM djmdContent
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            [id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn tracks(n: usize) -> String {
+    if n == 1 { "1 track".into() } else { format!("{n} tracks") }
+}
+
+fn plan_insert(db: &MasterDb, playlist: &str, wanted: &[String], before: Option<&str>) -> Result<Plan> {
+    let path = editable(db, playlist)?;
+    let live = live_entries(db, playlist)?;
+    let present: HashSet<&str> = live.iter().map(|e| e.content.as_str()).collect();
+    let names = labels(db, wanted.iter().cloned())?;
+    let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| format!("track {id}"));
+
+    let mut seen = HashSet::new();
+    let mut adding = Vec::new();
+    let mut lines = Vec::new();
+    let (mut already, mut gone) = (0, 0);
+    for id in wanted {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        if present.contains(id.as_str()) {
+            already += 1;
+            lines.push(format!("  = {}  (already there)", name(id)));
+        } else if !live_track(db, id)? {
+            gone += 1;
+            lines.push(format!("  ? {}  (not in the library)", name(id)));
+        } else {
+            lines.push(format!("  + {}", name(id)));
+            adding.push(id.clone());
+        }
+    }
+
+    let at = match before {
+        None => live.len(),
+        Some(b) => match live.iter().position(|e| e.content == b) {
+            Some(i) => i,
+            None => bail!("{} is no longer in {path}; nothing was changed", name(b)),
+        },
+    };
+    let order: Vec<Slot<'_>> = live[..at]
+        .iter()
+        .map(Slot::Old)
+        .chain(adding.iter().cloned().map(Slot::New))
+        .chain(live[at..].iter().map(Slot::Old))
+        .collect();
+    let mut writes = Vec::new();
+    let created = if adding.is_empty() {
+        Vec::new()
+    } else {
+        number(playlist, &order, &mut writes)
+    };
+
+    let mut summary = if adding.is_empty() {
+        format!("Nothing to add to {path}")
+    } else {
+        format!("Added {} to {path}", tracks(adding.len()))
+    };
+    if already > 0 {
+        summary.push_str(&format!("; {} already there", tracks(already)));
+    }
+    if gone > 0 {
+        summary.push_str(&format!("; {} not in the library", tracks(gone)));
+    }
+    Ok(Plan {
+        summary,
+        lines,
+        inverse: Edit::Remove {
+            playlist: playlist.to_string(),
+            entries: created,
+        },
+        created: None,
+        writes,
+    })
+}
+
+fn plan_drop(db: &MasterDb, playlist: &str, entries: &[String]) -> Result<Plan> {
+    let path = editable(db, playlist)?;
+    let live = live_entries(db, playlist)?;
+    let dropping: HashSet<&str> = entries.iter().map(String::as_str).collect();
+    let live_ids: HashSet<&str> = live.iter().map(|e| e.id.as_str()).collect();
+    if let Some(stale) = dropping.iter().find(|e| !live_ids.contains(*e)) {
+        bail!("entry {stale} is no longer in {path}; nothing was changed");
+    }
+
+    let mut writes: Vec<Write> = live
+        .iter()
+        .filter(|e| dropping.contains(e.id.as_str()))
+        .map(|e| Write::DropEntry { id: e.id.clone() })
+        .collect();
+    let slots: Vec<(usize, String)> = live
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| dropping.contains(e.id.as_str()))
+        .map(|(i, e)| (i + 1, e.content.clone()))
+        .collect();
+    let order: Vec<Slot<'_>> = live
+        .iter()
+        .filter(|e| !dropping.contains(e.id.as_str()))
+        .map(Slot::Old)
+        .collect();
+    if !writes.is_empty() {
+        number(playlist, &order, &mut writes);
+    }
+
+    let names = labels(db, slots.iter().map(|(_, c)| c.clone()))?;
+    let lines = slots
+        .iter()
+        .map(|(_, c)| format!("  - {}", names.get(c).cloned().unwrap_or_else(|| format!("track {c}"))))
+        .collect();
+    let distinct: HashSet<&str> = slots.iter().map(|(_, c)| c.as_str()).collect();
+    let summary = if slots.is_empty() {
+        format!("Nothing to remove from {path}")
+    } else {
+        format!("Removed {} from {path}", tracks(distinct.len()))
+    };
+    Ok(Plan {
+        summary,
+        lines,
+        inverse: Edit::Restore {
+            playlist: playlist.to_string(),
+            slots,
+        },
+        created: None,
+        writes,
+    })
+}
+
+fn plan_restore(db: &MasterDb, playlist: &str, slots: &[(usize, String)]) -> Result<Plan> {
+    let path = editable(db, playlist)?;
+    let live = live_entries(db, playlist)?;
+    let mut sorted = slots.to_vec();
+    sorted.sort_by_key(|(pos, _)| *pos);
+    let names = labels(db, sorted.iter().map(|(_, c)| c.clone()))?;
+
+    let mut order: Vec<Slot<'_>> = live.iter().map(Slot::Old).collect();
+    let mut lines = Vec::new();
+    let mut restored = 0;
+    for (pos, content) in &sorted {
+        let name = names.get(content).cloned().unwrap_or_else(|| format!("track {content}"));
+        if !live_track(db, content)? {
+            lines.push(format!("  ? {name}  (not in the library)"));
+            continue;
+        }
+        order.insert(pos.saturating_sub(1).min(order.len()), Slot::New(content.clone()));
+        lines.push(format!("  + {name}"));
+        restored += 1;
+    }
+    let mut writes = Vec::new();
+    let created = if restored == 0 {
+        Vec::new()
+    } else {
+        number(playlist, &order, &mut writes)
+    };
+    Ok(Plan {
+        summary: format!("Put {} back in {path}", tracks(restored)),
+        lines,
+        inverse: Edit::Remove {
+            playlist: playlist.to_string(),
+            entries: created,
+        },
+        created: None,
+        writes,
+    })
+}
+
+fn plan_order(db: &MasterDb, playlist: &str, entries: &[String]) -> Result<Plan> {
+    let path = editable(db, playlist)?;
+    let live = live_entries(db, playlist)?;
+    let by_id: HashMap<&str, &Entry> = live.iter().map(|e| (e.id.as_str(), e)).collect();
+    let unique: HashSet<&str> = entries.iter().map(String::as_str).collect();
+    if entries.len() != live.len() || unique.len() != live.len() || !unique.iter().all(|e| by_id.contains_key(e)) {
+        bail!("{path} has changed since this order was worked out; nothing was changed");
+    }
+
+    let order: Vec<Slot<'_>> = entries.iter().map(|e| Slot::Old(by_id[e.as_str()])).collect();
+    let mut writes = Vec::new();
+    number(playlist, &order, &mut writes);
+
+    let names = labels(db, live.iter().map(|e| e.content.clone()))?;
+    let was_at: HashMap<&str, usize> = live.iter().enumerate().map(|(i, e)| (e.id.as_str(), i)).collect();
+    let lines = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| {
+            let was = was_at[id.as_str()];
+            (was != i).then(|| {
+                let c = &by_id[id.as_str()].content;
+                format!(
+                    "  {:>4} → {:<4} {}",
+                    was + 1,
+                    i + 1,
+                    names.get(c).cloned().unwrap_or_else(|| format!("track {c}"))
+                )
+            })
+        })
+        .collect();
+    let summary = if writes.is_empty() {
+        format!("{path} is already in that order")
+    } else {
+        format!("Reordered {path}")
+    };
+    Ok(Plan {
+        summary,
+        lines,
+        inverse: Edit::Order {
+            playlist: playlist.to_string(),
+            entries: live.iter().map(|e| e.id.clone()).collect(),
+        },
+        created: None,
+        writes,
+    })
+}
+
+/// Live children of `parent`, as (ID, Name, Seq).
+fn siblings(db: &MasterDb, parent: &str) -> Result<Vec<(String, String, Option<i64>)>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT ID, Name, Seq FROM djmdPlaylist
+         WHERE ParentID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
+         ORDER BY Seq, rowid",
+    )?;
+    let rows = stmt
+        .query_map([parent], |r| {
+            Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+fn plan_create(db: &MasterDb, name: &str, parent: Option<&str>) -> Result<Plan> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("a playlist needs a name");
+    }
+    let (parent_id, where_) = match parent {
+        None => (ROOT.to_string(), String::new()),
+        Some(p) => {
+            let Some(node) = live_node(db, p)? else {
+                bail!("folder {p} is not in the library");
+            };
+            let path = path(db, p)?;
+            if node.attribute != Some(FOLDER) {
+                bail!("{path} is a playlist, not a folder");
+            }
+            (p.to_string(), format!("{path}/"))
+        }
+    };
+    let siblings = siblings(db, &parent_id)?;
+    if siblings.iter().any(|(_, n, _)| n.eq_ignore_ascii_case(name)) {
+        bail!("{where_}{name} already exists");
+    }
+    let seq = siblings.iter().filter_map(|(_, _, s)| *s).max().unwrap_or(0) + 1;
+    let id = db.unused_id("djmdPlaylist", random_numeric_id)?;
+    let uuid = uuid::Uuid::new_v4().to_string();
+    Ok(Plan {
+        summary: format!("Created playlist {where_}{name}"),
+        lines: Vec::new(),
+        inverse: Edit::Delete {
+            playlist: id.clone(),
+            uuid: uuid.clone(),
+        },
+        created: Some(id.clone()),
+        writes: vec![Write::NewPlaylist {
+            id,
+            uuid,
+            name: name.to_string(),
+            parent: parent_id,
+            seq,
+        }],
+    })
+}
+
+fn plan_delete(db: &MasterDb, playlist: &str, uuid: &str) -> Result<Plan> {
+    let Some(node) = live_node(db, playlist)? else {
+        bail!("playlist {playlist} is not in the library");
+    };
+    let path = path(db, playlist)?;
+    if node.uuid.as_deref() != Some(uuid) {
+        bail!("{path} is no longer the playlist that was created; nothing was changed");
+    }
+    let held = live_entries(db, playlist)?.len();
+    if held > 0 {
+        bail!("{path} holds {} now; remove them first", tracks(held));
+    }
+    let mut writes = vec![Write::DropPlaylist {
+        id: playlist.to_string(),
+    }];
+    let rest = siblings(db, &node.parent)?
+        .into_iter()
+        .filter(|(id, _, _)| id != playlist);
+    for (i, (id, _, seq)) in rest.enumerate() {
+        let want = i as i64 + 1;
+        if seq != Some(want) {
+            writes.push(Write::Seq { id, seq: want });
+        }
+    }
+    let parent = (node.parent != ROOT).then_some(node.parent);
+    Ok(Plan {
+        summary: format!("Deleted playlist {path}"),
+        lines: Vec::new(),
+        inverse: Edit::Create {
+            name: node.name,
+            parent,
+        },
+        created: None,
+        writes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// The full column sets, with tombstones whose TrackNo collides with live
+    /// entries, as rekordbox leaves them.
+    fn db() -> MasterDb {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE djmdPlaylist (ID VARCHAR(255), Seq INTEGER, Name VARCHAR(255),
+                ImagePath VARCHAR(255), Attribute INTEGER, ParentID VARCHAR(255), SmartList TEXT,
+                UUID VARCHAR(255), rb_data_status INTEGER, rb_local_data_status INTEGER,
+                rb_local_deleted TINYINT(1), rb_local_synced TINYINT(1), usn BIGINT,
+                rb_local_usn BIGINT, created_at DATETIME, updated_at DATETIME);
+             CREATE TABLE djmdSongPlaylist (ID VARCHAR(255), PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255), TrackNo INTEGER, UUID VARCHAR(255),
+                rb_data_status INTEGER, rb_local_data_status INTEGER,
+                rb_local_deleted TINYINT(1), rb_local_synced TINYINT(1), usn BIGINT,
+                rb_local_usn BIGINT, created_at DATETIME, updated_at DATETIME);
+             CREATE TABLE djmdContent (ID TEXT, Title TEXT, ArtistID TEXT, rb_local_deleted INTEGER);
+             CREATE TABLE djmdArtist (ID TEXT, Name TEXT);
+             CREATE TABLE agentRegistry (registry_id TEXT, int_1 INTEGER, updated_at TEXT);
+             INSERT INTO agentRegistry VALUES ('localUpdateCount', 10, '');
+             INSERT INTO djmdArtist VALUES ('a', 'Artist');
+             INSERT INTO djmdContent VALUES ('t1', 'One', 'a', 0), ('t2', 'Two', 'a', 0),
+                ('t3', 'Three', 'a', 0), ('t4', 'Four', 'a', 0), ('t5', 'Five', 'a', 0),
+                ('dead', 'Dead', 'a', 1);
+             INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, SmartList, UUID, rb_local_deleted)
+             VALUES ('f', 1, 'Gigs', 1, 'root', NULL, 'uf', 0),
+                    ('p', 1, 'Warmup', 0, 'f', NULL, 'up', 0),
+                    ('q', 2, 'Peak', -128, 'f', NULL, 'uq', 0),
+                    ('s', 2, 'Recent', 4, 'root', '<smart/>', 'us', 0),
+                    ('x', 3, 'Gone', 0, 'root', NULL, 'ux', 1);
+             INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted, rb_local_usn)
+             VALUES ('e1', 'p', 't1', 1, 0, 1), ('e2', 'p', 't2', 2, 0, 1), ('e3', 'p', 't3', 3, 0, 1),
+                    ('old', 'p', 't4', 2, 1, 1);",
+        )
+        .unwrap();
+        MasterDb {
+            conn,
+            app_dir: PathBuf::from("."),
+        }
+    }
+
+    /// Live (ContentID, TrackNo) in order.
+    fn live(db: &MasterDb, playlist: &str) -> Vec<(String, i64)> {
+        let mut stmt = db
+            .conn
+            .prepare(
+                "SELECT ContentID, TrackNo FROM djmdSongPlaylist
+                 WHERE PlaylistID = ?1 AND rb_local_deleted = 0 ORDER BY TrackNo, rowid",
+            )
+            .unwrap();
+        stmt.query_map([playlist], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn contents(db: &MasterDb, playlist: &str) -> Vec<String> {
+        live(db, playlist).into_iter().map(|(c, _)| c).collect()
+    }
+
+    fn usn_of(db: &MasterDb, table: &str, id: &str) -> i64 {
+        db.conn
+            .query_row(&format!("SELECT rb_local_usn FROM {table} WHERE ID = ?1"), [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn insert(playlist: &str, tracks: &[&str], before: Option<&str>) -> Edit {
+        Edit::Insert {
+            playlist: playlist.into(),
+            tracks: tracks.iter().map(|t| t.to_string()).collect(),
+            before: before.map(str::to_string),
+        }
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn insert_appends_with_one_usn_per_row_and_rekordbox_columns() {
+        let db = db();
+        let plan = apply(&db, &insert("p", &["t4", "t5"], None)).unwrap();
+        assert_eq!(plan.summary, "Added 2 tracks to Gigs/Warmup");
+        assert_eq!(
+            live(&db, "p"),
+            [("t1".into(), 1), ("t2".into(), 2), ("t3".into(), 3), ("t4".into(), 4), ("t5".into(), 5)]
+        );
+        assert_eq!(db.read_local_usn().unwrap(), 12);
+        let (id, uuid, status, synced, usn, local_usn): (String, String, i64, i64, Option<i64>, i64) = db
+            .conn
+            .query_row(
+                "SELECT ID, UUID, rb_data_status, rb_local_synced, usn, rb_local_usn
+                 FROM djmdSongPlaylist WHERE ContentID = 't5'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+        assert!(uuid::Uuid::parse_str(&id).is_ok() && uuid::Uuid::parse_str(&uuid).is_ok());
+        assert_ne!(id, uuid, "rekordbox gives an entry two different uuids");
+        assert_eq!((status, synced, usn, local_usn), (256, 0, None, 12));
+        assert_eq!(usn_of(&db, "djmdSongPlaylist", "e1"), 1, "earlier entries are untouched");
+    }
+
+    #[test]
+    fn insert_before_shifts_only_later_entries() {
+        let db = db();
+        apply(&db, &insert("p", &["t5"], Some("t2"))).unwrap();
+        assert_eq!(contents(&db, "p"), ["t1", "t5", "t2", "t3"]);
+        assert_eq!(live(&db, "p").iter().map(|(_, n)| *n).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(usn_of(&db, "djmdSongPlaylist", "e1"), 1);
+        assert!(usn_of(&db, "djmdSongPlaylist", "e3") > 10);
+        let old: i64 = db
+            .conn
+            .query_row("SELECT TrackNo FROM djmdSongPlaylist WHERE ID = 'old'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(old, 2, "tombstones keep their TrackNo");
+    }
+
+    #[test]
+    fn insert_skips_present_repeated_and_dead_tracks() {
+        let db = db();
+        let plan = apply(&db, &insert("p", &["t1", "t5", "t5", "dead", "nope"], None)).unwrap();
+        assert_eq!(contents(&db, "p"), ["t1", "t2", "t3", "t5"]);
+        assert_eq!(plan.summary, "Added 1 track to Gigs/Warmup; 1 track already there; 2 tracks not in the library");
+    }
+
+    #[test]
+    fn nothing_to_add_writes_nothing() {
+        let db = db();
+        let plan = apply(&db, &insert("p", &["t1", "t2"], None)).unwrap();
+        assert!(plan.is_noop());
+        assert_eq!(db.read_local_usn().unwrap(), 10);
+    }
+
+    #[test]
+    fn remove_tombstones_and_renumbers_the_rest() {
+        let db = db();
+        let edit = plan_remove(&db, "p", &ids(&["t2"])).unwrap();
+        apply(&db, &edit).unwrap();
+        assert_eq!(live(&db, "p"), [("t1".into(), 1), ("t3".into(), 2)]);
+        let (deleted, track_no): (i64, i64) = db
+            .conn
+            .query_row(
+                "SELECT rb_local_deleted, TrackNo FROM djmdSongPlaylist WHERE ID = 'e2'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((deleted, track_no), (1, 2));
+        assert_eq!(db.read_local_usn().unwrap(), 12, "one tombstone, one renumber");
+    }
+
+    #[test]
+    fn removing_a_duplicated_track_takes_every_copy_and_undo_puts_both_back() {
+        let db = db();
+        apply(&db, &insert("p", &["t5"], None)).unwrap();
+        // rekordbox lets a track in twice; three real playlists hold one.
+        db.conn
+            .execute(
+                "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted, rb_local_usn)
+                 VALUES ('dup', 'p', 't1', 5, 0, 1)",
+                [],
+            )
+            .unwrap();
+        let before = live(&db, "p");
+        let plan = apply(&db, &plan_remove(&db, "p", &ids(&["t1"])).unwrap()).unwrap();
+        assert_eq!(plan.summary, "Removed 1 track from Gigs/Warmup");
+        assert_eq!(contents(&db, "p"), ["t2", "t3", "t5"]);
+        apply(&db, &plan.inverse).unwrap();
+        assert_eq!(live(&db, "p"), before);
+    }
+
+    #[test]
+    fn every_edit_round_trips_through_its_inverse() {
+        let edits = |db: &MasterDb| {
+            vec![
+                insert("p", &["t4", "t5"], Some("t2")),
+                plan_remove(db, "p", &ids(&["t1", "t3"])).unwrap(),
+                plan_move(db, "p", &ids(&["t3"]), Dest::Index(0)).unwrap(),
+                Edit::Create {
+                    name: "New".into(),
+                    parent: Some("f".into()),
+                },
+            ]
+        };
+        for i in 0..4 {
+            let db = db();
+            let edit = edits(&db).remove(i);
+            let entries = live(&db, "p");
+            let tree: Vec<String> = crate::playlists::tree(&db).unwrap().into_iter().map(|n| n.id).collect();
+            let plan = apply(&db, &edit).unwrap();
+            assert!(!plan.is_noop(), "{edit:?}");
+            apply(&db, &plan.inverse).unwrap();
+            assert_eq!(live(&db, "p"), entries, "{edit:?}");
+            let after: Vec<String> = crate::playlists::tree(&db).unwrap().into_iter().map(|n| n.id).collect();
+            assert_eq!(after, tree, "{edit:?}");
+        }
+    }
+
+    #[test]
+    fn move_keeps_relative_order_and_takes_the_first_copy() {
+        let db = db();
+        db.conn
+            .execute(
+                "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted, rb_local_usn)
+                 VALUES ('dup', 'p', 't1', 4, 0, 1)",
+                [],
+            )
+            .unwrap();
+        let edit = plan_move(&db, "p", &ids(&["t3", "t1"]), Dest::Before(None)).unwrap();
+        apply(&db, &edit).unwrap();
+        assert_eq!(contents(&db, "p"), ["t2", "t1", "t1", "t3"]);
+        let edit = plan_move(&db, "p", &ids(&["t3"]), Dest::Before(Some("t2"))).unwrap();
+        apply(&db, &edit).unwrap();
+        assert_eq!(contents(&db, "p"), ["t3", "t2", "t1", "t1"]);
+        assert!(plan_move(&db, "p", &ids(&["t3"]), Dest::Before(Some("t3"))).is_err());
+    }
+
+    #[test]
+    fn an_order_planned_before_a_change_is_refused_whole() {
+        let db = db();
+        let edit = plan_move(&db, "p", &ids(&["t3"]), Dest::Index(0)).unwrap();
+        apply(&db, &insert("p", &["t5"], None)).unwrap();
+        let usn = db.read_local_usn().unwrap();
+        assert!(apply(&db, &edit).is_err());
+        assert_eq!(db.read_local_usn().unwrap(), usn);
+        assert_eq!(contents(&db, "p"), ["t1", "t2", "t3", "t5"]);
+    }
+
+    #[test]
+    fn a_stale_remove_is_refused_whole() {
+        let db = db();
+        let edit = plan_remove(&db, "p", &ids(&["t1", "t2"])).unwrap();
+        apply(&db, &plan_remove(&db, "p", &ids(&["t2"])).unwrap()).unwrap();
+        assert!(apply(&db, &edit).is_err());
+        assert_eq!(contents(&db, "p"), ["t1", "t3"]);
+    }
+
+    #[test]
+    fn folders_and_smart_lists_are_refused_and_minus_128_is_a_playlist() {
+        let db = db();
+        assert!(apply(&db, &insert("f", &["t1"], None)).unwrap_err().to_string().contains("folder"));
+        assert!(apply(&db, &insert("s", &["t1"], None)).unwrap_err().to_string().contains("smart"));
+        assert!(apply(&db, &insert("x", &["t1"], None)).is_err(), "deleted");
+        apply(&db, &insert("q", &["t1"], None)).unwrap();
+        assert_eq!(contents(&db, "q"), ["t1"]);
+    }
+
+    #[test]
+    fn create_writes_a_plain_playlist_after_its_siblings() {
+        let db = db();
+        let plan = apply(
+            &db,
+            &Edit::Create {
+                name: " Closing ".into(),
+                parent: Some("f".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.summary, "Created playlist Gigs/Closing");
+        let id = plan.created.unwrap();
+        type Row = (i64, String, Option<String>, i64, String, Option<String>, i64, i64, Option<i64>, i64);
+        let row: Row = db
+            .conn
+            .query_row(
+                "SELECT Seq, Name, ImagePath, Attribute, ParentID, SmartList,
+                        rb_data_status, rb_local_deleted, usn, rb_local_usn
+                 FROM djmdPlaylist WHERE ID = ?1",
+                [&id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row, (3, "Closing".into(), None, 0, "f".into(), None, 256, 0, None, 11));
+        assert!(id.parse::<u32>().is_ok());
+
+        let top = apply(
+            &db,
+            &Edit::Create {
+                name: "Inbox".into(),
+                parent: None,
+            },
+        )
+        .unwrap();
+        let (seq, parent): (i64, String) = db
+            .conn
+            .query_row(
+                "SELECT Seq, ParentID FROM djmdPlaylist WHERE ID = ?1",
+                [top.created.unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((seq, parent.as_str()), (3, "root"), "after Gigs and Recent; tombstones don't count");
+    }
+
+    #[test]
+    fn create_refuses_a_taken_name_a_blank_name_and_a_non_folder_parent() {
+        let db = db();
+        let create = |name: &str, parent: Option<&str>| {
+            apply(
+                &db,
+                &Edit::Create {
+                    name: name.into(),
+                    parent: parent.map(str::to_string),
+                },
+            )
+        };
+        assert!(create("warmup", Some("f")).is_err());
+        assert!(create("  ", None).is_err());
+        assert!(create("New", Some("p")).is_err());
+        assert!(create("Gone", None).is_ok(), "a deleted playlist's name is free");
+    }
+
+    #[test]
+    fn delete_is_refused_once_the_playlist_holds_tracks_or_is_another_row() {
+        let db = db();
+        let made = apply(
+            &db,
+            &Edit::Create {
+                name: "Temp".into(),
+                parent: None,
+            },
+        )
+        .unwrap();
+        let id = made.created.clone().unwrap();
+        apply(&db, &insert(&id, &["t1"], None)).unwrap();
+        assert!(apply(&db, &made.inverse).unwrap_err().to_string().contains("holds 1 track"));
+        let wrong = Edit::Delete {
+            playlist: id.clone(),
+            uuid: "other".into(),
+        };
+        assert!(apply(&db, &wrong).is_err());
+    }
+
+    #[test]
+    fn delete_closes_the_gap_among_later_siblings() {
+        let db = db();
+        let made = apply(
+            &db,
+            &Edit::Create {
+                name: "First".into(),
+                parent: Some("f".into()),
+            },
+        )
+        .unwrap();
+        db.conn
+            .execute(
+                "UPDATE djmdPlaylist SET Seq = 1 WHERE ID = ?1",
+                [made.created.as_ref().unwrap()],
+            )
+            .unwrap();
+        db.conn.execute("UPDATE djmdPlaylist SET Seq = 2 WHERE ID = 'p'", []).unwrap();
+        db.conn.execute("UPDATE djmdPlaylist SET Seq = 3 WHERE ID = 'q'", []).unwrap();
+        apply(&db, &made.inverse).unwrap();
+        let seqs: Vec<(String, i64)> = ["p", "q"]
+            .iter()
+            .map(|id| {
+                let s = db
+                    .conn
+                    .query_row("SELECT Seq FROM djmdPlaylist WHERE ID = ?1", [id], |r| r.get(0))
+                    .unwrap();
+                (id.to_string(), s)
+            })
+            .collect();
+        assert_eq!(seqs, [("p".into(), 1), ("q".into(), 2)]);
+    }
+
+    #[test]
+    fn a_taken_id_is_skipped() {
+        let db = db();
+        let mut candidates = vec!["p".to_string(), "fresh".to_string()].into_iter();
+        let id = db.unused_id("djmdPlaylist", || candidates.next().unwrap()).unwrap();
+        assert_eq!(id, "fresh");
+        let mut tombstoned = vec!["x".to_string(), "new".to_string()].into_iter();
+        assert_eq!(
+            db.unused_id("djmdPlaylist", || tombstoned.next().unwrap()).unwrap(),
+            "new",
+            "a tombstoned row's ID is still taken"
+        );
+    }
+
+    #[test]
+    fn a_missing_column_is_named_before_anything_is_written() {
+        let db = db();
+        db.conn.execute("ALTER TABLE djmdSongPlaylist DROP COLUMN usn", []).unwrap();
+        let err = apply(&db, &insert("p", &["t5"], None)).unwrap_err().to_string();
+        assert!(err.contains("djmdSongPlaylist has no usn"), "{err}");
+        assert_eq!(db.read_local_usn().unwrap(), 10);
+    }
+
+    #[test]
+    fn edits_serialise_for_the_undo_note() {
+        let edit = Edit::Restore {
+            playlist: "p".into(),
+            slots: vec![(2, "t2".into())],
+        };
+        let json = serde_json::to_string(&edit).unwrap();
+        assert_eq!(serde_json::from_str::<Edit>(&json).unwrap(), edit);
+    }
+}

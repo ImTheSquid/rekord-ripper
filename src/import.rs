@@ -317,21 +317,7 @@ pub fn plan_insert(
 
 /// A `djmdContent.ID` not already in use.
 fn fresh_content_id(db: &MasterDb) -> Result<String> {
-    for _ in 0..64 {
-        let candidate = random_numeric_id();
-        let taken: Option<String> = db
-            .conn
-            .query_row(
-                "SELECT ID FROM djmdContent WHERE ID = ?1",
-                params![candidate],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if taken.is_none() {
-            return Ok(candidate);
-        }
-    }
-    bail!("could not find an unused djmdContent.ID after 64 tries")
+    db.unused_id("djmdContent", random_numeric_id)
 }
 
 /// A human-readable summary, for the confirmation prompt.
@@ -555,7 +541,7 @@ fn split_list(s: &str) -> Vec<&str> {
 ///
 /// The table name is interpolated because `PRAGMA` takes no bound parameters.
 /// Every name reaching here is one of this module's own constants.
-fn missing_columns(db: &MasterDb, table: &str, wanted: &[&str]) -> Result<Vec<String>> {
+pub(crate) fn missing_columns(db: &MasterDb, table: &str, wanted: &[&str]) -> Result<Vec<String>> {
     let mut stmt = db.conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let have: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))?
