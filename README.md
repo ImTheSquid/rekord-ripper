@@ -774,10 +774,12 @@ A track already in the playlist is skipped rather than added twice. Removing a
 track removes every copy of it. Folders and smart playlists are refused: a
 folder holds playlists, and rekordbox fills a smart playlist from its rules.
 
-The rows are written the way rekordbox writes them. A removed entry is marked
-deleted rather than erased, the rest are renumbered, and every changed row is
-flagged for sync. On a cloud-synced library, the edit reaches your other devices
-like one made in rekordbox.
+Each edit writes what rekordbox 7 was measured writing for the same edit. A
+removed entry is marked deleted rather than erased, and the rest are renumbered.
+A new playlist goes at the top of its folder. Every changed row is flagged for
+sync, and the playlist's entry in `masterPlaylists6.xml` is created or updated.
+On a cloud-synced library, the edit reaches your other devices like one made in
+rekordbox. Backups now include `masterPlaylists6.xml`.
 
 In the app, an edit applies at once with no review sheet, since it changes no
 track data. Its notice has an Undo button. The app still refuses while rekordbox
