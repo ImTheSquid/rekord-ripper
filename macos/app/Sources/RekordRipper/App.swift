@@ -172,13 +172,16 @@ struct SidebarView: View {
                         .tag(Scope.playlist(node.id))
                 }
             } header: {
-                HStack {
+                // Beside the title, clear of the Show/Hide control the
+                // sidebar adds at the trailing edge on hover.
+                HStack(spacing: 6) {
                     Text("Playlists")
-                    Spacer()
                     Button { promptNewPlaylist(model, in: nil) } label: { Image(systemName: "plus") }
                         .buttonStyle(.borderless)
                         .help("New Playlist")
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
                 .contextMenu {
                     Button("New Playlist…") { promptNewPlaylist(model, in: nil) }
                 }
