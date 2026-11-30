@@ -148,6 +148,12 @@ impl Session {
             )),
             _ => self.status.ok(plan.summary.clone()),
         }
+        if let Some(why) = &plan.xml_failed {
+            self.status.warn(format!(
+                "The edit is in master.db, but {} could not be updated: {why}",
+                crate::playlist_xml::FILE
+            ));
+        }
         if let Err(e) = self.refresh_playlists() {
             self.status.warn(format!("The edit was written, but re-reading playlists failed: {e:#}"));
         }

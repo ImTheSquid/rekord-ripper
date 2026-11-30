@@ -1,9 +1,12 @@
 //! Add, remove and reorder playlist entries, and create playlists.
 //!
-//! Writes what rekordbox itself leaves in `master.db`: an entry's `ID` and
-//! `UUID` are two uuid4s, live entries are numbered 1..n without gaps, and a
+//! Writes what rekordbox 7.2.10 was measured writing. An entry's `ID` and
+//! `UUID` are two uuid4s. Live entries are numbered 1..n without gaps, and a
 //! removed entry is tombstoned (`rb_local_deleted = 1`) keeping its `TrackNo`.
-//! Every changed row gets its own USN, so sync pushes it.
+//! A new playlist goes first among its siblings. `rb_data_status` marks what
+//! sync has yet to send: 0 for a new row, 257 for a changed one, 258 for a
+//! deleted one; sync puts back 256. Every changed row gets a USN, and the
+//! playlist's node in `masterPlaylists6.xml` is created or touched.
 //!
 //! An [`Edit`] is planned against the current rows and applied in one
 //! transaction that re-plans first, so a stale edit fails rather than landing
@@ -17,7 +20,8 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::random_numeric_id;
-use crate::db::{MasterDb, now_db_string};
+use crate::db::{MasterDb, db_string, now_db_string};
+use crate::playlist_xml;
 
 /// `djmdPlaylist.Attribute` for a folder.
 const FOLDER: i64 = 1;
@@ -66,6 +70,13 @@ impl Edit {
     }
 }
 
+/// A playlist whose tracks are about to change gets its node touched.
+fn touch(playlist: &str, writes: &[Write]) -> Option<playlist_xml::Change> {
+    (!writes.is_empty()).then(|| playlist_xml::Change::Touch {
+        id: playlist.to_string(),
+    })
+}
+
 /// Where `plan_move` puts the tracks.
 pub enum Dest<'a> {
     /// Before this track's first entry; `None` is the end.
@@ -84,7 +95,11 @@ pub struct Plan {
     pub inverse: Edit,
     /// The new playlist's ID, for a `Create`.
     pub created: Option<String>,
+    /// Set by [`apply`] when the database was written but the playlist file
+    /// was not.
+    pub xml_failed: Option<String>,
     writes: Vec<Write>,
+    xml: Option<playlist_xml::Change>,
 }
 
 impl Plan {
@@ -219,11 +234,12 @@ pub fn apply(db: &MasterDb, edit: &Edit) -> Result<Plan> {
     // Immediate, so nothing changes between reading the rows and the USN and
     // writing them.
     let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate)?;
-    let plan = plan(db, edit)?;
+    let mut plan = plan(db, edit)?;
     if plan.is_noop() {
         return Ok(plan);
     }
-    let now = now_db_string();
+    let at = chrono::Utc::now();
+    let now = db_string(at);
     let mut usn = db.read_local_usn()?;
     for w in &plan.writes {
         usn += 1;
@@ -231,6 +247,13 @@ pub fn apply(db: &MasterDb, edit: &Edit) -> Result<Plan> {
     }
     db.write_local_usn(usn)?;
     tx.commit()?;
+    // After the commit: the rows are valid without the node, and the next
+    // edit to the playlist writes it again.
+    if let Some(change) = &plan.xml
+        && let Err(e) = playlist_xml::apply(&db.app_dir, change, at.timestamp_millis())
+    {
+        plan.xml_failed = Some(format!("{e:#}"));
+    }
     Ok(plan)
 }
 
@@ -247,18 +270,20 @@ fn write(tx: &Transaction<'_>, w: &Write, usn: i64, now: &str) -> Result<()> {
                (ID, PlaylistID, ContentID, TrackNo, UUID,
                 rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced,
                 usn, rb_local_usn, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 256, 0, 0, 0, NULL, ?6, ?7, ?7)",
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 0, 0, NULL, ?6, ?7, ?7)",
             params![id, playlist, content, track_no, uuid, usn, now],
         )?,
         Write::TrackNo { id, track_no } => tx.execute(
             "UPDATE djmdSongPlaylist
-             SET TrackNo = ?2, rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
+             SET TrackNo = ?2, rb_data_status = CASE rb_data_status WHEN 256 THEN 257 ELSE rb_data_status END,
+                 rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
              WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
             params![id, track_no, usn, now],
         )?,
         Write::DropEntry { id } => tx.execute(
             "UPDATE djmdSongPlaylist
-             SET rb_local_deleted = 1, rb_local_synced = 0, rb_local_usn = ?2, updated_at = ?3
+             SET rb_local_deleted = 1, rb_data_status = 258, rb_local_synced = 0,
+                 rb_local_usn = ?2, updated_at = ?3
              WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
             params![id, usn, now],
         )?,
@@ -273,18 +298,20 @@ fn write(tx: &Transaction<'_>, w: &Write, usn: i64, now: &str) -> Result<()> {
                (ID, Seq, Name, ImagePath, Attribute, ParentID, SmartList, UUID,
                 rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced,
                 usn, rb_local_usn, created_at, updated_at)
-             VALUES (?1, ?2, ?3, NULL, 0, ?4, NULL, ?5, 256, 0, 0, 0, NULL, ?6, ?7, ?7)",
+             VALUES (?1, ?2, ?3, NULL, 0, ?4, NULL, ?5, 0, 0, 0, 0, NULL, ?6, ?7, ?7)",
             params![id, seq, name, parent, uuid, usn, now],
         )?,
         Write::Seq { id, seq } => tx.execute(
             "UPDATE djmdPlaylist
-             SET Seq = ?2, rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
+             SET Seq = ?2, rb_data_status = CASE rb_data_status WHEN 256 THEN 257 ELSE rb_data_status END,
+                 rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
              WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
             params![id, seq, usn, now],
         )?,
         Write::DropPlaylist { id } => tx.execute(
             "UPDATE djmdPlaylist
-             SET rb_local_deleted = 1, rb_local_synced = 0, rb_local_usn = ?2, updated_at = ?3
+             SET rb_local_deleted = 1, rb_data_status = 258, rb_local_synced = 0,
+                 rb_local_usn = ?2, updated_at = ?3
              WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
             params![id, usn, now],
         )?,
@@ -503,6 +530,8 @@ fn plan_insert(db: &MasterDb, playlist: &str, wanted: &[String], before: Option<
             tracks: adding,
         },
         created: None,
+        xml_failed: None,
+        xml: touch(playlist, &writes),
         writes,
     })
 }
@@ -556,6 +585,8 @@ fn plan_drop(db: &MasterDb, playlist: &str, wanted: &[String]) -> Result<Plan> {
             slots,
         },
         created: None,
+        xml_failed: None,
+        xml: touch(playlist, &writes),
         writes,
     })
 }
@@ -594,6 +625,8 @@ fn plan_restore(db: &MasterDb, playlist: &str, slots: &[(usize, String)]) -> Res
             tracks: restored,
         },
         created: None,
+        xml_failed: None,
+        xml: touch(playlist, &writes),
         writes,
     })
 }
@@ -648,6 +681,8 @@ fn plan_order(db: &MasterDb, playlist: &str, wanted: &[String]) -> Result<Plan> 
             tracks: live.iter().map(|e| e.content.clone()).collect(),
         },
         created: None,
+        xml_failed: None,
+        xml: touch(playlist, &writes),
         writes,
     })
 }
@@ -689,24 +724,36 @@ fn plan_create(db: &MasterDb, name: &str, parent: Option<&str>) -> Result<Plan> 
     if siblings.iter().any(|(_, n, _)| n.eq_ignore_ascii_case(name)) {
         bail!("{where_}{name} already exists");
     }
-    let seq = siblings.iter().filter_map(|(_, _, s)| *s).max().unwrap_or(0) + 1;
+    // First, as rekordbox puts it, with the rest renumbered after it.
+    let mut writes: Vec<Write> = siblings
+        .into_iter()
+        .enumerate()
+        .filter(|(i, (_, _, seq))| *seq != Some(*i as i64 + 2))
+        .map(|(i, (id, _, _))| Write::Seq { id, seq: i as i64 + 2 })
+        .collect();
     let id = db.unused_id("djmdPlaylist", random_numeric_id)?;
     let uuid = uuid::Uuid::new_v4().to_string();
+    writes.push(Write::NewPlaylist {
+        id: id.clone(),
+        uuid: uuid.clone(),
+        name: name.to_string(),
+        parent: parent_id,
+        seq: 1,
+    });
     Ok(Plan {
         summary: format!("Created playlist {where_}{name}"),
         lines: Vec::new(),
         inverse: Edit::Delete {
             playlist: id.clone(),
-            uuid: uuid.clone(),
+            uuid,
         },
         created: Some(id.clone()),
-        writes: vec![Write::NewPlaylist {
+        xml_failed: None,
+        writes,
+        xml: Some(playlist_xml::Change::Add {
             id,
-            uuid,
-            name: name.to_string(),
-            parent: parent_id,
-            seq,
-        }],
+            parent: parent.map(str::to_string),
+        }),
     })
 }
 
@@ -743,6 +790,9 @@ fn plan_delete(db: &MasterDb, playlist: &str, uuid: &str) -> Result<Plan> {
             parent,
         },
         created: None,
+        xml_failed: None,
+        // rekordbox leaves a deleted playlist's node in place.
+        xml: None,
         writes,
     })
 }
@@ -914,7 +964,7 @@ mod tests {
             .unwrap();
         assert!(uuid::Uuid::parse_str(&id).is_ok() && uuid::Uuid::parse_str(&uuid).is_ok());
         assert_ne!(id, uuid, "rekordbox gives an entry two different uuids");
-        assert_eq!((status, synced, usn, local_usn), (256, 0, None, 12));
+        assert_eq!((status, synced, usn, local_usn), (0, 0, None, 12), "0: not yet sent by sync");
         assert_eq!(usn_of(&db, "djmdSongPlaylist", "e1"), 1, "earlier entries are untouched");
     }
 
@@ -1104,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn create_writes_a_plain_playlist_after_its_siblings() {
+    fn create_puts_a_plain_playlist_first_among_its_siblings() {
         let db = db();
         let plan = apply(
             &db,
@@ -1140,8 +1190,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(row, (3, "Closing".into(), None, 0, "f".into(), None, 256, 0, None, 11));
+        // The two siblings move down first, so the new row's USN is 13.
+        assert_eq!(row, (1, "Closing".into(), None, 0, "f".into(), None, 0, 0, None, 13));
         assert!(id.parse::<u32>().is_ok());
+        assert_eq!((seq_of(&db, "p"), seq_of(&db, "q")), (2, 3));
 
         let top = apply(
             &db,
@@ -1151,15 +1203,56 @@ mod tests {
             },
         )
         .unwrap();
-        let (seq, parent): (i64, String) = db
+        let top = top.created.unwrap();
+        let parent: String = db
             .conn
-            .query_row(
-                "SELECT Seq, ParentID FROM djmdPlaylist WHERE ID = ?1",
-                [top.created.unwrap()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT ParentID FROM djmdPlaylist WHERE ID = ?1", [&top], |r| r.get(0))
             .unwrap();
-        assert_eq!((seq, parent.as_str()), (3, "root"), "after Gigs and Recent; tombstones don't count");
+        assert_eq!(parent, "root");
+        assert_eq!((seq_of(&db, &top), seq_of(&db, "f"), seq_of(&db, "s")), (1, 2, 3));
+        assert_eq!(seq_of(&db, "x"), 3, "a deleted playlist keeps its Seq");
+    }
+
+    fn seq_of(db: &MasterDb, id: &str) -> i64 {
+        db.conn
+            .query_row("SELECT Seq FROM djmdPlaylist WHERE ID = ?1", [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn status_of(db: &MasterDb, table: &str, id: &str) -> i64 {
+        db.conn
+            .query_row(&format!("SELECT rb_data_status FROM {table} WHERE ID = ?1"), [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn rows_are_marked_for_sync_as_rekordbox_marks_them() {
+        let db = db();
+        db.conn.execute_batch("UPDATE djmdSongPlaylist SET rb_data_status = 256; UPDATE djmdPlaylist SET rb_data_status = 256;").unwrap();
+        apply(&db, &remove("p", &["t1"])).unwrap();
+        assert_eq!(status_of(&db, "djmdSongPlaylist", "e1"), 258, "deleted");
+        assert_eq!(status_of(&db, "djmdSongPlaylist", "e2"), 257, "renumbered");
+        assert_eq!(status_of(&db, "djmdSongPlaylist", "old"), 256, "an old tombstone is untouched");
+        apply(&db, &insert("p", &["t5"], Some("t2"))).unwrap();
+        let new: i64 = db
+            .conn
+            .query_row("SELECT rb_data_status FROM djmdSongPlaylist WHERE ContentID = 't5'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(new, 0, "new");
+        db.conn.execute("UPDATE djmdSongPlaylist SET rb_data_status = 0 WHERE ID = 'e3'", []).unwrap();
+        apply(&db, &plan_move(&db, "p", &ids(&["t3"]), Dest::Index(0)).unwrap()).unwrap();
+        assert_eq!(status_of(&db, "djmdSongPlaylist", "e3"), 0, "a row sync has not sent yet stays new");
+        let made = apply(
+            &db,
+            &Edit::Create {
+                name: "Temp".into(),
+                parent: Some("f".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(status_of(&db, "djmdPlaylist", "p"), 257, "moved down");
+        apply(&db, &made.inverse).unwrap();
+        assert_eq!(status_of(&db, "djmdPlaylist", made.created.as_ref().unwrap()), 258);
     }
 
     #[test]
@@ -1212,14 +1305,7 @@ mod tests {
             },
         )
         .unwrap();
-        db.conn
-            .execute(
-                "UPDATE djmdPlaylist SET Seq = 1 WHERE ID = ?1",
-                [made.created.as_ref().unwrap()],
-            )
-            .unwrap();
-        db.conn.execute("UPDATE djmdPlaylist SET Seq = 2 WHERE ID = 'p'", []).unwrap();
-        db.conn.execute("UPDATE djmdPlaylist SET Seq = 3 WHERE ID = 'q'", []).unwrap();
+        assert_eq!((seq_of(&db, "p"), seq_of(&db, "q")), (2, 3));
         apply(&db, &made.inverse).unwrap();
         let seqs: Vec<(String, i64)> = ["p", "q"]
             .iter()

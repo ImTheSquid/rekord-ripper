@@ -131,7 +131,7 @@ impl MasterDb {
         let target = backup_dir.join(format!("master.db.{stamp}.bak"));
         std::fs::copy(&live, &target)?;
 
-        for sidecar in ["master.db-wal", "master.db-shm"] {
+        for sidecar in ["master.db-wal", "master.db-shm", crate::playlist_xml::FILE] {
             let src = self.app_dir.join(sidecar);
             if src.exists() {
                 let dst = backup_dir.join(format!("{sidecar}.{stamp}.bak"));
@@ -212,9 +212,11 @@ pub fn safety_preflight(opts: SafetyOpts) -> Result<()> {
 /// Timestamp string in the format master.db already uses, e.g.
 /// `2026-06-03 01:02:54.026 +00:00`.
 pub fn now_db_string() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%d %H:%M:%S%.3f +00:00")
-        .to_string()
+    db_string(chrono::Utc::now())
+}
+
+pub fn db_string(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M:%S%.3f +00:00").to_string()
 }
 
 #[cfg(test)]

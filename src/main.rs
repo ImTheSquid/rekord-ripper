@@ -2371,6 +2371,13 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
         eprintln!("backed up to: {}", backup.display());
         let applied = edit::apply(db, edit)?;
         eprintln!("{} {}", "ok:".green(), applied.summary);
+        if let Some(why) = &applied.xml_failed {
+            eprintln!(
+                "{} master.db is written, but {} is not: {why}",
+                "warning:".yellow(),
+                rekord_ripper::playlist_xml::FILE
+            );
+        }
         match undoing {
             Some((path, note)) => edit::mark_undone(&path, note)?,
             None => {

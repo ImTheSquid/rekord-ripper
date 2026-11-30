@@ -16,6 +16,7 @@ pub mod library;
 pub mod paths;
 pub mod pending;
 pub mod playlist_edit;
+pub mod playlist_xml;
 pub mod playlists;
 pub(crate) mod presence;
 pub(crate) mod proc;
