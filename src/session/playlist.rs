@@ -86,6 +86,14 @@ impl Session {
         plan.created
     }
 
+    /// Delete a playlist and its entries. The tracks stay in the library.
+    pub fn delete_playlist(&mut self, playlist: &str) -> bool {
+        self.edit_playlist(Edit::Discard {
+            playlist: playlist.to_string(),
+            uuid: None,
+        })
+    }
+
     pub fn undo_playlist_edit(&mut self, token: u64) -> bool {
         let inverse = match self.undo.get(token) {
             Ok(edit) => edit.clone(),

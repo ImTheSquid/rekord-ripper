@@ -71,6 +71,12 @@ enum PlaylistCmd {
         #[command(flatten)]
         write: WriteArgs,
     },
+    /// Delete a playlist. Its tracks stay in the library.
+    Delete {
+        playlist: String,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
     /// Reverse the most recent playlist edit made here, then the one before.
     Undo {
         #[command(flatten)]
@@ -2332,6 +2338,13 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
             let tracks = pick(db, &query, Some(&playlists::members(db, &id)?))?;
             (edit::plan_move(db, &id, &tracks, Dest::Index(to.saturating_sub(1)))?, write)
         }
+        PlaylistCmd::Delete { playlist, write } => (
+            Edit::Discard {
+                playlist: target(db, &playlist)?,
+                uuid: None,
+            },
+            write,
+        ),
         PlaylistCmd::Create { name, folder, write } => {
             let parent = match folder {
                 Some(f) => Some(target(db, &f)?),

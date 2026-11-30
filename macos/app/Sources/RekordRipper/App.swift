@@ -166,10 +166,21 @@ struct SidebarView: View {
                         .tag(Scope.collection(c.code))
                 }
             }
-            Section("Playlists") {
+            Section {
                 OutlineGroup(model.playlists, children: \.children) { node in
                     PlaylistRow(node: node)
                         .tag(Scope.playlist(node.id))
+                }
+            } header: {
+                HStack {
+                    Text("Playlists")
+                    Spacer()
+                    Button { promptNewPlaylist(model, in: nil) } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless)
+                        .help("New Playlist")
+                }
+                .contextMenu {
+                    Button("New Playlist…") { promptNewPlaylist(model, in: nil) }
                 }
             }
         }
@@ -193,6 +204,14 @@ private struct PlaylistRow: View {
                     model.dropOnPlaylist(items, node.id)
                 } isTargeted: { targeted = $0 }
                 .background(targeted ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 4))
+                .contextMenu {
+                    Button("Delete Playlist…") { confirmDeletePlaylist(model, node) }
+                }
+        } else if node.folder {
+            label
+                .contextMenu {
+                    Button("New Playlist in “\(node.name)”…") { promptNewPlaylist(model, in: node) }
+                }
         } else {
             label
         }

@@ -272,12 +272,6 @@ final class SessionModel {
     /// Moves act on the playlist's own order, so the table must show all of it, unsorted.
     var canReorder: Bool { editablePlaylist != nil && query.isEmpty && !tableSorted && !selection.isEmpty }
 
-    /// Where a new playlist goes: the selected folder, else the top level.
-    var newPlaylistFolder: PlaylistNode? {
-        guard case let .playlist(id) = scope, let node = playlist(id), node.folder else { return nil }
-        return node
-    }
-
     var presentedConfirmation: Confirmation? {
         confirmations.first { $0.kind == presented }
     }
@@ -565,14 +559,21 @@ final class SessionModel {
         send { _ = $0.move_in_playlist(playlist, csv, before ?? "") }
     }
 
-    func newPlaylist(named name: String) {
+    /// In `folder`, or at the top level.
+    func newPlaylist(named name: String, in folder: PlaylistNode?) {
         guard let core else { return }
-        let parent = newPlaylistFolder?.id ?? ""
+        let parent = folder?.id ?? ""
         Task {
             let id = await core.run { $0.create_playlist(name, parent).toString() }
             kick()
             if !id.isEmpty { scope = .playlist(id) }
         }
+    }
+
+    func deletePlaylist(_ node: PlaylistNode) {
+        if scope == .playlist(node.id) { scope = .library }
+        let id = node.id
+        send { _ = $0.delete_playlist(id) }
     }
 
     private func undo(_ id: UInt64) {

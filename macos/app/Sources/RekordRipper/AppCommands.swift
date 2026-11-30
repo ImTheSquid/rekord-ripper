@@ -6,7 +6,7 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Playlist…") { promptNewPlaylist(model) }
+            Button("New Playlist…") { promptNewPlaylist(model, in: nil) }
                 .keyboardShortcut("n", modifiers: .command)
         }
 
@@ -77,11 +77,12 @@ struct AppCommands: Commands {
     }
 }
 
+/// Asks for a name, then makes the playlist in `folder`, or at the top level.
 @MainActor
-private func promptNewPlaylist(_ model: SessionModel) {
+func promptNewPlaylist(_ model: SessionModel, in folder: PlaylistNode?) {
     let alert = NSAlert()
     alert.messageText = "New Playlist"
-    alert.informativeText = model.newPlaylistFolder.map { "In \($0.name)." } ?? "At the top level."
+    alert.informativeText = folder.map { "In \($0.name)." } ?? "At the top level."
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
     field.placeholderString = "Name"
     alert.accessoryView = field
@@ -90,7 +91,20 @@ private func promptNewPlaylist(_ model: SessionModel) {
     alert.window.initialFirstResponder = field
     guard alert.runModal() == .alertFirstButtonReturn else { return }
     let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !name.isEmpty { model.newPlaylist(named: name) }
+    if !name.isEmpty { model.newPlaylist(named: name, in: folder) }
+}
+
+@MainActor
+func confirmDeletePlaylist(_ model: SessionModel, _ node: PlaylistNode) {
+    let alert = NSAlert()
+    alert.messageText = "Delete the playlist “\(node.name)”?"
+    alert.informativeText = "Its tracks stay in your library. The notice afterwards can undo it."
+    alert.addButton(withTitle: "Delete")
+    alert.addButton(withTitle: "Cancel")
+    alert.buttons[0].hasDestructiveAction = true
+    if alert.runModal() == .alertFirstButtonReturn {
+        model.deletePlaylist(node)
+    }
 }
 
 /// Off by default and never remembered: the GUI equivalent of the CLI's

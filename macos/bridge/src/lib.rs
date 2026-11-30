@@ -150,6 +150,7 @@ mod ffi {
         // The new playlist's id, or empty when refused. An empty `parent` is
         // the top level.
         fn create_playlist(&mut self, name: &str, parent: &str) -> String;
+        fn delete_playlist(&mut self, playlist: &str) -> bool;
         // Undoes the playlist edit a notice reports. True when it was undone.
         fn undo_notice(&mut self, id: u64) -> bool;
         fn suggestions(&self, id: &str) -> Vec<SuggestionView>;
@@ -904,6 +905,10 @@ impl CoreSession {
         self.0
             .create_playlist(name, non_empty(parent).map(str::to_string))
             .unwrap_or_default()
+    }
+
+    fn delete_playlist(&mut self, playlist: &str) -> bool {
+        self.0.delete_playlist(playlist)
     }
 
     fn undo_notice(&mut self, id: u64) -> bool {

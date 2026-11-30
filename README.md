@@ -61,8 +61,10 @@ open "target/macos/Rekord Ripper.app"
   audio file on a track to queue it as a better copy of that track. Drop tracks
   on a sidebar playlist to add them to it.
 - **Playlists.** Add to Playlist and Remove from Playlist in a track's context
-  menu, Delete in a playlist, Move Up/Down/to Top/to Bottom (⌥⌘↑, ⌥⌘↓, with ⇧ for
-  the ends) and New Playlist… (⌘N). See [Editing playlists](#editing-playlists).
+  menu, Delete in a playlist, and Move Up/Down/to Top/to Bottom (⌥⌘↑, ⌥⌘↓, with ⇧
+  for the ends). New Playlist… (⌘N, or **+** on the Playlists header) makes one
+  at the top level. Right-click a folder to make one inside it, or a playlist to
+  delete it. See [Editing playlists](#editing-playlists).
 - **Activity** (toolbar, ⌘0). Searches, downloads, the queue, and recent
   messages, each with a button for its next step.
 
@@ -767,12 +769,15 @@ rekord-ripper playlist add "jn next" 'p:"jn4" is:lossless' --apply
 rekord-ripper playlist add "jn next" 12345678 --at 1 --apply
 rekord-ripper playlist move "jn next" burial --to 3 --apply
 rekord-ripper playlist remove "jn next" --apply -- -is:lossless
+rekord-ripper playlist delete "jn next" --apply                # its tracks stay in the library
 rekord-ripper playlist undo --apply                           # newest first, one per run
 ```
 
 A track already in the playlist is skipped rather than added twice. Removing a
-track removes every copy of it. Folders and smart playlists are refused: a
-folder holds playlists, and rekordbox fills a smart playlist from its rules.
+track removes every copy of it. Folders and smart playlists cannot be edited or
+deleted here: a folder holds playlists, and rekordbox fills a smart playlist from
+its rules. Undoing a delete makes the playlist again in the same place with the
+same tracks, under a new ID.
 
 Each edit writes what rekordbox 7 was measured writing for the same edit. A
 removed entry is marked deleted rather than erased, and the rest are renumbered.

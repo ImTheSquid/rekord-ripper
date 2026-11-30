@@ -54,6 +54,17 @@ pub enum Edit {
     Create { name: String, parent: Option<String> },
     /// Undoes a `Create`. Refused once the playlist holds tracks.
     Delete { playlist: String, uuid: String },
+    /// Delete a playlist and its entries, as rekordbox does. The tracks stay
+    /// in the library. `uuid`, when given, must still match.
+    Discard { playlist: String, uuid: Option<String> },
+    /// A discarded playlist made again at its 1-based place among its
+    /// siblings, holding `tracks` in order. Undoes a `Discard`.
+    Recreate {
+        name: String,
+        parent: Option<String>,
+        position: usize,
+        tracks: Vec<String>,
+    },
 }
 
 impl Edit {
@@ -64,8 +75,9 @@ impl Edit {
             | Edit::Remove { playlist, .. }
             | Edit::Restore { playlist, .. }
             | Edit::Order { playlist, .. }
-            | Edit::Delete { playlist, .. } => Some(playlist),
-            Edit::Create { parent, .. } => parent.as_deref(),
+            | Edit::Delete { playlist, .. }
+            | Edit::Discard { playlist, .. } => Some(playlist),
+            Edit::Create { parent, .. } | Edit::Recreate { parent, .. } => parent.as_deref(),
         }
     }
 }
@@ -222,8 +234,15 @@ pub fn plan(db: &MasterDb, edit: &Edit) -> Result<Plan> {
         Edit::Remove { playlist, tracks } => plan_drop(db, playlist, tracks),
         Edit::Restore { playlist, slots } => plan_restore(db, playlist, slots),
         Edit::Order { playlist, tracks } => plan_order(db, playlist, tracks),
-        Edit::Create { name, parent } => plan_create(db, name, parent.as_deref()),
-        Edit::Delete { playlist, uuid } => plan_delete(db, playlist, uuid),
+        Edit::Create { name, parent } => plan_new(db, name, parent.as_deref(), 0, None),
+        Edit::Recreate {
+            name,
+            parent,
+            position,
+            tracks,
+        } => plan_new(db, name, parent.as_deref(), position.saturating_sub(1), Some(tracks)),
+        Edit::Delete { playlist, uuid } => plan_drop_playlist(db, playlist, Some(uuid), false),
+        Edit::Discard { playlist, uuid } => plan_drop_playlist(db, playlist, uuid.as_deref(), true),
     }
 }
 
@@ -702,7 +721,9 @@ fn siblings(db: &MasterDb, parent: &str) -> Result<Vec<(String, String, Option<i
     Ok(rows)
 }
 
-fn plan_create(db: &MasterDb, name: &str, parent: Option<&str>) -> Result<Plan> {
+/// A new playlist at 0-based place `at` among its siblings: first for a
+/// `Create`, as rekordbox puts it. With `tracks`, a `Recreate`.
+fn plan_new(db: &MasterDb, name: &str, parent: Option<&str>, at: usize, tracks: Option<&[String]>) -> Result<Plan> {
     let name = name.trim();
     if name.is_empty() {
         bail!("a playlist needs a name");
@@ -724,12 +745,14 @@ fn plan_create(db: &MasterDb, name: &str, parent: Option<&str>) -> Result<Plan> 
     if siblings.iter().any(|(_, n, _)| n.eq_ignore_ascii_case(name)) {
         bail!("{where_}{name} already exists");
     }
-    // First, as rekordbox puts it, with the rest renumbered after it.
+    let at = at.min(siblings.len());
     let mut writes: Vec<Write> = siblings
         .into_iter()
         .enumerate()
-        .filter(|(i, (_, _, seq))| *seq != Some(*i as i64 + 2))
-        .map(|(i, (id, _, _))| Write::Seq { id, seq: i as i64 + 2 })
+        .filter_map(|(i, (id, _, seq))| {
+            let want = if i < at { i } else { i + 1 } as i64 + 1;
+            (seq != Some(want)).then_some(Write::Seq { id, seq: want })
+        })
         .collect();
     let id = db.unused_id("djmdPlaylist", random_numeric_id)?;
     let uuid = uuid::Uuid::new_v4().to_string();
@@ -738,15 +761,45 @@ fn plan_create(db: &MasterDb, name: &str, parent: Option<&str>) -> Result<Plan> 
         uuid: uuid.clone(),
         name: name.to_string(),
         parent: parent_id,
-        seq: 1,
+        seq: at as i64 + 1,
     });
+
+    let mut lines = Vec::new();
+    let (summary, inverse) = match tracks {
+        None => (
+            format!("Created playlist {where_}{name}"),
+            Edit::Delete {
+                playlist: id.clone(),
+                uuid,
+            },
+        ),
+        Some(tracks) => {
+            let names = labels(db, tracks.iter().cloned())?;
+            let mut order = Vec::new();
+            for content in tracks {
+                let label = names.get(content).cloned().unwrap_or_else(|| format!("track {content}"));
+                if live_track(db, content)? {
+                    lines.push(format!("  + {label}"));
+                    order.push(Slot::New(content.clone()));
+                } else {
+                    lines.push(format!("  ? {label}  (not in the library)"));
+                }
+            }
+            let held = order.len();
+            number(&id, &order, &mut writes);
+            (
+                format!("Put playlist {where_}{name} back, with {}", self::tracks(held)),
+                Edit::Discard {
+                    playlist: id.clone(),
+                    uuid: Some(uuid),
+                },
+            )
+        }
+    };
     Ok(Plan {
-        summary: format!("Created playlist {where_}{name}"),
-        lines: Vec::new(),
-        inverse: Edit::Delete {
-            playlist: id.clone(),
-            uuid,
-        },
+        summary,
+        lines,
+        inverse,
         created: Some(id.clone()),
         xml_failed: None,
         writes,
@@ -757,38 +810,68 @@ fn plan_create(db: &MasterDb, name: &str, parent: Option<&str>) -> Result<Plan> 
     })
 }
 
-fn plan_delete(db: &MasterDb, playlist: &str, uuid: &str) -> Result<Plan> {
+/// Tombstone a playlist, as rekordbox does: the row, then its entries, then
+/// the later siblings move up. `with_tracks` false refuses one that holds any.
+fn plan_drop_playlist(db: &MasterDb, playlist: &str, uuid: Option<&str>, with_tracks: bool) -> Result<Plan> {
     let Some(node) = live_node(db, playlist)? else {
         bail!("playlist {playlist} is not in the library");
     };
     let path = path(db, playlist)?;
-    if node.uuid.as_deref() != Some(uuid) {
-        bail!("{path} is no longer the playlist that was created; nothing was changed");
+    if uuid.is_some_and(|u| node.uuid.as_deref() != Some(u)) {
+        bail!("{path} is no longer the playlist it was; nothing was changed");
     }
-    let held = live_entries(db, playlist)?.len();
-    if held > 0 {
-        bail!("{path} holds {} now; remove them first", tracks(held));
+    if node.attribute == Some(FOLDER) {
+        bail!("{path} is a folder; only playlists can be deleted here");
     }
+    if node.smart {
+        bail!("{path} is a smart playlist; delete it in rekordbox");
+    }
+    let held = live_entries(db, playlist)?;
+    if !with_tracks && !held.is_empty() {
+        bail!("{path} holds {} now; remove them first", tracks(held.len()));
+    }
+
     let mut writes = vec![Write::DropPlaylist {
         id: playlist.to_string(),
     }];
-    let rest = siblings(db, &node.parent)?
-        .into_iter()
-        .filter(|(id, _, _)| id != playlist);
-    for (i, (id, _, seq)) in rest.enumerate() {
+    writes.extend(held.iter().map(|e| Write::DropEntry { id: e.id.clone() }));
+    let siblings = siblings(db, &node.parent)?;
+    let position = siblings.iter().position(|(id, _, _)| id == playlist).unwrap_or(0) + 1;
+    for (i, (id, _, seq)) in siblings.into_iter().filter(|(id, _, _)| id != playlist).enumerate() {
         let want = i as i64 + 1;
         if seq != Some(want) {
             writes.push(Write::Seq { id, seq: want });
         }
     }
+
     let parent = (node.parent != ROOT).then_some(node.parent);
+    let (summary, inverse) = if with_tracks {
+        (
+            if held.is_empty() {
+                format!("Deleted playlist {path}")
+            } else {
+                format!("Deleted playlist {path}, which held {}", tracks(held.len()))
+            },
+            Edit::Recreate {
+                name: node.name,
+                parent,
+                position,
+                tracks: held.into_iter().map(|e| e.content).collect(),
+            },
+        )
+    } else {
+        (
+            format!("Deleted playlist {path}"),
+            Edit::Create {
+                name: node.name,
+                parent,
+            },
+        )
+    };
     Ok(Plan {
-        summary: format!("Deleted playlist {path}"),
+        summary,
         lines: Vec::new(),
-        inverse: Edit::Create {
-            name: node.name,
-            parent,
-        },
+        inverse,
         created: None,
         xml_failed: None,
         // rekordbox leaves a deleted playlist's node in place.
@@ -1318,6 +1401,81 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, [("p".into(), 1), ("q".into(), 2)]);
+    }
+
+    /// (path, Seq) of every live playlist, and each one's live tracks.
+    fn library_shape(db: &MasterDb) -> Vec<(String, Option<i64>, Vec<String>)> {
+        let names = crate::playlists::names_by_id(db).unwrap();
+        let mut out: Vec<_> = crate::playlists::tree(db)
+            .unwrap()
+            .into_iter()
+            .map(|n| {
+                let seq = db
+                    .conn
+                    .query_row("SELECT Seq FROM djmdPlaylist WHERE ID = ?1", [&n.id], |r| r.get(0))
+                    .unwrap();
+                (names[&n.id].clone(), seq, contents(db, &n.id))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn discarding_a_playlist_takes_its_entries_and_undo_puts_it_back_in_place() {
+        let db = db();
+        db.conn
+            .execute(
+                "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted, rb_local_usn)
+                 VALUES ('dup', 'p', 't1', 4, 0, 1)",
+                [],
+            )
+            .unwrap();
+        let before = library_shape(&db);
+        let gone = apply(
+            &db,
+            &Edit::Discard {
+                playlist: "p".into(),
+                uuid: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(gone.summary, "Deleted playlist Gigs/Warmup, which held 4 tracks");
+        let live: i64 = db
+            .conn
+            .query_row(
+                "SELECT count(*) FROM djmdSongPlaylist WHERE PlaylistID = 'p' AND rb_local_deleted = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(live, 0);
+        assert_eq!(seq_of(&db, "q"), 1, "the next sibling moves up");
+        assert!(gone.xml.is_none(), "rekordbox leaves the node");
+
+        let back = apply(&db, &gone.inverse).unwrap();
+        assert_eq!(back.summary, "Put playlist Gigs/Warmup back, with 4 tracks");
+        assert_eq!(library_shape(&db), before, "same place, same tracks, the duplicate kept");
+        let again = apply(&db, &back.inverse).unwrap();
+        assert!(again.summary.starts_with("Deleted playlist Gigs/Warmup"));
+    }
+
+    #[test]
+    fn only_plain_playlists_are_discarded() {
+        let db = db();
+        let discard = |id: &str, uuid: Option<&str>| {
+            apply(
+                &db,
+                &Edit::Discard {
+                    playlist: id.into(),
+                    uuid: uuid.map(str::to_string),
+                },
+            )
+        };
+        assert!(discard("f", None).unwrap_err().to_string().contains("folder"));
+        assert!(discard("s", None).unwrap_err().to_string().contains("smart"));
+        assert!(discard("p", Some("other")).is_err(), "a stale undo");
+        assert!(discard("q", Some("uq")).is_ok());
     }
 
     #[test]
