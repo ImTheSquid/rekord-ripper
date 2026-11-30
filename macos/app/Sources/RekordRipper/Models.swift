@@ -113,7 +113,7 @@ extension StatusMessage.Level {
 /// The step a notice or queue entry points at.
 enum Step: UInt8 {
     case none, openBuyPage, research, fillBasket, nextBasketBatch, importDownloads, checkDownloads, force,
-         forget, review, allowWrites
+         forget, review, allowWrites, undo
 
     /// A button title, or nil where the app has nothing to offer: it never
     /// searches an empty selection, so an empty basket cannot come up.
@@ -129,6 +129,7 @@ enum Step: UInt8 {
         case .force: "Force…"
         case .forget: "Forget"
         case .review: "Review…"
+        case .undo: "Undo"
         }
     }
 }
@@ -194,6 +195,9 @@ struct PlaylistNode: Identifiable, Hashable {
     let smart: Bool
     /// nil for a playlist, so an outline shows no disclosure triangle.
     var children: [PlaylistNode]?
+
+    /// Holds tracks the app can add, remove and reorder.
+    var editable: Bool { !folder && !smart }
 
     /// Nests the flat, parent-first list the session reports.
     static func tree(_ list: RustVec<PlaylistView>) -> [PlaylistNode] {

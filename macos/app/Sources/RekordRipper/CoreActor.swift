@@ -59,6 +59,7 @@ actor CoreActor {
 
     private let core: CoreSession
     private var revision: UInt64 = .max
+    private var playlistsRevision: UInt64 = .max
     private var configRevision: UInt64 = .max
     private var lastNotice: UInt64 = 0
     private var latestNotice: Notice?
@@ -69,6 +70,7 @@ actor CoreActor {
 
     private struct VisibleKey: Equatable {
         let revision: UInt64
+        let playlists: UInt64
         let scope: Scope
         let query: String
     }
@@ -96,12 +98,16 @@ actor CoreActor {
         var s = Snapshot()
 
         let rev = core.rows_revision()
+        let prev = core.playlists_revision()
         if rev != revision {
-            revision = rev
             s.tracks = core.rows().map(Track.init)
-            s.playlists = PlaylistNode.tree(core.playlists())
             s.collections = core.collections().map(CollectionCount.init)
         }
+        if rev != revision || prev != playlistsRevision {
+            s.playlists = PlaylistNode.tree(core.playlists())
+        }
+        revision = rev
+        playlistsRevision = prev
 
         let crev = core.config_revision()
         if crev != configRevision {
@@ -110,7 +116,7 @@ actor CoreActor {
             s.credentials = core.credentials().map(CredentialSetting.init)
         }
 
-        let vkey = VisibleKey(revision: rev, scope: req.scope, query: req.query)
+        let vkey = VisibleKey(revision: rev, playlists: prev, scope: req.scope, query: req.query)
         if vkey != visibleKey {
             visibleKey = vkey
             let raw = switch req.scope {

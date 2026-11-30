@@ -24,6 +24,8 @@ final class SessionModel {
     var scope = Scope.library { didSet { if scope != oldValue { kick() } } }
     var query = "" { didSet { if query != oldValue { kick() } } }
     var selection = Set<Track.ID>() { didSet { if selection != oldValue { kick() } } }
+    /// Set by the table, which owns its sort order.
+    var tableSorted = false
     private(set) var inspection: Inspection?
 
     // Session state.
@@ -51,6 +53,8 @@ final class SessionModel {
 
     // Notices.
     private(set) var notices: [Notice] = []
+    /// Notices whose playlist edit has been undone, so their button goes.
+    private(set) var undone = Set<UInt64>()
     private(set) var toast: Notice?
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var polledOnce = false
@@ -244,6 +248,36 @@ final class SessionModel {
 
     var selectedTracks: [Track] { selection.compactMap(track) }
 
+    func stepTitle(_ notice: Notice) -> String? {
+        notice.step == .undo && undone.contains(notice.id) ? nil : notice.step.title
+    }
+
+    func playlist(_ id: String) -> PlaylistNode? {
+        func find(_ nodes: [PlaylistNode]) -> PlaylistNode? {
+            for n in nodes {
+                if n.id == id { return n }
+                if let hit = find(n.children ?? []) { return hit }
+            }
+            return nil
+        }
+        return find(playlists)
+    }
+
+    /// The selected playlist, when the app can edit its tracks.
+    var editablePlaylist: PlaylistNode? {
+        guard case let .playlist(id) = scope, let node = playlist(id), node.editable else { return nil }
+        return node
+    }
+
+    /// Moves act on the playlist's own order, so the table must show all of it, unsorted.
+    var canReorder: Bool { editablePlaylist != nil && query.isEmpty && !tableSorted && !selection.isEmpty }
+
+    /// Where a new playlist goes: the selected folder, else the top level.
+    var newPlaylistFolder: PlaylistNode? {
+        guard case let .playlist(id) = scope, let node = playlist(id), node.folder else { return nil }
+        return node
+    }
+
     var presentedConfirmation: Confirmation? {
         confirmations.first { $0.kind == presented }
     }
@@ -390,6 +424,7 @@ final class SessionModel {
         switch notice.step {
         case .nextBasketBatch: return findBetterCopies(lastBasket)
         case .allowWrites: return confirmBypassRekordboxCheck(self)
+        case .undo: return undo(notice.id)
         default: break
         }
         guard let core else { return }
@@ -466,6 +501,85 @@ final class SessionModel {
             guard tracks.count == 1 else { return say("Drop one track at a time onto the track to copy it to.", .warn) }
             guard src != target else { return }
             reviewTransfer(from: src, to: [target])
+        }
+    }
+
+    // MARK: Playlists
+
+    /// `ids` in the order the table shows them, then any it does not.
+    private func ordered(_ ids: Set<Track.ID>) -> [Track.ID] {
+        let shown = visibleTracks.map(\.id).filter(ids.contains)
+        return shown + ids.subtracting(shown).sorted()
+    }
+
+    func addToPlaylist(_ playlist: String, _ ids: Set<Track.ID>) {
+        let csv = ordered(ids).joined(separator: ",")
+        guard !csv.isEmpty else { return }
+        send { _ = $0.add_to_playlist(playlist, csv, "") }
+    }
+
+    /// Tracks dropped on a sidebar playlist. Dragging one row of a selection
+    /// adds the whole selection, as Finder does.
+    func dropOnPlaylist(_ items: [TrackDrop], _ playlist: String) -> Bool {
+        let dropped = items.compactMap { if case let .track(id) = $0 { id } else { nil } }
+        guard !dropped.isEmpty else {
+            say("Only tracks from the library can go in a playlist.", .warn)
+            return false
+        }
+        let ids = dropped.count == 1 && selection.contains(dropped[0]) ? selection : Set(dropped)
+        addToPlaylist(playlist, ids)
+        return true
+    }
+
+    func removeFromPlaylist(_ ids: Set<Track.ID>) {
+        guard let playlist = editablePlaylist?.id, !ids.isEmpty else { return }
+        let csv = ordered(ids).joined(separator: ",")
+        selection.subtract(ids)
+        send { _ = $0.remove_from_playlist(playlist, csv) }
+    }
+
+    enum Move { case up, down, top, bottom }
+
+    /// Moves the selection as a block, in its current order.
+    func move(_ direction: Move) {
+        guard canReorder, let playlist = editablePlaylist?.id else { return }
+        let order = visibleTracks.map(\.id)
+        guard let first = order.firstIndex(where: selection.contains),
+              let last = order.lastIndex(where: selection.contains) else { return }
+        let rest = order.filter { !selection.contains($0) }
+        let before: Track.ID?
+        switch direction {
+        case .top:
+            guard let top = rest.first else { return }
+            before = top
+        case .bottom:
+            before = nil
+        case .up:
+            guard first > 0 else { return }
+            before = order[first - 1]
+        case .down:
+            guard last + 1 < order.count, let i = rest.firstIndex(of: order[last + 1]) else { return }
+            before = i + 1 < rest.count ? rest[i + 1] : nil
+        }
+        let csv = order.filter(selection.contains).joined(separator: ",")
+        send { _ = $0.move_in_playlist(playlist, csv, before ?? "") }
+    }
+
+    func newPlaylist(named name: String) {
+        guard let core else { return }
+        let parent = newPlaylistFolder?.id ?? ""
+        Task {
+            let id = await core.run { $0.create_playlist(name, parent).toString() }
+            kick()
+            if !id.isEmpty { scope = .playlist(id) }
+        }
+    }
+
+    private func undo(_ id: UInt64) {
+        guard let core else { return }
+        Task {
+            if await core.run({ $0.undo_notice(id) }) { undone.insert(id) }
+            kick()
         }
     }
 

@@ -66,6 +66,13 @@ struct LibraryTable: View {
                     model.findBetterCopies(ids)
                 }
                 Divider()
+                Menu("Add to Playlist") {
+                    PlaylistMenu(nodes: model.playlists) { model.addToPlaylist($0.id, ids) }
+                }
+                if let playlist = model.editablePlaylist {
+                    Button("Remove from \(playlist.name)") { model.removeFromPlaylist(ids) }
+                }
+                Divider()
                 Button("Copy Artist and Title") { model.copy(ids, .both) }
                 Button("Copy Title") { model.copy(ids, .title) }
                 Button("Copy Artist") { model.copy(ids, .artist) }
@@ -79,10 +86,35 @@ struct LibraryTable: View {
             }
         }
         .background(FixedRowHeight(rows: rows.count))
+        .onDeleteCommand(perform: model.editablePlaylist == nil ? nil : {
+            model.removeFromPlaylist(model.selection)
+        })
+        .onChange(of: sortOrder) { model.tableSorted = !sortOrder.isEmpty }
+        // A playlist opens in its own order, which is the one moves act on.
+        .onChange(of: model.scope) {
+            if case .playlist = model.scope { sortOrder = [] }
+        }
     }
 
     private var rows: [Track] {
         sortOrder.isEmpty ? model.visibleTracks : model.visibleTracks.sorted(using: sortOrder)
+    }
+}
+
+/// Folders as submenus, playlists that hold tracks as items. Smart playlists
+/// fill themselves, so they are left out.
+struct PlaylistMenu: View {
+    let nodes: [PlaylistNode]
+    let pick: (PlaylistNode) -> Void
+
+    var body: some View {
+        ForEach(nodes) { node in
+            if node.folder {
+                Menu(node.name) { PlaylistMenu(nodes: node.children ?? [], pick: pick) }
+            } else if node.editable {
+                Button(node.name) { pick(node) }
+            }
+        }
     }
 }
 

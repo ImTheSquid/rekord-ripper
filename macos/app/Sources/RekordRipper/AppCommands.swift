@@ -5,6 +5,11 @@ struct AppCommands: Commands {
     let model: SessionModel
 
     var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Playlist…") { promptNewPlaylist(model) }
+                .keyboardShortcut("n", modifiers: .command)
+        }
+
         CommandGroup(after: .sidebar) {
             Button(model.inspectorShown ? "Hide Inspector" : "Show Inspector") { model.inspectorShown.toggle() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
@@ -22,6 +27,18 @@ struct AppCommands: Commands {
             Divider()
             Button("Import Downloads") { model.importDownloads() }
             Button("Check Downloads") { model.checkDownloads() }
+            Divider()
+            Group {
+                Button("Move Up") { model.move(.up) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                Button("Move Down") { model.move(.down) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Button("Move to Top") { model.move(.top) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option, .shift])
+                Button("Move to Bottom") { model.move(.bottom) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option, .shift])
+            }
+            .disabled(!model.canReorder)
             Divider()
             Toggle("Replace Existing Cues", isOn: Binding(
                 get: { model.copyReplace }, set: { model.setCopyOptions(replace: $0, lock: model.copyLock) }))
@@ -58,6 +75,22 @@ struct AppCommands: Commands {
         """
         alert.runModal()
     }
+}
+
+@MainActor
+private func promptNewPlaylist(_ model: SessionModel) {
+    let alert = NSAlert()
+    alert.messageText = "New Playlist"
+    alert.informativeText = model.newPlaylistFolder.map { "In \($0.name)." } ?? "At the top level."
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+    field.placeholderString = "Name"
+    alert.accessoryView = field
+    alert.addButton(withTitle: "Create")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = field
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !name.isEmpty { model.newPlaylist(named: name) }
 }
 
 /// Off by default and never remembered: the GUI equivalent of the CLI's

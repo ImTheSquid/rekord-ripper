@@ -140,6 +140,18 @@ mod ffi {
         // playlist in its own order, narrowed by `query`.
         fn collection_visible(&self, code: u8, query: &str) -> Vec<u32>;
         fn playlist_visible(&self, id: &str, query: &str) -> Vec<u32>;
+        // Bumped by playlist edits, which leave `rows_revision` alone.
+        fn playlists_revision(&self) -> u64;
+        // Track ids are comma-separated; an empty `before` is the end. True
+        // when something was written.
+        fn add_to_playlist(&mut self, playlist: &str, track_ids: &str, before: &str) -> bool;
+        fn remove_from_playlist(&mut self, playlist: &str, track_ids: &str) -> bool;
+        fn move_in_playlist(&mut self, playlist: &str, track_ids: &str, before: &str) -> bool;
+        // The new playlist's id, or empty when refused. An empty `parent` is
+        // the top level.
+        fn create_playlist(&mut self, name: &str, parent: &str) -> String;
+        // Undoes the playlist edit a notice reports. True when it was undone.
+        fn undo_notice(&mut self, id: u64) -> bool;
         fn suggestions(&self, id: &str) -> Vec<SuggestionView>;
         // What each backend answered for the track's latest search.
         fn shop_answers(&self, src_id: &str) -> Vec<BackendAnswerView>;
@@ -465,6 +477,7 @@ fn action_code(action: Option<&NoticeAction>) -> u8 {
         Some(NoticeAction::ForgetEntry { .. }) => 8,
         Some(NoticeAction::Review(_)) => 9,
         Some(NoticeAction::AllowWritesWhileRunning) => 10,
+        Some(NoticeAction::UndoPlaylistEdit { .. }) => 11,
     }
 }
 
@@ -869,6 +882,38 @@ impl CoreSession {
         )
     }
 
+    fn playlists_revision(&self) -> u64 {
+        self.0.playlists_revision
+    }
+
+    fn add_to_playlist(&mut self, playlist: &str, track_ids: &str, before: &str) -> bool {
+        self.0
+            .add_to_playlist(playlist, ids(track_ids).collect(), non_empty(before).map(str::to_string))
+    }
+
+    fn remove_from_playlist(&mut self, playlist: &str, track_ids: &str) -> bool {
+        self.0.remove_from_playlist(playlist, ids(track_ids).collect())
+    }
+
+    fn move_in_playlist(&mut self, playlist: &str, track_ids: &str, before: &str) -> bool {
+        self.0
+            .move_in_playlist(playlist, ids(track_ids).collect(), non_empty(before).map(str::to_string))
+    }
+
+    fn create_playlist(&mut self, name: &str, parent: &str) -> String {
+        self.0
+            .create_playlist(name, non_empty(parent).map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    fn undo_notice(&mut self, id: u64) -> bool {
+        let token = self.0.status.since(0).find(|n| n.id == id).and_then(|n| match n.action {
+            Some(NoticeAction::UndoPlaylistEdit { token }) => Some(token),
+            _ => None,
+        });
+        token.is_some_and(|t| self.0.undo_playlist_edit(t))
+    }
+
     fn shop_answers(&self, src_id: &str) -> Vec<BackendAnswerView> {
         self.0
             .shop_answers(src_id)
@@ -962,6 +1007,9 @@ impl CoreSession {
             NoticeAction::ForceEntry { entry_id } => self.0.start_force(entry_id),
             NoticeAction::ForgetEntry { entry_id } => self.0.forget_entry(entry_id),
             NoticeAction::Review(kind) => return confirm_code(kind),
+            NoticeAction::UndoPlaylistEdit { token } => {
+                self.0.undo_playlist_edit(token);
+            }
             // The app takes these itself: it searches its selection rather
             // than a basket, and asks before allowing writes.
             NoticeAction::FillBasket

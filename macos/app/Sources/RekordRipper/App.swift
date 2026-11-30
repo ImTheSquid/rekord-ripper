@@ -168,12 +168,34 @@ struct SidebarView: View {
             }
             Section("Playlists") {
                 OutlineGroup(model.playlists, children: \.children) { node in
-                    Label(node.name, systemImage: node.folder ? "folder" : node.smart ? "gearshape" : "music.note.list")
+                    PlaylistRow(node: node)
                         .tag(Scope.playlist(node.id))
                 }
             }
         }
         .listStyle(.sidebar)
+    }
+}
+
+/// A sidebar playlist. One that holds tracks takes tracks dropped on it.
+private struct PlaylistRow: View {
+    @Environment(SessionModel.self) private var model
+    let node: PlaylistNode
+    @State private var targeted = false
+
+    var body: some View {
+        let label = Label(node.name, systemImage: node.folder ? "folder" : node.smart ? "gearshape" : "music.note.list")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        if node.editable {
+            label
+                .dropDestination(for: TrackDrop.self) { items, _ in
+                    model.dropOnPlaylist(items, node.id)
+                } isTargeted: { targeted = $0 }
+                .background(targeted ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 4))
+        } else {
+            label
+        }
     }
 }
 

@@ -58,7 +58,11 @@ open "target/macos/Rekord Ripper.app"
   Buy, and twins it can copy analysis to or from. With several tracks selected,
   it searches all of them, or copies one track's analysis to the rest.
 - **Drag and drop.** Drop a track on another to copy its analysis there. Drop an
-  audio file on a track to queue it as a better copy of that track.
+  audio file on a track to queue it as a better copy of that track. Drop tracks
+  on a sidebar playlist to add them to it.
+- **Playlists.** Add to Playlist and Remove from Playlist in a track's context
+  menu, Delete in a playlist, Move Up/Down/to Top/to Bottom (⌥⌘↑, ⌥⌘↓, with ⇧ for
+  the ends) and New Playlist… (⌘N). See [Editing playlists](#editing-playlists).
 - **Activity** (toolbar, ⌘0). Searches, downloads, the queue, and recent
   messages, each with a button for its next step.
 
@@ -74,7 +78,7 @@ The app and the TUI both pick up edits to `config.toml` and `credentials.toml`
 within a second. A file that no longer loads leaves the previous settings in
 place and says which line is wrong.
 
-Every write still goes through the same gates as the TUI. A review sheet shows
+Every write except a playlist edit goes through the same gates as the TUI. A review sheet shows
 each track before and after, with its cues. Confirmations the pipeline opens
 wait in Activity rather than interrupting you, and post a notification when the
 app is in the background. The app refuses to write while rekordbox is running.
@@ -749,6 +753,38 @@ rekord-ripper check --include-cloud --apply             # add missing seek table
 An exported stick holds byte-identical copies, so `--path <stick>/Contents
 --apply` fixes them there too and no export is needed. Files starting with `.`,
 such as macOS's `._` resource forks, are skipped.
+
+## Editing playlists
+
+`playlist` adds tracks to a rekordbox playlist, removes them, moves them, and
+creates playlists. A playlist is named by its ID, its path (`"gigs/warmup"`), or
+its name when no other playlist shares it. Tracks are picked with the same search
+as `dump`, or by ID.
+
+```bash
+rekord-ripper playlist create "jn next" --in "jack night"     # dry-run
+rekord-ripper playlist add "jn next" 'p:"jn4" is:lossless' --apply
+rekord-ripper playlist add "jn next" 12345678 --at 1 --apply
+rekord-ripper playlist move "jn next" burial --to 3 --apply
+rekord-ripper playlist remove "jn next" --apply -- -is:lossless
+rekord-ripper playlist undo --apply                           # newest first, one per run
+```
+
+A track already in the playlist is skipped rather than added twice. Removing a
+track removes every copy of it. Folders and smart playlists are refused: a
+folder holds playlists, and rekordbox fills a smart playlist from its rules.
+
+The rows are written the way rekordbox writes them. A removed entry is marked
+deleted rather than erased, the rest are renumbered, and every changed row is
+flagged for sync. On a cloud-synced library, the edit reaches your other devices
+like one made in rekordbox.
+
+In the app, an edit applies at once with no review sheet, since it changes no
+track data. Its notice has an Undo button. The app still refuses while rekordbox
+is running, and backs up `master.db` before its first edit of the session. The
+first edit's notice says where. Moves need the playlist in its own order, so they
+are off while the table is sorted or searched. Opening a playlist puts it back
+in its own order.
 
 ## Playlists that still hold the stream
 

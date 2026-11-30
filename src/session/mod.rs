@@ -11,6 +11,7 @@ pub mod confirm;
 pub mod diff;
 pub mod filter;
 pub mod pipeline;
+pub mod playlist;
 pub mod queue;
 pub mod review;
 pub mod shop;
@@ -65,6 +66,10 @@ pub enum NoticeAction {
     Review(ConfirmKind),
     /// Writing was refused because rekordbox is running.
     AllowWritesWhileRunning,
+    /// Reverse the playlist edit this notice reports.
+    UndoPlaylistEdit {
+        token: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +156,8 @@ pub struct Session {
     /// Bumped whenever `rows` is replaced, so a frontend holding a copy knows
     /// to fetch it again.
     pub rows_revision: u64,
+    /// Bumped whenever playlists or their tracks change and `rows` does not.
+    pub playlists_revision: u64,
     pub rb_running: bool,
     rb_last_polled: Instant,
 
@@ -190,6 +197,9 @@ pub struct Session {
     auto_advance: bool,
     /// Destination ids `copy --auto` would fill, as of the current `rows`.
     suggested: HashSet<String>,
+    /// Taken before the session's first playlist edit.
+    edit_backup: Option<std::path::PathBuf>,
+    undo: playlist::UndoStack,
 }
 
 fn suggested_destinations(db: &MasterDb) -> anyhow::Result<HashSet<String>> {
@@ -237,6 +247,7 @@ impl Session {
             safety,
             rows,
             rows_revision: 0,
+            playlists_revision: 0,
             rb_running: rekordbox_running(),
             rb_last_polled: Instant::now(),
             copy_opts: CopyOpts::default(),
@@ -257,6 +268,8 @@ impl Session {
             confirmations: Confirmations::default(),
             auto_advance: false,
             suggested,
+            edit_backup: None,
+            undo: playlist::UndoStack::default(),
         };
         session
             .status

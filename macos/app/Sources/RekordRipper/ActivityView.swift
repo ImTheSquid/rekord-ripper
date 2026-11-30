@@ -108,7 +108,7 @@ struct NoticeRow: View {
             Image(systemName: notice.level.symbol).foregroundStyle(notice.level.tone.color)
             Text(notice.text).font(.callout).textSelection(.enabled)
             Spacer(minLength: 4)
-            if let title = notice.step.title {
+            if let title = model.stepTitle(notice) {
                 Button(title) { model.perform(notice) }.controlSize(.small)
             }
         }

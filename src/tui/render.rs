@@ -296,6 +296,8 @@ fn status_hint(action: &NoticeAction, screen: Screen) -> String {
         NoticeAction::AllowWritesWhileRunning => {
             "Close it, or restart with --i-know-rekordbox-is-open-and-may-corrupt-my-data.".into()
         }
+        // The TUI does not edit playlists.
+        NoticeAction::UndoPlaylistEdit { .. } => String::new(),
     }
 }
 
