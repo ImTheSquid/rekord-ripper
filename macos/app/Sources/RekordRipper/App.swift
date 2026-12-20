@@ -28,6 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
 
     @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.discovery.stop()
+    }
+
+    @MainActor
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
         guard let warning = model?.quitWarning else { return .terminateNow }
         let alert = NSAlert()
@@ -69,20 +74,38 @@ struct MainView: View {
                 if model.rekordboxRunning {
                     RekordboxBanner()
                 }
-                LibraryTable()
+                if model.scope == .discovery {
+                    DiscoveryView(model: model.discovery)
+                } else {
+                    LibraryTable()
+                }
             }
             .overlay(alignment: .bottom) { ToastView() }
             .inspector(isPresented: $model.inspectorShown) {
-                InspectorView()
-                    .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
+                Group {
+                    if model.scope == .discovery {
+                        DiscoveryInspector(model: model.discovery)
+                    } else {
+                        InspectorView()
+                    }
+                }
+                .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
             }
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
-        .searchable(text: $model.query, placement: .toolbar, prompt: "Search")
+        .onChange(of: model.discovery.state?.cart_completed ?? 0) { previous, completed in
+            if completed > previous { model.activityShown = true }
+        }
+        .searchable(text: Binding(
+            get: { model.scope == .discovery ? model.discovery.query : model.query },
+            set: { if model.scope == .discovery { model.discovery.query = $0 } else { model.query = $0 } }
+        ), placement: .toolbar, prompt: "Search")
         .searchSuggestions {
-            ForEach(SearchHint.completing(model.query), id: \.self) { hint in
-                Text(hint.term).searchCompletion(hint.query)
+            if model.scope != .discovery {
+                ForEach(SearchHint.completing(model.query), id: \.self) { hint in
+                    Text(hint.term).searchCompletion(hint.query)
+                }
             }
         }
         .toolbar {
@@ -99,22 +122,18 @@ struct MainView: View {
                 }
             }
             ToolbarItem {
-                Button {
-                    confirmDeleteTracks(model, model.selection)
-                } label: {
-                    Label("Delete Tracks from Library", systemImage: "trash")
+                if model.scope != .discovery {
+                    Button {
+                        confirmDeleteTracks(model, model.selection)
+                    } label: {
+                        Label("Delete Tracks from Library", systemImage: "trash")
+                    }
+                    .help("Delete Selected Tracks from Library")
+                    .disabled(!model.visibleTracks.contains { model.selection.contains($0.id) })
                 }
-                .help("Delete Selected Tracks from Library")
-                .disabled(!model.visibleTracks.contains { model.selection.contains($0.id) })
             }
-            ToolbarItem {
-                ActivityButton()
-            }
-            ToolbarItem {
-                Button { model.inspectorShown.toggle() } label: {
-                    Label("Inspector", systemImage: "sidebar.trailing")
-                }
-                .help("Show or hide the inspector")
+            if model.scope != .discovery {
+                WindowActions()
             }
         }
         .sheet(item: Binding(get: { model.presentedConfirmation }, set: { if $0 == nil { model.presented = nil } })) {
@@ -123,16 +142,35 @@ struct MainView: View {
     }
 
     private var subtitle: String {
+        if model.scope == .discovery { return model.discovery.state?.live == true ? "Live" : "Preview" }
         let count = "\(model.visibleTracks.count) tracks"
         return model.defaultFilter.isEmpty ? count : "\(count) · Default filter applied · \(model.defaultFilter)"
     }
 
     private var title: String {
         switch model.scope {
+        case .discovery:
+            "Discovery"
         case let .collection(code):
             model.collections.first { $0.code == code }?.title ?? "Library"
         case let .playlist(id):
             PlaylistNode.find(id, in: model.playlists)?.name ?? "Playlist"
+        }
+    }
+}
+
+struct WindowActions: ToolbarContent {
+    @Environment(SessionModel.self) private var model
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            ActivityButton()
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button { model.inspectorShown.toggle() } label: {
+                Label("Inspector", systemImage: "sidebar.trailing")
+            }
+            .help("Show or hide the inspector")
         }
     }
 }
@@ -188,9 +226,14 @@ struct SidebarView: View {
             Section("Library") {
                 ForEach(model.collections) { c in
                     Label(c.title, systemImage: c.symbol)
-                        .badge(Int(c.count))
+                        .badge(Text(c.count.formatted()))
                         .tag(Scope.collection(c.code))
                 }
+                Label("Discovery", systemImage: "binoculars")
+                    .badge(model.discovery.state?.configured == true
+                           ? Text(model.discovery.wantedCount.formatted()) : nil)
+                    .help("Shows the number of Wanted discoveries")
+                    .tag(Scope.discovery)
             }
             Section {
                 OutlineGroup(model.playlists, children: \.children) { node in

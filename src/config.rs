@@ -410,6 +410,8 @@ pub struct BandcampCredentials {
     /// This is a full-account bearer token, not a read-only API key: it can read
     /// your purchase history and act as you. Keep this file mode 600.
     pub identity_cookie: Secret,
+    /// The cart belongs to the browser profile, independently of fan identity.
+    pub cart_client_id: Secret,
     /// Read the cookie from this file instead, for people who keep secrets in
     /// `pass` or similar. Takes precedence over `identity_cookie`.
     pub identity_cookie_file: Option<String>,
@@ -664,6 +666,7 @@ mod tests {
         let creds = Credentials {
             bandcamp: BandcampCredentials {
                 identity_cookie: Secret::new("from-config"),
+                cart_client_id: Secret::default(),
                 identity_cookie_file: None,
             },
             ..Default::default()

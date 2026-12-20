@@ -79,6 +79,7 @@ mod ffi {
 
         #[swift_bridge(associated_to = CoreSession)]
         fn open() -> Result<CoreSession, String>;
+        fn take_library_gate(&self) -> AppLibraryGate;
 
         // Rekordbox status and worker results. Call on every UI tick.
         fn poll(&mut self);
@@ -139,6 +140,7 @@ mod ffi {
         // Indices into `rows()`: a collection (`CollectionView::code`), or a
         // playlist in its own order, narrowed by `query`.
         fn collection_visible(&self, code: u8, query: &str, default_filter: &str) -> Vec<u32>;
+        fn collection_visible_count(&self, code: u8, query: &str, default_filter: &str) -> u32;
         fn playlist_visible(&self, id: &str, query: &str) -> Vec<u32>;
         // Comma-separated id:uuid pairs. Returns local audio paths eligible for Trash.
         fn delete_tracks(&mut self, tracks: &str, with_audio: bool) -> Vec<String>;
@@ -193,6 +195,16 @@ mod ffi {
         fn credentials(&self) -> Vec<CredentialView>;
         // Empty value removes it. Empty when written, otherwise why not.
         fn set_credential(&mut self, key: &str, value: &str) -> String;
+    }
+
+    extern "Rust" {
+        type AppLibraryGate;
+        type DiscoveryCore;
+        #[swift_bridge(associated_to = DiscoveryCore)]
+        fn start() -> DiscoveryCore;
+        fn snapshot_json(self: &DiscoveryCore) -> String;
+        fn command_json(self: &DiscoveryCore, input: &str) -> String;
+        fn stop(self: &DiscoveryCore);
     }
 
     extern "Rust" {
@@ -384,7 +396,29 @@ mod ffi {
 
 use ffi::{ConfirmFfi, FetchStatusFfi, ShopStatusFfi, StatusFfi};
 
-pub struct CoreSession(Session);
+pub struct CoreSession(Session, u64);
+pub struct AppLibraryGate {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+pub struct DiscoveryCore(rekord_ripper_discovery::Discovery);
+
+impl DiscoveryCore {
+    fn start() -> Self {
+        Self(rekord_ripper_discovery::Discovery::start())
+    }
+
+    fn snapshot_json(&self) -> String {
+        self.0.snapshot()
+    }
+
+    fn command_json(&self, input: &str) -> String {
+        self.0.command(input).err().map(|e| format!("{e:#}")).unwrap_or_default()
+    }
+
+    fn stop(&self) {
+        self.0.stop();
+    }
+}
 
 pub struct TrackRowView {
     row: TrackRow,
@@ -529,16 +563,28 @@ fn non_empty(s: &str) -> Option<&str> {
 
 impl CoreSession {
     fn open() -> Result<CoreSession, String> {
+        let _gate = rekord_ripper_discovery::library_gate();
         // Downloads rip into a scratch dir that a quit mid-gate leaves behind.
         let _ = rekord_ripper::fingerprint::ScratchDir::sweep_stale(
             std::time::Duration::from_secs(24 * 3600),
         );
         Session::open(SafetyOpts::default())
-            .map(CoreSession)
+            .map(|session| Self(session, rekord_ripper_discovery::library_revision()))
             .map_err(|e| format!("{e:#}"))
     }
 
+    fn take_library_gate(&self) -> AppLibraryGate {
+        AppLibraryGate { _guard: rekord_ripper_discovery::library_gate() }
+    }
+
     fn poll(&mut self) {
+        let revision = rekord_ripper_discovery::library_revision();
+        if revision != self.1 {
+            self.1 = revision;
+            if let Err(e) = self.0.reload_rows() {
+                self.0.status.warn(format!("Discovery updated the library, but reload failed: {e:#}"));
+            }
+        }
         self.0.poll_if_due();
         self.0.pump_worker();
     }
@@ -877,6 +923,12 @@ impl CoreSession {
             return Vec::new();
         };
         indices(self.0.scoped_visible_filtered(&Scope::Collection(c), query, default_filter))
+    }
+
+    fn collection_visible_count(&self, code: u8, query: &str, default_filter: &str) -> u32 {
+        collection_code(code).map_or(0, |collection| {
+            self.0.scoped_visible_filtered(&Scope::Collection(collection), query, default_filter).len() as u32
+        })
     }
 
     fn playlist_visible(&self, id: &str, query: &str) -> Vec<u32> {

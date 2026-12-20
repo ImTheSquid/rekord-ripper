@@ -52,7 +52,7 @@ struct TrackInspector: View {
 ///
 /// Under the toolbar, SwiftUI draws scrolled content below the inset but matches
 /// clicks as if there were none, so a button missed clicks by the toolbar's height.
-private struct InspectorScroll<Content: View>: View {
+struct InspectorScroll<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {

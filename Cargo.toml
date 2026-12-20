@@ -38,4 +38,4 @@ ureq = { version = "3.4", features = ["cookies", "json"] }
 uuid = { version = "1", features = ["v4", "v5"] }
 
 [workspace]
-members = ["macos/bridge"]
+members = ["macos/bridge", "macos/discovery"]

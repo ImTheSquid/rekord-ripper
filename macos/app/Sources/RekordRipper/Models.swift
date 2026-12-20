@@ -157,6 +157,7 @@ struct Notice: Identifiable, Equatable {
 
 /// What the library table shows.
 enum Scope: Hashable {
+    case discovery
     /// A `CollectionCount.code`.
     case collection(UInt8)
     case playlist(String)
@@ -171,10 +172,10 @@ struct CollectionCount: Identifiable, Equatable {
 
     var id: UInt8 { code }
 
-    init(_ v: CollectionViewRef) {
+    init(_ v: CollectionViewRef, count: UInt32) {
         code = v.code()
         title = v.title().toString()
-        count = v.count()
+        self.count = count
     }
 
     var symbol: String {

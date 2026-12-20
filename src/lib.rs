@@ -20,6 +20,12 @@ pub mod playlist_xml;
 pub mod playlists;
 pub(crate) mod presence;
 pub(crate) mod proc;
+
+/// Prepare a media helper with the same configured tools and search path as
+/// the bundled app, including when Finder launched it.
+pub fn media_command(program: &str) -> std::process::Command {
+    proc::capture(program)
+}
 pub mod query;
 pub mod relink;
 pub mod select;

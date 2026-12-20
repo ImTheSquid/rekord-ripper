@@ -87,8 +87,9 @@ struct LibraryTable: View {
         }
         .overlay {
             if rows.isEmpty, !model.tracks.isEmpty {
-                if !model.query.isEmpty {
-                    ContentUnavailableView.search(text: model.query)
+                let query = model.scope == .discovery ? model.discovery.query : model.query
+                if !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
                 } else if !model.defaultFilter.isEmpty {
                     ContentUnavailableView("No Tracks Match the Default Filter", systemImage: "line.3.horizontal.decrease.circle")
                 }

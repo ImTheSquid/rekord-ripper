@@ -9,6 +9,7 @@ import RekordRipperBridge
 @MainActor
 @Observable
 final class SessionModel {
+    let discovery = DiscoveryModel()
     private(set) var openError: String?
     @ObservationIgnored private var core: CoreActor?
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -18,13 +19,46 @@ final class SessionModel {
     private(set) var tracks: [Track] = []
     @ObservationIgnored private var trackIndex: [Track.ID: Int] = [:]
     @ObservationIgnored private var visibleIndices: [Int] = []
-    private(set) var visibleTracks: [Track] = []
+    private var libraryTracks: [Track] = []
+    var visibleTracks: [Track] {
+        guard scope == .discovery else { return libraryTracks }
+        guard discovery.group == "Filed" else { return [] }
+        var seen = Set<Track.ID>()
+        return discovery.visibleRows.compactMap { row in
+            guard let id = row.trackID, seen.insert(id).inserted else { return nil }
+            return track(id)
+        }
+    }
     private(set) var playlists: [PlaylistNode] = []
     private(set) var collections: [CollectionCount] = []
     var scope = Scope.library { didSet { if scope != oldValue { kick() } } }
     var query = "" { didSet { if query != oldValue { kick() } } }
     private var defaultFilters: [String: String] = [:]
-    var selection = Set<Track.ID>() { didSet { if selection != oldValue { kick() } } }
+    private var librarySelection = Set<Track.ID>()
+    // Filed uses library IDs in the table, but keeps Discovery keys for review actions.
+    var selection: Set<Track.ID> {
+        get {
+            guard scope == .discovery else { return librarySelection }
+            guard discovery.group == "Filed", !discovery.selectedKeys.isEmpty else { return [] }
+            return Set(discovery.visibleRows.compactMap {
+                discovery.selectedKeys.contains($0.key) ? $0.trackID : nil
+            })
+        }
+        set {
+            guard newValue != selection else { return }
+            if scope == .discovery {
+                guard discovery.group == "Filed" else { return }
+                var remaining = newValue
+                discovery.selectedKeys = Set(discovery.visibleRows.compactMap { row in
+                    guard let id = row.trackID, remaining.remove(id) != nil else { return nil }
+                    return row.key
+                })
+            } else {
+                librarySelection = newValue
+            }
+            kick()
+        }
+    }
     /// Set by the table, which owns its sort order.
     var tableSorted = false
     private(set) var inspection: Inspection?
@@ -69,6 +103,7 @@ final class SessionModel {
     /// pipeline opened waits to be looked at.
     @ObservationIgnored private var requested: [Confirmation.Kind: Date] = [:]
 
+    var settingsTab = SettingsTab.general
     var activityShown = false
     var inspectorShown = true
     private(set) var autoAdvance = true
@@ -127,7 +162,7 @@ final class SessionModel {
         PollRequest(
             scope: scope,
             query: query,
-            defaultFilter: defaultFilter,
+            defaultFilters: defaultFilters,
             inspected: selection.count == 1 ? selection.first : nil,
             searched: searched
         )
@@ -138,7 +173,8 @@ final class SessionModel {
             tracks = t
             trackIndex = Dictionary(uniqueKeysWithValues: t.enumerated().map { ($1.id, $0) })
             let ids = Set(trackIndex.keys)
-            if !selection.isSubset(of: ids) { selection.formIntersection(ids) }
+            if !librarySelection.isSubset(of: ids) { librarySelection.formIntersection(ids) }
+            if scope == .discovery, !selection.isSubset(of: ids) { selection.formIntersection(ids) }
         }
         if let p = s.playlists, p != playlists { playlists = p }
         if let c = s.collections, c != collections { collections = c }
@@ -146,7 +182,7 @@ final class SessionModel {
         if let c = s.credentials { credentials = c }
         if let v = s.visible { visibleIndices = v }
         if s.tracks != nil || s.visible != nil {
-            visibleTracks = visibleIndices.compactMap { $0 < tracks.count ? tracks[$0] : nil }
+            libraryTracks = visibleIndices.compactMap { $0 < tracks.count ? tracks[$0] : nil }
         }
         if case let .some(i) = s.inspection, i != inspection { inspection = i }
 
@@ -304,7 +340,7 @@ final class SessionModel {
     }
 
     var busy: Bool {
-        shop.busy || !downloads.isEmpty || entries.contains(where: \.inFlight)
+        shop.busy || !downloads.isEmpty || entries.contains(where: \.inFlight) || discovery.state?.cart_busy == true
     }
 
     func offers(for id: Track.ID) -> [Offer] { offersBySrc[id] ?? [] }

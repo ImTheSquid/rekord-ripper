@@ -1,23 +1,44 @@
 import AppKit
 import SwiftUI
 
-/// Edits `config.toml` through the core, which saves each change as it is made
-/// and picks up edits made to the file directly.
+enum SettingsTab: Hashable {
+    case general, search, sources, matching, discovery
+}
+
 struct SettingsView: View {
+    @Environment(SessionModel.self) private var model
+
     var body: some View {
-        TabView {
+        @Bindable var model = model
+        TabView(selection: $model.settingsTab) {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
             SettingsPage(groups: ["Search"])
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                .tag(SettingsTab.search)
             SettingsPage(groups: ["Bandcamp", "SoundCloud", "Soulseek"],
                          footer: "Keys, passwords and cookies are saved to credentials.toml, readable only by you, "
                              + "and are never shown again once saved.")
                 .tabItem { Label("Sources", systemImage: "network") }
+                .tag(SettingsTab.sources)
             SettingsPage(groups: ["Fingerprint Gate"],
                          footer: "These decide whether a download is the same recording as your track. "
                              + "Loosening them lets a different recording pass the check.")
                 .tabItem { Label("Matching", systemImage: "waveform") }
+                .tag(SettingsTab.matching)
+            Group {
+                if let discovery = model.discovery.state {
+                    DiscoverySettings(model: model.discovery, settings: discovery.settings)
+                } else if model.discovery.error.isEmpty {
+                    ProgressView("Opening Discovery")
+                } else {
+                    ContentUnavailableView("Discovery Unavailable", systemImage: "exclamationmark.triangle",
+                                           description: Text(model.discovery.error))
+                }
+            }
+            .tabItem { Label("Discovery", systemImage: "binoculars") }
+            .tag(SettingsTab.discovery)
         }
         .frame(width: 560, height: 540)
     }
@@ -70,6 +91,124 @@ private struct GeneralSettings: View {
         if !NSWorkspace.shared.open(url) {
             NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()])
         }
+    }
+}
+
+private struct DiscoverySettings: View {
+    let model: DiscoveryModel
+    @State private var settings: DiscoverySnapshot.Settings
+    @State private var lastSubmission: [String: String]?
+    @FocusState private var focusedField: String?
+
+    init(model: DiscoveryModel, settings: DiscoverySnapshot.Settings) {
+        self.model = model
+        _settings = State(initialValue: settings)
+    }
+
+    var body: some View {
+        let live = model.state?.live == true
+        Form {
+            Section {
+                TextField("Likes profile", text: nonNil(\.soundcloud), prompt: Text("@handle"))
+                    .focused($focusedField, equals: "profile")
+                TextField("Playlist URL", text: nonNil(\.soundcloud_playlist),
+                          prompt: Text("https://soundcloud.com/artist/sets/playlist"))
+                    .focused($focusedField, equals: "playlistURL")
+            } header: {
+                Text("SoundCloud")
+            } footer: {
+                Text("Use public likes, a public playlist, or both. Leave both blank to use only saved links.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                folder("Music URL inbox", path: nonNil(\.link_inbox))
+            } footer: {
+                Text("In Live, each .txt file here goes to Trash after its links are saved. Use one URL per line. Clear the path to stop watching.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Folders") {
+                folder("Browser downloads", path: $settings.downloads)
+                folder("Singles", path: $settings.singles)
+                folder("Albums", path: $settings.albums)
+            }
+
+            Section("Rekordbox") {
+                TextField("Numbered playlist prefix", text: nonNil(\.playlist_prefix), prompt: Text("Collection only"))
+                    .focused($focusedField, equals: "prefix")
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(live)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if live {
+                HStack {
+                    if model.error.isEmpty {
+                        Label("Settings are locked while Discovery is Live.", systemImage: "lock")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(model.error).foregroundStyle(.red)
+                    }
+                    Spacer()
+                    Button("Return to Preview", action: model.returnToPreview)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .background(.bar)
+            } else if lastSubmission != nil {
+                let error = model.error.isEmpty ? model.state?.settings_error ?? "" : model.error
+                if !error.isEmpty {
+                    Text(error).foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .background(.bar)
+                }
+            }
+        }
+        .onSubmit(save)
+        .onChange(of: focusedField) { previous, _ in
+            if previous != nil { save() }
+        }
+        .onDisappear(perform: save)
+    }
+
+    private func folder(_ title: String, path: Binding<String>) -> some View {
+        LabeledContent(title) {
+            HStack {
+                TextField(title, text: path, prompt: Text("not set")).labelsHidden()
+                    .focused($focusedField, equals: title)
+                Button("Choose…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.canCreateDirectories = true
+                    if panel.runModal() == .OK, let url = panel.url {
+                        path.wrappedValue = url.path
+                        save()
+                    }
+                }
+            }
+        }
+    }
+
+    private func save() {
+        guard let state = model.state, !state.live else { return }
+        if lastSubmission == nil, state.configured, settings == state.settings { return }
+        let values = [
+            "profile": settings.soundcloud ?? "", "soundcloud_playlist": settings.soundcloud_playlist ?? "",
+            "link_inbox": settings.link_inbox ?? "",
+            "singles": settings.singles, "albums": settings.albums, "downloads": settings.downloads,
+            "playlist": settings.playlist_prefix ?? ""
+        ]
+        guard values != lastSubmission || !state.settings_error.isEmpty || !model.error.isEmpty else { return }
+        lastSubmission = values
+        model.send("save_settings", values)
+    }
+
+    private func nonNil(_ key: WritableKeyPath<DiscoverySnapshot.Settings, String?>) -> Binding<String> {
+        Binding(get: { settings[keyPath: key] ?? "" }, set: { settings[keyPath: key] = $0 })
     }
 }
 
@@ -181,6 +320,9 @@ private struct CredentialRow: View {
             }
             if let error = model.settingError, error.key == credential.id {
                 Text(error.message).font(.caption).foregroundStyle(.red)
+            } else if credential.id == "bandcamp.cart_client_id" && !credential.set {
+                Text("Open Bandcamp in your usual browser. Paste the cart_client_id cookie value from the same profile as your identity cookie, then press Return.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else if !credential.note.isEmpty {
                 Text(credential.note).font(.caption)
                     .foregroundStyle(credential.overridden ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
@@ -191,7 +333,7 @@ private struct CredentialRow: View {
             if !credential.secret, !focused { draft = value }
         }
         .onChange(of: focused) { _, now in
-            if !now, !credential.secret { save() }
+            if !now, !credential.secret || credential.id == "bandcamp.cart_client_id" { save() }
         }
     }
 
