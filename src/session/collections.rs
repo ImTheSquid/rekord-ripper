@@ -99,9 +99,11 @@ fn scoped(
     members: Option<&[String]>,
     suggested: &HashSet<String>,
     query: &str,
+    default_filter: &str,
 ) -> Vec<usize> {
     let q = Query::parse(query);
-    let matches = |r: &TrackRow| q.matches(r.fields());
+    let default = Query::parse(default_filter);
+    let matches = |r: &TrackRow| q.matches(r.fields()) && default.matches(r.fields());
     match members {
         Some(ids) => {
             let index: HashMap<&str, usize> = rows
@@ -147,8 +149,12 @@ fn twins(rows: &[TrackRow], row: &TrackRow) -> Vec<Suggestion> {
 impl Session {
     /// Indices into `rows` for the table: `scope` narrowed by `query`.
     pub fn scoped_visible(&self, scope: &Scope, query: &str) -> Vec<usize> {
+        self.scoped_visible_filtered(scope, query, "")
+    }
+
+    pub fn scoped_visible_filtered(&self, scope: &Scope, query: &str, default_filter: &str) -> Vec<usize> {
         match scope {
-            Scope::Collection(c) => scoped(&self.rows, *c, None, &self.suggested, query),
+            Scope::Collection(c) => scoped(&self.rows, *c, None, &self.suggested, query, default_filter),
             Scope::Playlist(id) => {
                 let members = crate::playlists::members(&self.db, id).unwrap_or_default();
                 scoped(
@@ -157,6 +163,7 @@ impl Session {
                     Some(&members),
                     &self.suggested,
                     query,
+                    default_filter,
                 )
             }
         }
@@ -231,7 +238,7 @@ mod tests {
         let mut cloud_flac = row("4", "d", 0);
         cloud_flac.origin = Origin::Cloud;
         let rows = [flac, mp3, stream, cloud_flac];
-        let got = scoped(&rows, Collection::NeedsUpgrade, None, &none(), "");
+        let got = scoped(&rows, Collection::NeedsUpgrade, None, &none(), "", "");
         assert_eq!(got, [1, 2]);
     }
 
@@ -243,7 +250,7 @@ mod tests {
         here.present = Some(true);
         let unknown = row("3", "c", 0);
         let rows = [gone, here, unknown];
-        assert_eq!(scoped(&rows, Collection::Missing, None, &none(), ""), [0]);
+        assert_eq!(scoped(&rows, Collection::Missing, None, &none(), "", ""), [0]);
     }
 
     #[test]
@@ -254,10 +261,28 @@ mod tests {
             row("3", "apricot", 0),
         ];
         let members = ["3".to_string(), "gone".into(), "1".into(), "2".into()];
-        let got = scoped(&rows, Collection::Library, Some(&members), &none(), "");
+        let got = scoped(&rows, Collection::Library, Some(&members), &none(), "", "");
         assert_eq!(got, [2, 0, 1]);
-        let got = scoped(&rows, Collection::Library, Some(&members), &none(), "ap");
+        let got = scoped(&rows, Collection::Library, Some(&members), &none(), "ap", "");
         assert_eq!(got, [2, 0], "the query still narrows a playlist");
+    }
+
+    #[test]
+    fn the_default_filter_and_search_have_independent_or_groups() {
+        let rows = [
+            row("1", "apple pie", 0),
+            row("2", "pear tart", 0),
+            row("3", "apple juice", 0),
+            row("4", "plum tart", 0),
+        ];
+        assert_eq!(
+            scoped(&rows, Collection::Library, None, &none(), "pie OR tart", "apple OR pear"),
+            [0, 1]
+        );
+        assert_eq!(
+            scoped(&rows, Collection::Library, None, &none(), "", "apple OR pear"),
+            [0, 1, 2]
+        );
     }
 
     #[test]
@@ -265,7 +290,7 @@ mod tests {
         let rows = [row("1", "a", 0), row("2", "b", 0)];
         let suggested = HashSet::from(["2".to_string()]);
         assert_eq!(
-            scoped(&rows, Collection::SuggestedTransfers, None, &suggested, ""),
+            scoped(&rows, Collection::SuggestedTransfers, None, &suggested, "", ""),
             [1]
         );
     }

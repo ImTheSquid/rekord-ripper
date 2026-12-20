@@ -23,6 +23,7 @@ final class SessionModel {
     private(set) var collections: [CollectionCount] = []
     var scope = Scope.library { didSet { if scope != oldValue { kick() } } }
     var query = "" { didSet { if query != oldValue { kick() } } }
+    private var defaultFilters: [String: String] = [:]
     var selection = Set<Track.ID>() { didSet { if selection != oldValue { kick() } } }
     /// Set by the table, which owns its sort order.
     var tableSorted = false
@@ -89,6 +90,7 @@ final class SessionModel {
         }
         let defaults = UserDefaults.standard
         Self.adoptPreferences(from: "com.github.imthesquid.rekord-ripper", into: defaults)
+        defaultFilters = defaults.dictionary(forKey: "collectionDefaultFilters") as? [String: String] ?? [:]
         setAutoAdvance(defaults.object(forKey: "autoAdvance") as? Bool ?? true)
         if defaults.object(forKey: "replaceCues") != nil {
             setCopyOptions(replace: defaults.bool(forKey: "replaceCues"), lock: defaults.bool(forKey: "lockAfterCopy"))
@@ -125,6 +127,7 @@ final class SessionModel {
         PollRequest(
             scope: scope,
             query: query,
+            defaultFilter: defaultFilter,
             inspected: selection.count == 1 ? selection.first : nil,
             searched: searched
         )
@@ -248,6 +251,25 @@ final class SessionModel {
 
     var selectedTracks: [Track] { selection.compactMap(track) }
 
+    var defaultFilter: String {
+        guard case let .collection(code) = scope else { return "" }
+        return defaultFilter(for: code)
+    }
+
+    func defaultFilter(for code: UInt8) -> String {
+        defaultFilters[String(code)] ?? ""
+    }
+
+    func setDefaultFilter(_ value: String, for code: UInt8, applyToAll: Bool = false) {
+        let filter = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let codes = applyToAll ? collections.map(\.code) : [code]
+        for code in codes {
+            defaultFilters[String(code)] = filter.isEmpty ? nil : filter
+        }
+        UserDefaults.standard.set(defaultFilters, forKey: "collectionDefaultFilters")
+        kick()
+    }
+
     func stepTitle(_ notice: Notice) -> String? {
         notice.step == .undo && undone.contains(notice.id) ? nil : notice.step.title
     }
@@ -330,6 +352,31 @@ final class SessionModel {
 
     func reload() {
         send { $0.reload_rows() }
+    }
+
+    func deleteTracks(_ tracks: [Track], withAudio: Bool) {
+        guard !tracks.isEmpty else { return }
+        let keys = tracks.map { "\($0.id):\($0.uuid)" }.joined(separator: ",")
+        send { core in
+            let paths = core.delete_tracks(keys, withAudio)
+            var moved: UInt32 = 0
+            var failures: [String] = []
+            for path in paths {
+                let url = URL(fileURLWithPath: path.as_str().toString())
+                do {
+                    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard values.isRegularFile == true, values.isSymbolicLink == false else {
+                        failures.append("\(url.lastPathComponent) is no longer a regular file.")
+                        continue
+                    }
+                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                    moved += 1
+                } catch {
+                    failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
+                }
+            }
+            core.report_trash_result(moved, UInt32(failures.count), failures.first ?? "")
+        }
     }
 
     func findBetterCopies(_ ids: Set<Track.ID>) {

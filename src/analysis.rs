@@ -550,6 +550,19 @@ pub fn apply_plan(db: &mut MasterDb, plan: &Plan) -> Result<PathBuf> {
 
     let tx = db.conn.transaction()?;
 
+    // A queued transfer can outlive either of its tracks.
+    for track in [&plan.src, &plan.dst] {
+        let live: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE ID = ?1 AND UUID = ?2
+                             AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL))",
+            params![track.id, track.uuid],
+            |r| r.get(0),
+        )?;
+        if !live {
+            bail!("track {} was deleted or replaced after the transfer was planned", track.id);
+        }
+    }
+
     let start_usn: i64 = tx.query_row(
         "SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'",
         [],
@@ -1084,7 +1097,8 @@ fn load_destinations(db: &MasterDb, include_cued: bool) -> Result<Vec<Candidate>
         SELECT c.ID, c.Title, a.Name AS Artist, c.Length
         FROM djmdContent c
         LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
-        WHERE (c.Analysed & 128) = 0
+        WHERE (c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL)
+          AND (c.Analysed & 128) = 0
           AND c.FileType IN (0, 1, 4, 5, 11)
           AND (
             ?1 = 1
@@ -1100,12 +1114,13 @@ fn load_sources(db: &MasterDb) -> Result<Vec<Candidate>> {
         SELECT c.ID, c.Title, a.Name AS Artist, c.Length
         FROM djmdContent c
         LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
-        WHERE (c.Analysed & 128) != 0
+        WHERE (c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL)
+          AND ((c.Analysed & 128) != 0
            OR EXISTS (
                 SELECT 1 FROM djmdCue
                 WHERE ContentID = c.ID
                   AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
-              )";
+              ))";
     load_candidates(db, sql, &[])
 }
 

@@ -78,7 +78,7 @@ struct MainView: View {
             }
         }
         .navigationTitle(title)
-        .navigationSubtitle("\(model.visibleTracks.count) tracks")
+        .navigationSubtitle(subtitle)
         .searchable(text: $model.query, placement: .toolbar, prompt: "Search")
         .searchSuggestions {
             ForEach(SearchHint.completing(model.query), id: \.self) { hint in
@@ -86,6 +86,27 @@ struct MainView: View {
             }
         }
         .toolbar {
+            ToolbarItem {
+                if case let .collection(code) = model.scope {
+                    Button {
+                        promptDefaultFilter(model, code: code, title: title)
+                    } label: {
+                        Label("Default Filter", systemImage: model.defaultFilter.isEmpty
+                              ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                    }
+                    .help(model.defaultFilter.isEmpty ? "Set Default Filter for \(title)"
+                          : "Default filter applied · \(model.defaultFilter)")
+                }
+            }
+            ToolbarItem {
+                Button {
+                    confirmDeleteTracks(model, model.selection)
+                } label: {
+                    Label("Delete Tracks from Library", systemImage: "trash")
+                }
+                .help("Delete Selected Tracks from Library")
+                .disabled(!model.visibleTracks.contains { model.selection.contains($0.id) })
+            }
             ToolbarItem {
                 ActivityButton()
             }
@@ -99,6 +120,11 @@ struct MainView: View {
         .sheet(item: Binding(get: { model.presentedConfirmation }, set: { if $0 == nil { model.presented = nil } })) {
             ReviewSheet(confirmation: $0)
         }
+    }
+
+    private var subtitle: String {
+        let count = "\(model.visibleTracks.count) tracks"
+        return model.defaultFilter.isEmpty ? count : "\(count) · Default filter applied · \(model.defaultFilter)"
     }
 
     private var title: String {
@@ -126,7 +152,7 @@ struct SearchHint: Hashable {
         let word = query.split(separator: " ", omittingEmptySubsequences: false).last.map(String.init) ?? ""
         let bare = word.hasPrefix("-") ? String(word.dropFirst()) : word
         guard !bare.isEmpty else { return [] }
-        let head = query.dropLast(word.count)
+        let head = String(query.dropLast(word.count))
         let sign = word.hasPrefix("-") ? "-" : ""
         return terms
             .filter { $0.hasPrefix(bare.lowercased()) && $0 != bare.lowercased() }

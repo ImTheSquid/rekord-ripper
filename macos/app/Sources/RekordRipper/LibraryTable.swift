@@ -27,13 +27,17 @@ struct LibraryTable: View {
             TableColumn("Artist", value: \.artist)
                 .width(min: 100, ideal: 180)
             TableColumn("BPM", value: \.bpmValue) { t in
-                Text(t.bpmText).monospacedDigit()
+                Text(t.bpmText)
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(56)
             TableColumn("Key", value: \.key)
                 .width(40)
             TableColumn("Time", value: \.lengthSort) { t in
-                Text(t.lengthText).monospacedDigit()
+                Text(t.lengthText)
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(48)
             TableColumn("Source", value: \.sourceText) { t in
@@ -72,6 +76,7 @@ struct LibraryTable: View {
                 if let playlist = model.editablePlaylist {
                     Button("Remove from \(playlist.name)") { model.removeFromPlaylist(ids) }
                 }
+                Button("Delete from Library…", role: .destructive) { confirmDeleteTracks(model, ids) }
                 Divider()
                 Button("Copy Artist and Title") { model.copy(ids, .both) }
                 Button("Copy Title") { model.copy(ids, .title) }
@@ -82,7 +87,11 @@ struct LibraryTable: View {
         }
         .overlay {
             if rows.isEmpty, !model.tracks.isEmpty {
-                ContentUnavailableView.search(text: model.query)
+                if !model.query.isEmpty {
+                    ContentUnavailableView.search(text: model.query)
+                } else if !model.defaultFilter.isEmpty {
+                    ContentUnavailableView("No Tracks Match the Default Filter", systemImage: "line.3.horizontal.decrease.circle")
+                }
             }
         }
         .background(FixedRowHeight(rows: rows.count))

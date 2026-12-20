@@ -9,6 +9,7 @@ struct OpenError: Error {
 struct PollRequest: Equatable {
     var scope = Scope.library
     var query = ""
+    var defaultFilter = ""
     var inspected: String?
     /// Tracks whose search state is worth asking after.
     var searched: Set<String> = []
@@ -73,6 +74,7 @@ actor CoreActor {
         let playlists: UInt64
         let scope: Scope
         let query: String
+        let defaultFilter: String
     }
 
     private struct InspectionKey: Equatable {
@@ -116,11 +118,12 @@ actor CoreActor {
             s.credentials = core.credentials().map(CredentialSetting.init)
         }
 
-        let vkey = VisibleKey(revision: rev, playlists: prev, scope: req.scope, query: req.query)
+        let vkey = VisibleKey(revision: rev, playlists: prev, scope: req.scope,
+                              query: req.query, defaultFilter: req.defaultFilter)
         if vkey != visibleKey {
             visibleKey = vkey
             let raw = switch req.scope {
-            case let .collection(code): core.collection_visible(code, req.query)
+            case let .collection(code): core.collection_visible(code, req.query, req.defaultFilter)
             case let .playlist(id): core.playlist_visible(id, req.query)
             }
             let v = raw.map { Int($0) }
