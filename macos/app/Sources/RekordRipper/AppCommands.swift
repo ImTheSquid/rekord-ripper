@@ -61,17 +61,17 @@ struct AppCommands: Commands {
         let alert = NSAlert()
         alert.messageText = "Search Syntax"
         alert.informativeText = """
-        burial untrue            both words, in any order
-        "burial untrue"          adjacent, in that order
-        burial -remix            excludes remix
-        burial OR zomby          either one
-        p:"jack night"           tracks in a playlist or folder
-        is:stream  is:missing    where the audio lives
-        is:lossless  type:flac   what you have
-        has:cues  is:locked      what the track carries
-        bpm:120-130  len:>6m     numbers, comparisons and spans
+        burial untrue            both words
+        "burial untrue"          exact phrase
+        burial -remix            exclude term
+        burial OR zomby          either term
+        p:"jack night"           playlist or folder
+        is:stream  is:missing    source or file status
+        is:lossless  type:flac   format
+        has:cues  is:locked      cues or lock status
+        bpm:120-130  len:>6m     BPM or duration
 
-        Every term matches as a substring. A numeric query is an exact track ID.
+        Terms match substrings. Numbers alone match a track ID.
         """
         alert.runModal()
     }
@@ -82,7 +82,7 @@ struct AppCommands: Commands {
 func promptNewPlaylist(_ model: SessionModel, in folder: PlaylistNode?) {
     let alert = NSAlert()
     alert.messageText = "New Playlist"
-    alert.informativeText = folder.map { "In \($0.name)." } ?? "At the top level."
+    alert.informativeText = folder.map { "In “\($0.name)”" } ?? ""
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
     field.placeholderString = "Name"
     alert.accessoryView = field
@@ -97,8 +97,8 @@ func promptNewPlaylist(_ model: SessionModel, in folder: PlaylistNode?) {
 @MainActor
 func confirmDeletePlaylist(_ model: SessionModel, _ node: PlaylistNode) {
     let alert = NSAlert()
-    alert.messageText = "Delete the playlist “\(node.name)”?"
-    alert.informativeText = "Its tracks stay in your library. The notice afterwards can undo it."
+    alert.messageText = "Delete “\(node.name)”?"
+    alert.informativeText = "Tracks stay in your library."
     alert.addButton(withTitle: "Delete")
     alert.addButton(withTitle: "Cancel")
     alert.buttons[0].hasDestructiveAction = true
@@ -112,8 +112,7 @@ func promptDefaultFilter(_ model: SessionModel, code: UInt8, title: String) {
     let saved = model.defaultFilter(for: code)
     let alert = NSAlert()
     alert.messageText = "Default Filter for \(title)"
-    alert.informativeText = "Use search syntax to set a default for this view. "
-        + "Apply to All replaces the default in every Library view. Leave the field empty to clear the filter."
+    alert.informativeText = "Default search filter for this view. Leave empty to clear."
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
     field.placeholderString = "is:local -is:lossless"
     field.stringValue = saved
@@ -140,8 +139,7 @@ func confirmDeleteTracks(_ model: SessionModel, _ ids: Set<Track.ID>) {
     alert.messageText = tracks.count == 1
         ? "Delete “\(first.displayTitle)” from the library?"
         : "Delete \(tracks.count) tracks from the library?"
-    alert.informativeText = "This removes the tracks from the rekordbox collection and its playlists. "
-        + "The removal can sync to other devices. Audio files used by other tracks stay where they are."
+    alert.informativeText = "Removes selected tracks from rekordbox and its playlists. Shared audio files are kept."
     let audio = NSButton(checkboxWithTitle: "Move local audio files to Trash", target: nil, action: nil)
     audio.sizeToFit()
     audio.isEnabled = tracks.contains { $0.origin == .local && $0.present == true }
@@ -161,8 +159,7 @@ func confirmBypassRekordboxCheck(_ model: SessionModel) {
     let alert = NSAlert()
     alert.alertStyle = .critical
     alert.messageText = "Write to master.db while rekordbox is open?"
-    alert.informativeText = "Rekordbox keeps its own copy of the database in memory and may overwrite "
-        + "or corrupt these changes. This lasts until you quit Rekord Ripper."
+    alert.informativeText = "Rekordbox may overwrite or corrupt changes while open. Resets on quit."
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Allow Writes")
     if alert.runModal() == .alertSecondButtonReturn {

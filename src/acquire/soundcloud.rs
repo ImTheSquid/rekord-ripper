@@ -177,10 +177,7 @@ impl SoundCloud {
             return Err(BackendError::CredentialsUnusable {
                 backend: BackendId::SoundCloud,
                 detail: detail.clone(),
-                how_to_fix: "export a Netscape cookie jar with a cookies.txt \
-                             browser extension — a `document.cookie` dump cannot \
-                             include HttpOnly cookies and may be missing the \
-                             session entirely"
+                how_to_fix: "export a Netscape cookies.txt file (document.cookie omits HttpOnly cookies)"
                     .into(),
             });
         }
@@ -214,34 +211,19 @@ impl SoundCloud {
             if lower.contains("extracted 0 cookies") {
                 return Err(unusable(
                     line,
-                    "nothing decrypted — check the profile path, and that the \
-                     browser has been signed in at least once",
+                    "no cookies decrypted; check profile path and browser login",
                 ));
             }
-            // The decisive test, and the only one that is actually about
-            // SoundCloud: yt-dlp asked for the original and was told to
-            // register, while we believe we are signed in. Whatever the jar
-            // contains, this session is anonymous to SoundCloud.
             if missed_original(line) {
                 return Err(unusable(
                     line,
-                    "cookies loaded but SoundCloud does not treat this session \
-                     as signed in — the session cookies are probably among the \
-                     ones that failed to decrypt; export a cookie jar and use \
-                     cookies_file instead",
+                    "SoundCloud rejected session; export cookies.txt and use cookies_file",
                 ));
             }
-            // A decrypt failure loses the *value* and keeps the name, so a jar
-            // can look populated while every session cookie is an empty string
-            // — which is silently anonymous. Nothing here can tell which half
-            // the session landed in, so a partial failure is fatal too.
             if lower.contains("could not be decrypted") || lower.contains("failed to decrypt") {
                 return Err(unusable(
                     line,
-                    "the cookie encryption key does not match this browser — a \
-                     Chromium fork read via `chromium:<path>` keeps its key under \
-                     its own keychain name, and the names survive while the values \
-                     do not; export a cookie jar and use cookies_file instead",
+                    "cookie decryption failed (unsupported browser keychain); use cookies_file",
                 ));
             }
         }
@@ -549,9 +531,7 @@ impl super::AcquisitionBackend for SoundCloud {
                             // could have had — say so rather than let the user
                             // conclude MP3 is all there is.
                             offer.enrich_error = Some(
-                                "this track has an artist-enabled original, which \
-                                 needs a signed-in session — set \
-                                 soundcloud.cookies_from_browser"
+                                "artist-enabled original requires login (set soundcloud.cookies_from_browser)"
                                     .into(),
                             );
                         }

@@ -164,7 +164,7 @@ impl Meter {
         {
             if line == "complete" {
                 self.complete = true;
-                self.text = "100% · saving from sky".into();
+                self.text = "100% · downloading from slskd".into();
                 break;
             }
             if line.starts_with("queued") {

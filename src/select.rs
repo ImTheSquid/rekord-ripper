@@ -41,8 +41,7 @@ pub fn hits(db: &MasterDb, query: &str, max: usize) -> Result<Vec<Hit>> {
     }
     if matched.len() > max {
         bail!(
-            "--match {query:?} matched {} tracks, over the {max} cap. \
-             Narrow it, or raise --match-max.",
+            "--match {query:?} matched {} tracks (max {max}); narrow query or raise --match-max",
             matched.len()
         );
     }
@@ -56,7 +55,7 @@ pub fn pick(db: &MasterDb, query: &str, within: Option<&[String]>) -> Result<Vec
     let rows = load_rows(db)?;
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
-        bail!("give a search or track IDs");
+        bail!("provide a search query or track IDs");
     }
     let hit = |r: &crate::library::TrackRow| Hit {
         id: r.id.clone(),

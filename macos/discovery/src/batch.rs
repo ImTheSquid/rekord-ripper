@@ -219,23 +219,19 @@ impl Entry {
         }
         self.pick = pick;
         if self.state == "skip" {
-            self.set(db, "skip", "Manual only · Space to enable")
+            self.set(db, "skip", "Manual only")
         } else {
             self.set(db, "pick", "")
         }
     }
     pub fn skip(&mut self, db: &Inbox) -> Result<()> {
-        ensure!(self.state != "saved", "Already saved · awaiting inventory");
-        self.set(
-            db,
-            "skip",
-            "Manual only · Space to enable · manual purchases still match",
-        )
+        ensure!(self.state != "saved", "Already saved · awaiting scan");
+        self.set(db, "skip", "Manual only")
     }
     pub fn toggle(&mut self, db: &Inbox) -> Result<()> {
-        ensure!(self.state != "saved", "Already saved · awaiting inventory");
+        ensure!(self.state != "saved", "Already saved · awaiting scan");
         if self.state == "skip" || self.state == "review" || self.state == "failed" {
-            ensure!(self.pick.choice.is_some(), "Enter to choose a source");
+            ensure!(self.pick.choice.is_some(), "Choose a source first");
             self.set(db, "pick", "")
         } else {
             self.skip(db)
@@ -266,10 +262,7 @@ pub fn set_source(db: &Inbox, ids: &HashSet<i64>, source: &str) -> Result<usize>
         entry.change(db, pick)?;
         matched += 1;
     }
-    ensure!(
-        matched > 0,
-        "No available offers for that source. Refresh offers and try again."
-    );
+    ensure!(matched > 0, "No offers for that source.");
     tx.commit()?;
     Ok(matched)
 }
@@ -326,7 +319,7 @@ pub fn entries_with_review(db: &Inbox) -> Result<(Vec<Entry>, usize)> {
                     if state == "skip" {
                         (p, state, note)
                     } else {
-                        (p, "review".into(), "Previous search cleared · review this source and press Space to include".into())
+                        (p, "review".into(), "Review source to include".into())
                     }
                 } else {
                     (saved, state, note)
@@ -335,7 +328,7 @@ pub fn entries_with_review(db: &Inbox) -> Result<(Vec<Entry>, usize)> {
             Some((_, _, state, _)) if state == "skip" => (
                 propose(&req).0,
                 state,
-                "Manual only · Space to restore".into(),
+                "Manual only".into(),
             ),
             Some(_) => (
                 propose(&req).0,

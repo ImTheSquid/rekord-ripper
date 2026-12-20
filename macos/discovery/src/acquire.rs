@@ -164,10 +164,7 @@ impl Selection {
 }
 
 fn still_wanted(db: &Inbox, r: &Request) -> Result<()> {
-    ensure!(
-        !crate::batch::skipped(db, r.item.id)?,
-        "Manual only · enable this item in B first"
-    );
+    ensure!(!crate::batch::skipped(db, r.item.id)?, "Manual only");
     ensure!(
         queue::snapshot(db)?
             .iter()
@@ -384,9 +381,7 @@ impl Job {
         }
         let job = slot.as_mut()?;
         let result = if job.stall.is_none() && job.started.elapsed().as_secs() > 1800 {
-            Err(anyhow::anyhow!(
-                "Timed out after 30 minutes · review before retrying"
-            ))
+            Err(anyhow::anyhow!("Timed out after 30 minutes"))
         } else {
             job.poll(db, home)
         };
@@ -425,7 +420,7 @@ impl Job {
                             .as_ref()
                             .map(|a| format!("{} · retry to resume album", a.progress()))
                             .unwrap_or_else(|| "choose another offer or retry".into());
-                        bail!("Queue unchanged for 2 min · stopped on sky · {retry}");
+                        bail!("Stalled in queue for 2 min; stopped on slskd · {retry}");
                     }
                     return self.fallback(db, home, "Peer stalled");
                 }

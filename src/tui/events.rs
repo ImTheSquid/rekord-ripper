@@ -172,9 +172,9 @@ fn handle_normal(app: &mut App, key: KeyEvent) {
         // always the highlighted row, so there is nothing to select on that side.
         (KeyCode::Char(' '), _) => {
             if !matches!(app.focus, Focus::Dst) {
-                app.session.status.info(
-                    "the source is the highlighted row — 's' shops for it, Tab picks destinations.",
-                );
+                app.session
+                    .status
+                    .info("Source is the highlighted row. Press Tab to pick destinations.");
                 return;
             }
             let id = app

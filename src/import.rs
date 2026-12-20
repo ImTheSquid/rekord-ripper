@@ -247,8 +247,7 @@ pub fn plan_insert(
     // not play: 0 is the "Unknown Format" code, and nothing may map to it.
     if file_type == UNPLAYABLE_FILE_TYPE {
         bail!(
-            "refusing to import {} with FileType 0 — rekordbox reads that as \
-             Unknown Format and the track would be unplayable (codec {:?})",
+            "cannot import {} with FileType 0 (unknown format, codec {:?})",
             abs.display(),
             info.codec
         );
@@ -579,11 +578,7 @@ pub fn check_schema(db: &MasterDb, new: &NewContent) -> Result<()> {
     }
 
     if !problems.is_empty() {
-        bail!(
-            "this rekordbox database's schema is not the one import was written \
-             against: {}",
-            problems.join("; ")
-        );
+        bail!("unsupported import schema: {}", problems.join("; "));
     }
     Ok(())
 }

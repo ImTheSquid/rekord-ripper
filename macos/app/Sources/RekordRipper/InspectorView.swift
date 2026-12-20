@@ -8,8 +8,7 @@ struct InspectorView: View {
         let selected = model.selectedTracks
         switch selected.count {
         case 0:
-            ContentUnavailableView("No Selection", systemImage: "music.note",
-                                   description: Text("Select a track to see its cues, better copies and twins."))
+            ContentUnavailableView("No Selection", systemImage: "music.note")
         case 1:
             TrackInspector(track: selected[0])
                 .id(selected[0].id)
@@ -196,7 +195,7 @@ struct BetterCopiesSection: View {
                 case .searching?:
                     Text("Searching…").foregroundStyle(.secondary)
                 case .notFound?:
-                    Text("Nothing better found.").foregroundStyle(.secondary)
+                    Text("No better copies found.").foregroundStyle(.secondary)
                 default:
                     Button("Find Better Copies") { model.findBetterCopies([track.id]) }
                 }
@@ -289,7 +288,7 @@ struct OfferRow: View {
             case .none:
                 if offer.requiresPurchase {
                     Button("Buy") { model.openPage(offer) }
-                        .help("Open the store page")
+                        .help("Open store page")
                 } else if offer.fetchable {
                     Button("Download") { model.download(offer) }
                 }
@@ -352,7 +351,7 @@ struct CopyAnalysisSection: View {
                 let outgoing = suggestions.filter(\.outgoing)
                 let incoming = suggestions.filter { !$0.outgoing }
                 if suggestions.isEmpty {
-                    Text("No twin in your library. Select two tracks to pair them by hand.")
+                    Text("No matching track found. Select two tracks to copy manually.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -377,7 +376,7 @@ struct CopyAnalysisSection: View {
                             }
                         }
                     }
-                    Button("Copy To \(checked.count) Track(s)…") {
+                    Button(checked.count == 1 ? "Copy to 1 Track…" : "Copy to \(checked.count) Tracks…") {
                         model.reviewTransfer(from: track.id, to: checked)
                     }
                     .disabled(checked.isEmpty)
@@ -480,7 +479,7 @@ struct MultiInspector: View {
                             Text("\(t.displayTitle) (\(t.cueCount) cues)").tag(Optional(t.id))
                         }
                     }
-                    Button("Copy To the Other \(tracks.count - 1)…") {
+                    Button(tracks.count == 2 ? "Copy to Other Track…" : "Copy to \(tracks.count - 1) Other Tracks…") {
                         if let source { model.reviewTransfer(from: source, to: tracks.map(\.id)) }
                     }
                     .disabled(source == nil)

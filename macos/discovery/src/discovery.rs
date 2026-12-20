@@ -167,7 +167,7 @@ pub fn shared(raw: &str) -> Result<Meta> {
     let sc = provider("soundcloud.com");
     ensure!(
         bc || sc || provider("youtube.com") || provider("youtu.be") || provider("beatport.com"),
-        "Enter a search title with e"
+        "Unsupported URL; edit search title"
     );
     if bc && let Some(mut meta) = crate::bandcamp::metadata(raw) {
         // Supplement missing timing or track count without replacing the credit.
@@ -186,7 +186,7 @@ pub fn shared(raw: &str) -> Result<Meta> {
     let meta = extract(raw, sc, bc || provider("beatport.com"))?;
     ensure!(
         crate::bandcamp::release_url(raw).is_none() || !meta.artist.is_empty(),
-        "No Bandcamp credit · press e to enter artist and title"
+        "Missing Bandcamp credit; edit search title"
     );
     Ok(meta)
 }
@@ -215,7 +215,7 @@ fn extract(raw: &str, sc: bool, store: bool) -> Result<Meta> {
         .output()?;
     ensure!(
         result.status.success(),
-        "Could not read metadata. Press e to enter a title"
+        "Metadata lookup failed; edit search title"
     );
     let v: Value = serde_json::from_slice(&result.stdout)?;
     if sc {

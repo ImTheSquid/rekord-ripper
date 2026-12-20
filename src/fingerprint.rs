@@ -345,37 +345,31 @@ impl Verdict {
                 coverage,
                 shift_ms,
             } => match reason {
-                RejectReason::NoCommonSegment => {
-                    "no audio in common — these are different recordings".into()
-                }
+                RejectReason::NoCommonSegment => "different recordings (no matching audio)".into(),
                 RejectReason::Score { best, max } => format!(
-                    "different recording (score {best:.2}, needs ≤ {max:.2}; coverage {coverage:.2})"
+                    "different recording (score {best:.2}, max {max:.2}; coverage {coverage:.2})"
                 ),
                 RejectReason::Coverage { got, min } => format!(
-                    "only {got:.2} of the track matches (needs ≥ {min:.2}) — \
-                     a different edit, or one is a longer mix"
+                    "insufficient overlap (coverage {got:.2}, min {min:.2})"
                 ),
                 RejectReason::TimeShift { shift_ms, .. } => format!(
-                    "same recording (score {score:.2}, coverage {coverage:.2}) but time-shifted \
-                     by {shift_ms}ms — copied cues and the ANLZ beat grid would land \
-                     {:.2}s off, and this tool cannot shift ANLZ contents",
+                    "time-shifted by {shift_ms}ms (score {score:.2}, coverage {coverage:.2}; \
+                     cues would be {:.2}s off)",
                     *shift_ms as f64 / 1000.0
                 ),
                 RejectReason::Speed { ratio, tol, from } => format!(
-                    "{from} ratio {ratio:.4} exceeds {tol:.4} — likely a pitched or sped-up \
-                     version, whose beat grid would be wrong anyway (shift {shift_ms}ms)"
+                    "{from} ratio {ratio:.4} exceeds {tol:.4} (shift {shift_ms}ms)"
                 ),
                 RejectReason::TooShort { items } => {
-                    format!("only {items} fingerprint items — too little audio to judge")
+                    format!("too short ({items} fingerprint items)")
                 }
                 RejectReason::DurationMismatch { a, b, tol } => format!(
-                    "lengths differ by {}s ({a}s vs {b}s, tolerance {tol}s) — \
-                     not the same cut, so no audio was compared",
+                    "duration differs by {}s ({a}s vs {b}s, max {tol}s)",
                     (a - b).abs()
                 ),
             },
             Self::Bypassed { reason } => {
-                format!("UNVERIFIED — fingerprint check overridden by hand ({reason})")
+                format!("UNVERIFIED ({reason})")
             }
         }
     }
@@ -735,7 +729,7 @@ mod tests {
         }
         // The message must name the shift so the user can judge it themselves.
         assert!(v.summary().contains("time-shifted"), "{}", v.summary());
-        assert!(v.summary().contains("ANLZ"), "{}", v.summary());
+        assert!(v.summary().contains("cues would be"), "{}", v.summary());
     }
 
     #[test]
@@ -971,11 +965,10 @@ mod tests {
             shift_ms: -55_000,
         };
         let s = v.summary();
-        assert!(s.contains("lengths differ by 55s"), "got: {s}");
+        assert!(s.contains("duration differs by 55s"), "got: {s}");
         assert!(s.contains("150s vs 205s"), "got: {s}");
-        assert!(s.contains("no audio was compared"), "got: {s}");
         assert!(
-            !s.contains("longer mix"),
+            !s.contains("coverage"),
             "must not reuse the coverage wording"
         );
     }

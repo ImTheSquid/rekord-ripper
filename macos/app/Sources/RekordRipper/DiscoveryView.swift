@@ -227,7 +227,7 @@ struct DiscoveryView: View {
                     ContentUnavailableView {
                         Label("Set Up Discovery", systemImage: "binoculars")
                     } description: {
-                        Text("Choose a SoundCloud profile or playlist, or use saved links. Set where downloads and albums are filed.")
+                        Text("Configure sources and folders in Settings.")
                     } actions: {
                         Button("Discovery Settings…", action: showSettings)
                     }
@@ -259,7 +259,7 @@ struct DiscoveryView: View {
         .sheet(isPresented: Binding(get: { !cartReview.isEmpty }, set: { if !$0 { cartReview = [] } })) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Add Approved Releases to Bandcamp").font(.title2.bold())
-                Text("Already owned releases and items in the cart will be skipped. Checkout stays on Bandcamp.")
+                Text("Owned and in-cart items are skipped. Checkout stays on Bandcamp.")
                     .foregroundStyle(.secondary)
                 List(cartReview) { job in
                     HStack {
@@ -284,8 +284,9 @@ struct DiscoveryView: View {
         .confirmationDialog("Enable Live Discovery?", isPresented: $showLiveConfirmation, titleVisibility: .visible) {
             Button("Enable Live") { model.send("set_live", ["enabled": true]) }
         } message: {
-            Text("Live resumes when Rekord Ripper opens. It can move downloads, file tracks, and move verified ZIPs and expired backup sets to Trash."
-                 + (model.state?.settings.link_inbox == nil ? "" : " Imported .txt files in the music URL inbox also go to Trash."))
+            Text("Moves downloads, files tracks, and trashes verified ZIPs and expired backups"
+                 + (model.state?.settings.link_inbox == nil ? "" : " and imported inbox .txt files")
+                 + ". Persists across launches.")
         }
     }
 
@@ -354,7 +355,7 @@ struct DiscoveryInspector: View {
             if let state = model.state, state.configured {
                 inspector(state)
             } else {
-                ContentUnavailableView("No Discovery Selected", systemImage: "binoculars")
+                ContentUnavailableView("No Selection", systemImage: "binoculars")
             }
         }
         .sheet(item: $batch) { selection in
@@ -369,7 +370,7 @@ struct DiscoveryInspector: View {
         let archives = model.group == "Downloaded" ? state.archives : []
         if rows.isEmpty && jobs.isEmpty && archives.isEmpty {
             // Keep the prompt centered independently of the Wanted-only action.
-            ContentUnavailableView("Choose a Discovery", systemImage: "music.note.list")
+            ContentUnavailableView("No Selection", systemImage: "music.note.list")
                 .fixedSize(horizontal: false, vertical: true)
                 .overlay(alignment: .bottom) {
                     reviewAllButton(state)
@@ -384,7 +385,7 @@ struct DiscoveryInspector: View {
     @ViewBuilder
     private func reviewAllButton(_ state: DiscoverySnapshot) -> some View {
         if model.group == "Wanted" {
-            Button("Review All Suggested Releases…") {
+            Button("Review All…") {
                 reviewBatch(state.rows.filter { $0.group == "Wanted" }.compactMap(\.requestID))
             }
         }
@@ -562,7 +563,7 @@ private struct AddMusicLinks: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add Music Links").font(.title2.bold())
-            Text("Paste one music URL per line. Blank lines and duplicates are skipped.")
+            Text("One URL per line.")
                 .foregroundStyle(.secondary)
             TextEditor(text: $text)
                 .accessibilityLabel("Music URLs, one per line")
@@ -746,12 +747,11 @@ private struct DiscoveryBatch: View {
                 }
             }
             if let plan = review ?? previousReview {
-                if plan.items.contains(where: \.editable) {
+                if plan.items.contains(where: \.editable),
+                   plan.items.contains(where: \.approved) || plan.items.count > 1 {
                     Text(plan.items.contains(where: \.approved)
-                         ? "Changing an approved selection requires fresh approval. Existing items stay in your Bandcamp cart."
-                         : plan.items.count > 1
-                           ? "Batch changes save the top matching offer. Items without a match keep their source."
-                           : "Choose a source or a specific offer below. Changes save automatically.")
+                         ? "Editing an approved item requires re-approval."
+                         : "Batch changes pick the top match; unmatched items stay unchanged.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 ScrollView {
@@ -768,8 +768,7 @@ private struct DiscoveryBatch: View {
                 .disabled(review == nil)
                 .overlay {
                     if plan.items.isEmpty {
-                        ContentUnavailableView("No Releases to Review", systemImage: "tray",
-                            description: Text("Check for local matches or refresh the offers in Wanted."))
+                        ContentUnavailableView("No Releases to Review", systemImage: "tray")
                     }
                 }
             } else {
@@ -785,7 +784,7 @@ private struct DiscoveryBatch: View {
             } else if let plan = review {
                 if plan.price_error {
                     HStack {
-                        Text("Couldn’t verify Bandcamp pricing. Retry or change the source.")
+                        Text("Bandcamp price check failed.")
                             .foregroundStyle(.orange)
                         Button("Retry") { refresh() }
                     }

@@ -239,8 +239,7 @@ impl Session {
     /// reported.
     pub fn reload_queue(&mut self) {
         let Some(store) = self.store.as_ref() else {
-            self.status
-                .err("the pending queue could not be opened — downloads cannot be finished here.");
+            self.status.err("Could not open pending queue.");
             return;
         };
         // Collected before reporting: the store borrow has to end before the
@@ -298,13 +297,12 @@ impl Session {
     pub(super) fn import(&mut self, declined: bool) {
         if !self.cfg.import.insert_content_rows {
             self.status.err(
-                "creating rekordbox rows is off — set insert_content_rows = true under [import] \
-                 in your config, or import the files into rekordbox by hand.",
+                "Direct import is disabled. Enable import.insert_content_rows in config.toml or import manually.",
             );
             return;
         }
         if self.queue.any_in_flight() {
-            self.status.info("already working — give it a moment.");
+            self.status.info("Already running.");
             return;
         }
 
@@ -326,7 +324,7 @@ impl Session {
 
         if needing.is_empty() {
             self.status
-                .info("every queued download already has a rekordbox row.");
+                .info("All queued downloads already have rekordbox rows.");
             return;
         }
 
@@ -355,10 +353,9 @@ impl Session {
             }
         }
         if sent == 0 {
-            self.status
-                .err("could not start — the worker is not running.");
+            self.status.err("Worker is not running.");
         } else {
-            self.status.info(format!("reading {sent} file(s)…"));
+            self.status.info(format!("Reading {sent} file(s)…"));
         }
     }
 
@@ -420,7 +417,7 @@ impl Session {
             }
         }
         if rows.is_empty() {
-            self.status.warn("nothing could be planned — see the rows.");
+            self.status.warn("No imports could be planned.");
             return;
         }
         // One artist row between them, not one each: nothing has been written
@@ -486,7 +483,7 @@ impl Session {
             return true;
         }
         self.status.ok(format!(
-            "imported {done} row(s) — checking fingerprints now. Backup: {}",
+            "Imported {done} row(s); checking fingerprints. Backup: {}",
             backup.display()
         ));
         // The rows exist only so the transfer can happen, so go straight on to
@@ -507,13 +504,13 @@ impl Session {
     /// jobs, so there would be no cancel short of quitting.
     pub fn start_apply(&mut self) {
         if self.queue.any_in_flight() {
-            self.status.info("already working — give it a moment.");
+            self.status.info("Already running.");
             return;
         }
         self.queue.next_generation();
         if !self.submit_next_gate() {
             self.status
-                .info("nothing to check — import the downloads first.");
+                .info("Nothing to check. Import downloads first.");
             self.status.act(NoticeAction::ImportDownloads);
         }
     }
@@ -548,14 +545,14 @@ impl Session {
             let Ok(src) = crate::analysis::load_track(&self.db, &entry.src_content_id) else {
                 self.queue.set_work(
                     entry.id,
-                    EntryWork::Failed("the source track is gone".into()),
+                    EntryWork::Failed("source track not found".into()),
                 );
                 continue;
             };
             if src.uuid != entry.src_uuid {
                 self.queue.set_work(
                     entry.id,
-                    EntryWork::Failed("the source track was replaced".into()),
+                    EntryWork::Failed("source track changed".into()),
                 );
                 continue;
             }
@@ -632,9 +629,7 @@ impl Session {
                 if still.as_deref() != Some(dst_content_id.as_str()) {
                     self.queue.set_work(
                         entry_id,
-                        EntryWork::Failed(
-                            "the rekordbox row changed while checking — check it again".into(),
-                        ),
+                        EntryWork::Failed("rekordbox row changed; retry check".into()),
                     );
                 } else {
                     let opts = CopyOpts {
@@ -683,7 +678,7 @@ impl Session {
             .filter(|id| matches!(self.queue.work_for(*id), Some(EntryWork::Ready { .. })))
             .collect();
         if ready.is_empty() {
-            self.status.warn("nothing passed the fingerprint check.");
+            self.status.warn("No transfers passed fingerprint check.");
             return;
         }
         if !self.preflight() {
@@ -748,7 +743,7 @@ impl Session {
         }
         self.reload_queue();
         self.status
-            .info(format!("#{} is back in the queue.", entry.id));
+            .info(format!("Re-queued #{}.", entry.id));
     }
 
     /// Drop one entry. Deliberately one at a time: `remove` is a hard delete
@@ -782,8 +777,7 @@ impl Session {
             return;
         };
         if self.queue.in_flight(entry.id) {
-            self.status
-                .info("still checking that one — give it a moment.");
+            self.status.info("Check in progress.");
             return;
         }
         let Some(dst_content_id) =
@@ -791,17 +785,16 @@ impl Session {
                 .ok()
                 .flatten()
         else {
-            self.status
-                .err("rekordbox has no row for this file yet — import it first.");
+            self.status.err("File not imported in rekordbox yet.");
             self.status.act(NoticeAction::ImportDownloads);
             return;
         };
         let Ok(src) = crate::analysis::load_track(&self.db, &entry.src_content_id) else {
-            self.status.err("the source track is gone.");
+            self.status.err("Source track not found.");
             return;
         };
         if src.uuid != entry.src_uuid {
-            self.status.err("the source track was replaced.");
+            self.status.err("Source track changed.");
             self.status.act(NoticeAction::ForgetEntry { entry_id: entry.id });
             return;
         }
@@ -838,7 +831,7 @@ impl Session {
         });
         if still.as_deref() != Some(batch.dst_content_id.as_str()) {
             self.status
-                .err("the rekordbox row changed since you were shown the plan.");
+                .err("Rekordbox row changed; rebuild plan.");
             self.status.act(NoticeAction::ForceEntry {
                 entry_id: batch.entry_id,
             });
@@ -861,13 +854,13 @@ impl Session {
                 self.queue.clear_work(batch.entry_id);
                 self.reload_queue();
                 self.status.warn(format!(
-                    "applied #{} unverified — check the cues in rekordbox.",
+                    "Applied #{} (unverified).",
                     batch.entry_id
                 ));
             }
             Err(e) => {
                 self.unresolved_errors = true;
-                self.status.err(format!("could not apply it: {e}"));
+                self.status.err(format!("Apply failed: {e}"));
             }
         }
         true
@@ -876,7 +869,7 @@ impl Session {
     /// Ask before emptying the queue.
     pub fn start_clear_queue(&mut self) {
         if self.queue.entries.is_empty() {
-            self.status.info("the queue is already empty.");
+            self.status.info("Queue is empty.");
             return;
         }
         self.confirmations.open(Batch::ClearQueue);
@@ -891,9 +884,7 @@ impl Session {
         match store.clear_all() {
             Ok(n) => {
                 self.reload_queue();
-                self.status.info(format!(
-                    "forgot {n} entr(y/ies). The files are still there."
-                ));
+                self.status.info(format!("Cleared {n} entry(s)."));
             }
             Err(e) => self.status.err(format!("could not clear the queue: {e}")),
         }

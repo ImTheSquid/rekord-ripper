@@ -65,7 +65,7 @@ struct ActivityView: View {
                     }
                 }
                 if !model.waiting.isEmpty {
-                    group("Waiting for You") {
+                    group("Needs Review") {
                         ForEach(model.waiting) { c in
                             HStack {
                                 Label(c.waitingLabel, systemImage: "exclamationmark.bubble")
@@ -110,7 +110,7 @@ struct ActivityView: View {
                 }
                 group("Recent") {
                     if model.notices.isEmpty {
-                        Text("Nothing yet.").foregroundStyle(.secondary)
+                        Text("No recent activity").foregroundStyle(.secondary)
                     }
                     ForEach(model.notices.reversed()) { n in
                         NoticeRow(notice: n)

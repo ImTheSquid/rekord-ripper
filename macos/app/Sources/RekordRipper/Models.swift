@@ -517,10 +517,10 @@ struct Confirmation: Equatable, Identifiable {
 
     var waitingLabel: String {
         switch kind {
-        case .transfer: "Transfer ready to review"
-        case .importRows: "Downloads ready to import"
-        case .forceApply: "Unverified transfer ready to review"
-        case .clearQueue: "Clearing the queue"
+        case .transfer: "Review transfer"
+        case .importRows: "Review import"
+        case .forceApply: "Review unverified transfer"
+        case .clearQueue: "Clear queue"
         }
     }
 }
@@ -536,7 +536,7 @@ enum Upgrade: Equatable {
     var text: String {
         switch self {
         case .searching: "Searching…"
-        case .notFound: "No better copy found"
+        case .notFound: "None found"
         case let .found(offer, count): count > 1 ? "\(offer.summary) +\(count - 1)" : offer.summary
         case .downloading: "Downloading…"
         case let .entry(e): e.state

@@ -91,22 +91,22 @@ impl Session {
     /// Queue `path` as a better copy of `src_id`, as a finished download is.
     pub fn queue_file(&mut self, src_id: &str, path: &Path) -> Option<i64> {
         let Some(title) = self.row(src_id).map(|r| r.title.clone()) else {
-            self.status.err("that track is no longer in the library.");
+            self.status.err("Track not found in library.");
             return None;
         };
         if !path.is_file() {
-            self.status.err(format!("{} is not a file.", path.display()));
+            self.status.err(format!("Not a file: {}", path.display()));
             return None;
         }
         let queued = self.queue_transfer_for(Some(src_id.to_string()), &[path.to_path_buf()]);
         match queued {
             Some(id) => {
-                self.status.ok(format!("queued transfer #{id} for {title}."));
+                self.status.ok(format!("Queued transfer #{id} for {title}."));
                 self.after_queueing();
             }
             None => self
                 .status
-                .err(format!("could not queue {} — is it audio?", path.display())),
+                .err(format!("Could not queue {}.", path.display())),
         }
         queued
     }

@@ -18,13 +18,11 @@ struct SettingsView: View {
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
                 .tag(SettingsTab.search)
             SettingsPage(groups: ["Bandcamp", "SoundCloud", "Soulseek"],
-                         footer: "Keys, passwords and cookies are saved to credentials.toml, readable only by you, "
-                             + "and are never shown again once saved.")
+                         footer: "Saved to credentials.toml (mode 0600). Secrets are write-only.")
                 .tabItem { Label("Sources", systemImage: "network") }
                 .tag(SettingsTab.sources)
             SettingsPage(groups: ["Fingerprint Gate"],
-                         footer: "These decide whether a download is the same recording as your track. "
-                             + "Loosening them lets a different recording pass the check.")
+                         footer: "Thresholds for matching downloads to existing tracks.")
                 .tabItem { Label("Matching", systemImage: "waveform") }
                 .tag(SettingsTab.matching)
             Group {
@@ -56,14 +54,13 @@ private struct GeneralSettings: View {
                     get: { model.copyLock }, set: { model.setCopyOptions(replace: model.copyReplace, lock: $0) }))
             }
             Section {
-                Toggle("Move downloads along automatically", isOn: Binding(
+                Toggle("Auto-import and check downloads", isOn: Binding(
                     get: { model.autoAdvance }, set: { model.setAutoAdvance($0) }))
                 ForEach(model.settings.filter { $0.group == "Downloads" }) { SettingRow(setting: $0) }
             } header: {
                 Text("Downloads")
             } footer: {
-                Text("Each download is imported and its fingerprint checked without a click. "
-                    + "Anything that writes to your library still asks first.")
+                Text("Automatically imports and fingerprints downloads. Library writes require confirmation.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -71,16 +68,13 @@ private struct GeneralSettings: View {
             } header: {
                 Text("Tools")
             } footer: {
-                Text("Found in your PATH, Homebrew and Nix folders unless given here.")
+                Text("Leave empty to search PATH, Homebrew, and Nix.")
                     .foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("Saved to") {
+                LabeledContent("Config file") {
                     Button("Open config.toml") { openConfig() }
                 }
-            } footer: {
-                Text("Changes are saved as you make them, and edits made to the file apply straight away.")
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -117,14 +111,14 @@ private struct DiscoverySettings: View {
             } header: {
                 Text("SoundCloud")
             } footer: {
-                Text("Use public likes, a public playlist, or both. Leave both blank to use only saved links.")
+                Text("Leave blank to use saved links only.")
                     .foregroundStyle(.secondary)
             }
 
             Section {
                 folder("Music URL inbox", path: nonNil(\.link_inbox))
             } footer: {
-                Text("In Live, each .txt file here goes to Trash after its links are saved. Use one URL per line. Clear the path to stop watching.")
+                Text("Imports one URL per line from .txt files and moves them to Trash in Live mode.")
                     .foregroundStyle(.secondary)
             }
 
@@ -321,7 +315,7 @@ private struct CredentialRow: View {
             if let error = model.settingError, error.key == credential.id {
                 Text(error.message).font(.caption).foregroundStyle(.red)
             } else if credential.id == "bandcamp.cart_client_id" && !credential.set {
-                Text("Open Bandcamp in your usual browser. Paste the cart_client_id cookie value from the same profile as your identity cookie, then press Return.")
+                Text("cart_client_id cookie from the same browser profile as your identity cookie.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if !credential.note.isEmpty {
                 Text(credential.note).font(.caption)
@@ -340,9 +334,9 @@ private struct CredentialRow: View {
     @ViewBuilder private var field: some View {
         if credential.secret {
             SecureField(credential.label, text: $draft,
-                        prompt: Text(credential.set ? "saved — type to replace" : "not set"))
+                        prompt: Text(credential.set ? "Saved" : "Not set"))
         } else {
-            TextField(credential.label, text: $draft, prompt: Text("not set"))
+            TextField(credential.label, text: $draft, prompt: Text("Not set"))
         }
     }
 
@@ -364,8 +358,7 @@ private func confirmImporting() -> Bool {
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Import downloads into rekordbox?"
-    alert.informativeText = "Rekord Ripper will add each download to master.db itself, after taking a backup "
-        + "and only while rekordbox is closed. Each import still asks first."
+    alert.informativeText = "Adds downloads to master.db after a backup while rekordbox is closed. Each import requires confirmation."
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Turn On")
     return alert.runModal() == .alertSecondButtonReturn

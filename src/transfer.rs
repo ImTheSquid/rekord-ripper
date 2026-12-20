@@ -122,8 +122,7 @@ pub fn gate(
         AudioSource::Streaming { url, .. } => {
             if !cfg.fingerprint.stream_fetch {
                 return Err(anyhow!(
-                    "source {} is a streaming track and stream_fetch is off, \
-                     so it cannot be verified",
+                    "source {} is a stream and fingerprint.stream_fetch is off",
                     src.id
                 ));
             }
@@ -260,7 +259,7 @@ pub fn process(
 
     if src.uuid != entry.src_uuid {
         return Ok(Processed::Rejected(format!(
-            "source track {} is no longer the track this was queued for",
+            "source track {} changed",
             entry.src_content_id
         )));
     }

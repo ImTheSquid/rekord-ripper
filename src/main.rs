@@ -96,25 +96,14 @@ struct WriteArgs {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Dump analysis state for tracks. With no query, lists every track.
+    /// Dump analysis state for tracks (all tracks if no query).
     ///
-    /// A numeric query is an exact djmdContent.ID. Anything else is a search
-    /// box: words are ANDed against title and artist, "quoted words" must be
-    /// adjacent, -word excludes, OR alternates.
+    /// Numeric queries match djmdContent.ID. Text queries support:
+    /// words (AND), "phrases", -exclude, OR, p:playlist,
+    /// is:local/cloud/stream/present/missing/lossy/lossless/locked,
+    /// has:cues, type:mp3/m4a/flac/aiff/wav, bpm:, and len:.
     ///
-    /// p:name (or p:"a name") restricts to a playlist or a folder of them.
-    /// is:name matches a keyword: local, cloud or stream for where the audio
-    /// lives; present or missing for whether a local file is really on this
-    /// machine; lossy or lossless, and mp3 m4a flac aiff wav, for what it is;
-    /// cues and locked for what the track already carries.
-    ///
-    /// bpm: and len: take a number, a comparison or a span — bpm:128,
-    /// bpm:>=128, bpm:120-130, len:>6m, len:3m-6m, len:4:30. A bare number
-    /// covers the precision you typed, so bpm:128 matches 128.02; a comparison
-    /// or a span means exactly the number written.
-    ///
-    /// An excluded term starts with a hyphen, which the flag parser claims
-    /// first, so put those after a `--`:
+    /// Put queries starting with `-` after `--`:
     ///   rekord-ripper dump --limit 5 -- p:"jack night" is:stream -remix
     Dump {
         /// Track ID, or a search. Omit to dump everything.
@@ -174,29 +163,19 @@ enum Cmd {
         include_cued: bool,
     },
 
-    /// Search every enabled backend at once and print one comparable table of
-    /// offers, so you can see what a track costs and in which formats before
-    /// buying it.
+    /// Search all enabled backends and display comparable offers.
     ///
-    /// Prices in different currencies are grouped, never converted — there is no
-    /// exchange-rate source here, so a single "cheapest" across currencies would
-    /// be a guess.
+    /// Prices are grouped by currency without conversion.
     Shop {
         /// Free-text query. Omit when using --track-id.
         query: Vec<String>,
-        /// Build the query from a track already in your rekordbox library.
-        /// Repeatable, to shop for several tracks in one run.
+        /// Build query from a rekordbox track ID (repeatable).
         #[arg(long, value_name = "ID", conflicts_with = "query")]
         track_id: Vec<String>,
-        /// Shop for every library track matching a search, in the same language
-        /// the TUI's `/` box takes. Combines with --track-id.
-        ///
-        /// e.g. --match 'p:"jn next" is:stream'
+        /// Shop for library tracks matching a search query (e.g. 'p:"jn next" is:stream').
         #[arg(long = "match", value_name = "QUERY", conflicts_with = "query")]
         match_query: Option<String>,
-        /// Most tracks --match may queue before it refuses. Each one is a
-        /// fan-out across every backend, so this is a guard against shopping
-        /// half the library by accident.
+        /// Maximum tracks --match may queue.
         #[arg(long, value_name = "N", default_value_t = 25)]
         match_max: usize,
         /// Restrict to these backends. Repeatable; defaults to all enabled.
@@ -226,11 +205,7 @@ enum Cmd {
         strict: bool,
     },
 
-    /// Pick an offer and open its purchase page in your browser.
-    ///
-    /// Payment happens in the browser — there is no API for Bandcamp checkout and
-    /// nothing here automates it. This gets you to the right page and tells you
-    /// what to run afterwards.
+    /// Open an offer's purchase page in your browser.
     Buy {
         /// Search terms.
         query: Vec<String>,
@@ -296,24 +271,13 @@ enum Cmd {
         /// fingerprint gate. Without this, prints proposals only.
         #[arg(long)]
         apply: bool,
-        /// Create the rekordbox rows for downloads that have not been imported,
-        /// instead of waiting for them to be dragged in. The queue already
-        /// knows each file's source track, so this needs no other argument.
-        ///
-        /// Needs `insert_content_rows = true` under [import] in your config.
+        /// Create rekordbox rows for unimported downloads (requires import.insert_content_rows = true).
         #[arg(long, conflicts_with_all = ["list", "clear"])]
         import: bool,
-        /// Skip the confirmation in front of --import's row creation, and in
-        /// front of --clear-all.
+        /// Skip confirmation prompts.
         #[arg(short = 'y', long)]
         yes: bool,
-        /// Transfer without the fingerprint check, for sources this tool cannot
-        /// verify — a DRM stream, a file that lives on another machine — and for
-        /// entries it already rejected.
-        ///
-        /// Nothing then proves the two files are the same recording at the same
-        /// alignment, so cues and the beat grid may land anywhere. master.db is
-        /// still backed up first, and the entry is recorded as UNVERIFIED.
+        /// Transfer without fingerprint verification (records entry as UNVERIFIED).
         #[arg(long, conflicts_with_all = ["list", "clear", "clear_all"])]
         force: bool,
         /// Forget a queued transfer.
@@ -324,13 +288,9 @@ enum Cmd {
         clear_all: bool,
     },
 
-    /// Create rekordbox track rows for audio files, so you don't have to drag
-    /// them in by hand.
+    /// Create rekordbox track rows for audio files.
     ///
-    /// This is the one command that adds tracks to your library, so it is
-    /// default-dry-run, needs `insert_content_rows = true` in config, and prints
-    /// every value it would write before asking. With --src-track-id it also
-    /// performs the fingerprint-gated analysis transfer in the same run.
+    /// Default = dry-run. Requires import.insert_content_rows = true in config.toml.
     Import {
         /// Audio files to add.
         files: Vec<PathBuf>,
@@ -359,13 +319,7 @@ enum Cmd {
         undo: Option<String>,
     },
 
-    /// Re-derive `djmdContent.FileType` from the audio itself and correct rows
-    /// that disagree.
-    ///
-    /// A wrong value is not cosmetic: rekordbox reads FileType 0 as "Unknown
-    /// Format" and refuses to play the track, however good the file is. Every
-    /// local row is probed, and every Cloud Library Sync row whose file is synced to this
-    /// machine; anything unreadable or moved is skipped rather than guessed at.
+    /// Re-derive djmdContent.FileType from audio files and fix mismatches.
     /// Default = dry-run.
     Repair {
         /// Actually write to master.db. Without this, prints what it would do.
@@ -380,55 +334,34 @@ enum Cmd {
         unplayable_only: bool,
     },
 
-    /// Give local tracks with no cover art the one their file already carries,
-    /// or with --from-sources, one found on a backend.
-    ///
-    /// Rekordbox keeps art as a file under `share/PIONEER/Artwork` with the path
-    /// on the track row, so a row imported before this existed has a blank tile
-    /// even when the cover is sitting in the file. Every local row without art
-    /// is probed; anything moved or coverless is skipped. Default = dry-run.
+    /// Backfill cover art from embedded tags, sidecars, or (--from-sources) backends.
+    /// Default = dry-run.
     Artwork {
         /// Actually write to master.db. Without this, prints what it would do.
         #[arg(long)]
         apply: bool,
-        /// Skip the confirmation prompt. Matches needing review are skipped
-        /// rather than accepted blind.
+        /// Skip confirmation prompts (skips matches needing review).
         #[arg(short = 'y', long)]
         yes: bool,
-        /// For tracks whose file has no cover, search the enabled backends and
-        /// take the art off the best match. One search per track, and the art is
-        /// embedded in the file as well as given to rekordbox — so strong
-        /// matches apply in bulk and weaker ones are shown to you one at a time.
+        /// Search enabled backends for missing cover art and embed it.
         #[arg(long)]
         from_sources: bool,
-        /// Tracks to search before stopping. Defaults to 50, since each one is
-        /// a search against every enabled backend.
+        /// Max tracks to search (default 50).
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// Only consider tracks matching this library query, in the same syntax
-        /// as `dump` and `shop --match`. A filter, not a selection — there is no
-        /// cap on how many it may match, only on how many are searched.
+        /// Filter tracks using library query syntax.
         #[arg(long, value_name = "QUERY")]
         r#match: Option<String>,
-        /// Lowest match confidence worth showing at all, 0-100.
+        /// Minimum match confidence to show (0-100).
         #[arg(long, value_name = "N", default_value_t = 55)]
         min_score: u8,
-        /// Confidence at which a match is applied without being shown to you.
-        /// 80 means an exact title plus either the artist or the duration; 90
-        /// insists on the artist, which is stricter about re-uploads and covers
-        /// that merely share a title and length.
+        /// Minimum confidence for automatic bulk apply (0-100).
         #[arg(long, value_name = "N", default_value_t = STRONG_MATCH)]
         auto_score: u8,
     },
 
-    /// Convert local tracks a target player cannot play, and point their
-    /// rekordbox rows at the converted files.
-    ///
-    /// Lossless audio becomes AIFF at a rate and depth the player takes; lossy
-    /// audio is only re-encoded (to 320k MP3) with --allow-lossy. Each file is
-    /// checked against its source to the millisecond before the row moves, so
-    /// cues and the beat grid stay where they were. The original is kept beside
-    /// it. Default = dry-run.
+    /// Convert incompatible local tracks for a target player and repoint rekordbox rows.
+    /// Default = dry-run.
     Compat {
         /// The level to convert for. Defaults to `default_level` under [compat].
         #[arg(long, value_name = "NAME")]
@@ -443,8 +376,7 @@ enum Cmd {
         /// Convert at most this many tracks.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// Re-encode lossy files the level cannot play as 320k MP3. A second
-        /// lossy generation, so off unless asked for.
+        /// Re-encode incompatible lossy files as 320k MP3.
         #[arg(long)]
         allow_lossy: bool,
         /// Convert Cloud Library Sync rows too. The converted file is written
@@ -467,16 +399,8 @@ enum Cmd {
         undo: Option<String>,
     },
 
-    /// Find what will fail on a player: damaged audio, files a level cannot
-    /// play, and FLACs with no seek table.
-    ///
-    /// Every file is read in full. FLAC frames are checked against their CRCs;
-    /// anything else is decoded by ffmpeg. A player reaching damage drops into
-    /// an emergency loop or stops, so damaged files need replacing. A FLAC with
-    /// no seek table makes the player scan to reach a cue; --apply adds one in
-    /// place, keeping the file's size, timestamp and audio offsets, so the
-    /// rekordbox row and any USB copy stay valid. Run it with --path on an
-    /// exported stick to fix the copies there the same way. Default = dry-run.
+    /// Check audio files for corruption, player compatibility, and missing FLAC seek tables.
+    /// Default = dry-run.
     Check {
         /// The level to check playability against. Defaults to `default_level`
         /// under [compat]; with neither, playability is not checked.
@@ -504,13 +428,8 @@ enum Cmd {
         yes: bool,
     },
 
-    /// Swap playlist entries from a streaming row to the downloaded copy of it.
-    ///
-    /// A download leaves the stream row in every playlist it was in, and a USB
-    /// stick cannot play a stream. A stream and a file with the same title and
-    /// artist and lengths within two seconds count as the same track; each of
-    /// the stream's playlist entries is changed to name the file, in place, so
-    /// its position is kept. Default = dry-run.
+    /// Swap playlist entries from streaming tracks to matching local files.
+    /// Default = dry-run.
     Relink {
         /// Actually write to master.db. Without this, prints the pairs.
         #[arg(long)]
@@ -534,12 +453,7 @@ enum Cmd {
         cmd: PlaylistCmd,
     },
 
-    /// Compare two audio files by fingerprint and print the raw numbers.
-    ///
-    /// This is the calibration tool. The accept thresholds shipped in config are
-    /// uncalibrated guesses chosen to fail closed; run this over pairs you know
-    /// are the same track and pairs you know are not, then set the thresholds
-    /// from the gap between them.
+    /// Compare two audio files by fingerprint and print diagnostic metrics.
     Fp {
         /// First audio file.
         a: PathBuf,
@@ -551,11 +465,7 @@ enum Cmd {
         secs: Option<u32>,
     },
 
-    /// Report which acquisition backends are enabled, whether their credentials
-    /// are configured, and whether the external tools they need are installed.
-    ///
-    /// Makes no network calls and never opens master.db — this is the command
-    /// you run to find out why something else is failing.
+    /// Report enabled acquisition backends, credential status, and required tools.
     Backends,
 
     /// Show where config.toml lives, or write a commented starter file.
@@ -914,19 +824,18 @@ fn run_import(db: &mut MasterDb, cfg: &Config, safety: SafetyOpts, args: ImportA
         return undo_import(db, cfg, safety, id, args.apply, args.yes);
     }
     if args.files.is_empty() {
-        anyhow::bail!("give me at least one audio file to import");
+        anyhow::bail!("at least one audio file is required");
     }
     let single = args.files.len() == 1;
     if !single && (args.title.is_some() || args.artist.is_some() || args.src_track_id.is_some()) {
-        anyhow::bail!("--title, --artist and --src-track-id only make sense with one file");
+        anyhow::bail!("--title, --artist, and --src-track-id require a single file");
     }
 
     // Gate 1: the config opt-in. Checked before anything is probed so a user who
     // has not opted in gets told, not a wall of output.
     if args.apply && !cfg.import.insert_content_rows {
         anyhow::bail!(
-            "creating rekordbox rows is off. Set `insert_content_rows = true` under \
-             [import] in {} first — see `rekord-ripper config`.",
+            "direct import is disabled; set insert_content_rows = true under [import] in {}",
             paths::config_path(None)?.display()
         );
     }
@@ -1135,12 +1044,9 @@ fn run_artwork(
                 weak.push(p);
             }
         }
-        // Silent when nothing was searched: the reason was already reported, and
-        // a row of zeroes only buries it.
         if searched > 0 {
             eprintln!(
-                "searched {searched} track(s) with no cover: {} strong match(es), \
-                 {} to review, {} with nothing usable.",
+                "searched {searched} track(s): {} strong, {} to review, {} unmatched.",
                 strong.len(),
                 weak.len(),
                 searched - strong.len() - weak.len()
@@ -1148,21 +1054,16 @@ fn run_artwork(
         }
     } else if !scan.gaps.is_empty() {
         eprintln!(
-            "{} local row(s) have no cover in their file. Pass {} to look for \
-             one on the enabled backends.",
+            "{} local row(s) have no embedded cover. Pass {} to search backends.",
             scan.gaps.len(),
             "--from-sources".bold()
         );
     }
 
-    // Without this the counts above read as the whole picture, when most of a
-    // synced library's files live on another machine. Called on whichever path
-    // exits, so it lands last either way and never splits the proposal list.
     let absent_note = || {
         if scan.absent > 0 {
             eprintln!(
-                "note: {} further row(s) have no cover either, but their file is \
-                 not on this machine, so nothing here can reach them.",
+                "note: {} additional row(s) lack cover art, but their files are not on disk.",
                 scan.absent
             );
         }
@@ -1210,8 +1111,7 @@ fn run_artwork(
     if !weak.is_empty() {
         if args.yes {
             eprintln!(
-                "skipping {} match(es) that need review, because -y cannot look \
-                 at them. Run without -y to go through them.",
+                "skipping {} match(es) requiring review (--yes). Re-run without -y to review.",
                 weak.len()
             );
         } else {
@@ -1252,8 +1152,8 @@ fn run_artwork(
             })
             .collect();
     }
-    eprintln!("{} gave {n} row(s) their cover.", "ok:".green());
-    eprintln!("rekordbox must be restarted to re-read them.");
+    eprintln!("{} updated {n} row(s).", "ok:".green());
+    eprintln!("Restart rekordbox to reload changes.");
     warn_stale_exports(&rewritten);
     Ok(())
 }
@@ -1266,10 +1166,8 @@ fn warn_stale_exports(tracks: &[String]) {
         return;
     }
     eprintln!(
-        "{} {} file(s) changed. A USB stick exported before this still holds the \
-         old copies, and the next export adds the new ones beside them, so players \
-         list those tracks twice. In rekordbox, delete every copy of these from the \
-         stick, then export again (or reformat the stick):",
+        "{} {} file(s) modified. Delete these tracks from existing USB sticks in rekordbox \
+         before re-exporting to avoid duplicates:",
         "warning:".yellow().bold(),
         tracks.len()
     );
@@ -1281,9 +1179,8 @@ fn warn_stale_exports(tracks: &[String]) {
 /// The dry-run form of [`warn_stale_exports`].
 fn note_stale_exports() {
     eprintln!(
-        "note: this changes files a USB stick may already hold. Afterwards, delete \
-         the listed tracks from the stick in rekordbox (or reformat it) and export \
-         again, or players will list those tracks twice."
+        "note: modified files must be deleted from existing USB sticks in rekordbox \
+         before re-exporting to avoid duplicates."
     );
 }
 
@@ -1521,7 +1418,7 @@ fn collect_reviews(
                 kept.push(p);
                 let n = rest.len();
                 kept.extend(rest.by_ref().map(|(_, p)| p));
-                eprintln!("note: accepting this and the remaining {n} without asking.");
+                eprintln!("note: accepting this and the remaining {n}.");
                 break;
             }
             Review::Quit => {
@@ -1608,10 +1505,7 @@ fn transfer_onto_import(
     let outcome = transfer::gate(&src, dst_path, Some(new.length), None, cfg)?;
     if !outcome.verdict.is_accept() {
         eprintln!("{} {}", "fp REJECT".red(), outcome.verdict.summary());
-        eprintln!(
-            "the track was imported, but no analysis was copied. \
-             Transfer by hand with `cp` if you disagree."
-        );
+        eprintln!("Imported track, but skipped analysis copy. Use `cp` to copy manually.");
         // Non-zero: the import succeeded, the transfer did not.
         std::process::exit(2);
     }
@@ -2124,13 +2018,13 @@ fn run_compat(db: &mut MasterDb, cfg: &Config, safety: SafetyOpts, args: CompatA
         Ok(())
     });
 
-    eprintln!("converted {ok} of {total}; {failed} failed and were left as they were.");
+    eprintln!("converted {ok}/{total}; {failed} failed.");
     if ok > 0 {
         eprintln!(
-            "the originals are still beside them. Undo one with {}.",
+            "Originals kept. Undo with {}.",
             "rekord-ripper compat --undo <ID> --apply".bold()
         );
-        eprintln!("rekordbox must be restarted to re-read them.");
+        eprintln!("Restart rekordbox to reload changes.");
         warn_stale_exports(&converted_labels);
     }
     outcome?;
@@ -2245,7 +2139,7 @@ fn run_relink(
         }
     }
     for (label, n) in &plan.ambiguous {
-        eprintln!("skipped {label}: {n} files match it, so which one is meant is unclear.");
+        eprintln!("skipped {label}: {n} matching files (ambiguous).");
     }
     let total: usize = plan.pairs.iter().map(|p| p.entries.len()).sum();
     let left: usize = plan.pairs.iter().map(|p| p.already.len()).sum();
@@ -2569,7 +2463,7 @@ fn run_shop(
             anyhow::bail!("none of the given tracks had a title to search for");
         }
     } else if args.query.trim().is_empty() {
-        anyhow::bail!("give me something to search for, or pass --track-id");
+        anyhow::bail!("provide a search query or --track-id");
     } else {
         let text = args.query.trim();
         specs.push(shop::QuerySpec {
@@ -2747,14 +2641,10 @@ fn run_config(path: &std::path::Path, init: bool, force: bool) -> Result<()> {
     std::fs::write(path, &body)?;
     println!("wrote {}", path.display());
     eprintln!(
-        "note: secrets go in {} (mode 600), not here — the Bandcamp identity cookie \
-         and the slskd API key.",
+        "note: secrets go in {} (mode 0600): Bandcamp identity cookie and slskd API key.",
         paths::credentials_path()?.display()
     );
-    eprintln!(
-        "note: soulseek needs [soulseek] url pointing at an slskd instance; it is never \
-         started for you."
-    );
+    eprintln!("note: Soulseek requires [soulseek] url pointing to a running slskd instance.");
     Ok(())
 }
 

@@ -582,7 +582,7 @@ impl CoreSession {
         if revision != self.1 {
             self.1 = revision;
             if let Err(e) = self.0.reload_rows() {
-                self.0.status.warn(format!("Discovery updated the library, but reload failed: {e:#}"));
+                self.0.status.warn(format!("Library reload failed: {e:#}"));
             }
         }
         self.0.poll_if_due();
@@ -953,7 +953,7 @@ impl CoreSession {
     fn report_trash_result(&mut self, moved: u32, failed: u32, first_failure: &str) {
         if failed > 0 {
             self.0.status.warn(format!(
-                "Tracks deleted. Moved {moved} audio file(s) to Trash, but {failed} failed. {first_failure}"
+                "Tracks deleted. Trashed {moved} file(s), {failed} failed: {first_failure}"
             ));
         } else if moved > 0 {
             self.0.status.ok(format!("Moved {moved} audio file(s) to Trash."));
@@ -1078,7 +1078,7 @@ impl CoreSession {
                     .map(|(_, r)| r.offer.clone());
                 match offer {
                     Some(offer) => self.0.open_offer(&offer),
-                    None => self.0.status.warn("that offer is no longer listed."),
+                    None => self.0.status.warn("Offer no longer listed."),
                 }
             }
             NoticeAction::Research { src_id } => {

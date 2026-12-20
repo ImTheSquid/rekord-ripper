@@ -53,14 +53,13 @@ impl Session {
             backup.display()
         ));
         if with_audio && count > 0 && files.is_empty() {
-            self.status.warn(
-                "Tracks deleted. No unshared local audio files were available to move to Trash.",
-            );
+            self.status
+                .warn("Tracks deleted. No unshared local files to trash.");
         }
         match suggested_destinations(&self.db) {
             Ok(suggested) => self.suggested = suggested,
             Err(e) => self.status.warn(format!(
-                "Tracks deleted, but suggested transfers could not be refreshed: {e:#}"
+                "Tracks deleted; failed to refresh suggested transfers: {e:#}"
             )),
         }
         if count > 0 { files } else { Vec::new() }

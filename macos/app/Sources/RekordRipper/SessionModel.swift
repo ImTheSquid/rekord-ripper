@@ -575,7 +575,7 @@ final class SessionModel {
             let path = file.path
             send { _ = $0.queue_file(target, path) }
         } else if let src = tracks.first {
-            guard tracks.count == 1 else { return say("Drop one track at a time onto the track to copy it to.", .warn) }
+            guard tracks.count == 1 else { return say("Drop one track at a time.", .warn) }
             guard src != target else { return }
             reviewTransfer(from: src, to: [target])
         }
@@ -600,7 +600,7 @@ final class SessionModel {
     func dropOnPlaylist(_ items: [TrackDrop], _ playlist: String) -> Bool {
         let dropped = items.compactMap { if case let .track(id) = $0 { id } else { nil } }
         guard !dropped.isEmpty else {
-            say("Only tracks from the library can go in a playlist.", .warn)
+            say("Only library tracks can be added to a playlist.", .warn)
             return false
         }
         let ids = dropped.count == 1 && selection.contains(dropped[0]) ? selection : Set(dropped)

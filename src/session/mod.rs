@@ -222,7 +222,7 @@ impl Session {
         }
         self.rb_running = true;
         self.status
-            .err("rekordbox is running — close it before writing to master.db.");
+            .err("Rekordbox is running. Close it before writing to master.db.");
         self.status.act(NoticeAction::AllowWritesWhileRunning);
         false
     }

@@ -101,7 +101,7 @@ impl Session {
             Ok(both) => both,
             Err(why) => {
                 self.status
-                    .err(format!("{why} — keeping the previous settings."));
+                    .err(format!("{why} (keeping previous settings)."));
                 return;
             }
         };

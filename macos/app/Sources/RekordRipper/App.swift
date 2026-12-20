@@ -50,7 +50,7 @@ struct ContentView: View {
     var body: some View {
         if let error = model.openError {
             ContentUnavailableView {
-                Label("Could not open your rekordbox library", systemImage: "exclamationmark.triangle")
+                Label("Couldn’t Open Library", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(error).textSelection(.enabled)
             }
@@ -117,8 +117,8 @@ struct MainView: View {
                         Label("Default Filter", systemImage: model.defaultFilter.isEmpty
                               ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                     }
-                    .help(model.defaultFilter.isEmpty ? "Set Default Filter for \(title)"
-                          : "Default filter applied · \(model.defaultFilter)")
+                    .help(model.defaultFilter.isEmpty ? "Set Default Filter"
+                          : "Default filter: \(model.defaultFilter)")
                 }
             }
             ToolbarItem {
@@ -144,7 +144,7 @@ struct MainView: View {
     private var subtitle: String {
         if model.scope == .discovery { return model.discovery.state?.live == true ? "Live" : "Preview" }
         let count = "\(model.visibleTracks.count) tracks"
-        return model.defaultFilter.isEmpty ? count : "\(count) · Default filter applied · \(model.defaultFilter)"
+        return model.defaultFilter.isEmpty ? count : "\(count) · Filter: \(model.defaultFilter)"
     }
 
     private var title: String {
@@ -170,7 +170,7 @@ struct WindowActions: ToolbarContent {
             Button { model.inspectorShown.toggle() } label: {
                 Label("Inspector", systemImage: "sidebar.trailing")
             }
-            .help("Show or hide the inspector")
+            .help("Toggle Inspector")
         }
     }
 }
@@ -232,7 +232,6 @@ struct SidebarView: View {
                 Label("Discovery", systemImage: "binoculars")
                     .badge(model.discovery.state?.configured == true
                            ? Text(model.discovery.wantedCount.formatted()) : nil)
-                    .help("Shows the number of Wanted discoveries")
                     .tag(Scope.discovery)
             }
             Section {
@@ -297,8 +296,8 @@ struct RekordboxBanner: View {
         HStack {
             Image(systemName: "exclamationmark.triangle.fill")
             Text(model.bypassRekordboxCheck
-                ? "Rekordbox is running and the safety check is bypassed. Writes may corrupt your library."
-                : "Rekordbox is running. Quit it before applying anything; writes are refused until then.")
+                ? "Rekordbox is running (safety check bypassed). Writes may corrupt master.db."
+                : "Rekordbox is running. Quit it to make changes.")
             Spacer()
         }
         .font(.callout)

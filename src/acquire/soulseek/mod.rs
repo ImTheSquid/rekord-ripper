@@ -519,9 +519,8 @@ fn explain_missing(
         format!("its download directory ({dir})")
     };
     BackendError::Other(anyhow::anyhow!(
-        "slskd has this file at {staging}/{name} inside {dir}, but files_url answered 404 \
-         for it. files_url has to serve that same directory — check that the web route's \
-         root and slskd's own `directories.downloads` are the same place."
+        "slskd saved {staging}/{name} in {dir}, but files_url returned 404; \
+         verify files_url serves slskd's directories.downloads"
     ))
 }
 
@@ -692,10 +691,7 @@ impl Soulseek {
                 // Deliberately left running. It is queued on a peer that may be
                 // hours away, and cancelling would throw away a wait already
                 // paid for; the next fetch attaches to it instead.
-                note!(
-                    "soulseek: giving up waiting — the transfer is still queued in slskd, \
-                     and fetching this offer again will attach to it"
-                );
+                note!("soulseek: timed out waiting; transfer is still queued in slskd");
                 return Err(BackendError::Timeout {
                     backend: ID,
                     op: "download",
@@ -871,10 +867,7 @@ impl Soulseek {
                     let _ = std::fs::remove_file(&staged);
                     note!("soulseek: cover art embedded");
                 }
-                Err(e) => note!(
-                    "soulseek: could not embed the cover ({e}) — left beside the \
-                     file, where the import will still find it"
-                ),
+                Err(e) => note!("soulseek: cover embed failed ({e}); kept sidecar file"),
             }
         } else {
             note!("soulseek: cover art saved beside the file");
@@ -1050,8 +1043,7 @@ impl super::AcquisitionBackend for Soulseek {
             let produced = Path::new(&downloads).join(&staging).join(&found.name);
             if !produced.is_file() {
                 return Err(BackendError::Other(anyhow::anyhow!(
-                    "slskd downloaded the file to {} on its own host, which is not readable \
-                     from here — set [soulseek] files_url if slskd is on another machine",
+                    "slskd downloaded to {} (not accessible locally; set [soulseek] files_url)",
                     produced.display()
                 )));
             }

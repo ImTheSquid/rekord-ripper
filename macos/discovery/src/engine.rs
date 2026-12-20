@@ -284,7 +284,7 @@ fn legacy_lock(home: &Path) -> Result<Option<File>> {
         .truncate(false)
         .open(dir.join("session.lock"))?;
     file.try_lock()
-        .context("Close the other acquisition app before enabling Live.")?;
+        .context("Close the other instance before enabling Live.")?;
     Ok(Some(file))
 }
 
@@ -300,7 +300,7 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         .truncate(false)
         .open(dir.join("session.lock"))?;
     lock.try_lock()
-        .context("Discovery is already open in another Rekord Ripper process.")?;
+        .context("Discovery is already open in another process.")?;
     let db = Inbox::init(Connection::open(dir.join(DB))?)?;
     let config = catalog::setting(&db, PREFS)?;
     let configured = config.is_some();
@@ -557,14 +557,7 @@ impl Engine {
         match action {
             Action::SetLive { enabled } => {
                 self.set_live(enabled)?;
-                return Ok(Some(
-                    if enabled {
-                        "Live is running"
-                    } else {
-                        "Preview is active"
-                    }
-                    .into(),
-                ));
+                return Ok(Some(if enabled { "Live" } else { "Preview" }.into()));
             }
             Action::SaveSettings {
                 profile,
@@ -686,9 +679,9 @@ impl Engine {
                     self.cart.start(&self.db, review.cart_items)?;
                 }
                 return Ok(Some(if review.plan.work.is_empty() {
-                    "Selected releases already approved.".into()
+                    "Already approved.".into()
                 } else {
-                    "Approved. See Acquisition for progress.".into()
+                    "Approved.".into()
                 }));
             }
             Action::Manual { id } => {
@@ -780,7 +773,7 @@ impl Engine {
                         && selected.contains(&entry.id())
                         && target.is_none_or(|id| id == entry.id())
                 }),
-                "Wait for the current Bandcamp cart update before changing an approved release."
+                "Wait for the Bandcamp cart update to finish."
             );
         }
         match edit {

@@ -167,8 +167,8 @@ impl Session {
                 lines.push((Tone::Bad, batch.verdict.summary()));
                 lines.push((
                     Tone::Warn,
-                    "Nothing proves these are the same recording at the same alignment. \
-                     Cues and the beat grid may land anywhere. master.db is backed up first."
+                    "Recording and alignment are unverified. Cues and beat grid may be misaligned. \
+                     master.db is backed up first."
                         .into(),
                 ));
                 lines.extend(
@@ -189,8 +189,7 @@ impl Session {
             ConfirmKind::ClearQueue => {
                 lines.push((
                     Tone::Plain,
-                    "This cannot be undone. The downloaded files stay on disk, and nothing in \
-                     your rekordbox collection is touched — only the queue is emptied."
+                    "Clears the queue only. Downloaded files and your rekordbox library are unchanged."
                         .into(),
                 ));
                 (

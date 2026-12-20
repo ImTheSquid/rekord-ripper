@@ -78,62 +78,53 @@ pub const TOOLS: &str = "Tools";
 #[rustfmt::skip]
 pub const FIELDS: &[Field] = &[
     field("general.download_dir", DOWNLOADS, "Download folder", Kind::Path,
-        "Where downloads land. Empty uses the incoming folder in the app's data folder."),
+        "Default: app data incoming folder."),
     field("general.format_preference", DOWNLOADS, "Format preference", Kind::List,
-        "Tried in order; the first format a source offers wins."),
-    field("general.max_downloads", DOWNLOADS, "Downloads at once", int(1, 8),
-        "More wait their turn."),
+        "Tried in order."),
+    field("general.max_downloads", DOWNLOADS, "Max concurrent downloads", int(1, 8), ""),
     field("import.insert_content_rows", DOWNLOADS, "Import downloads into rekordbox", Kind::Bool,
-        "Adds each download to master.db itself, after a backup. Off, you drag the download folder into rekordbox."),
-    field("pending.ttl_days", DOWNLOADS, "Keep unimported downloads for (days)", int(1, 3650),
-        "A download not imported by then is dropped from the queue."),
-    field("tools.ffmpeg_path", TOOLS, "ffmpeg", Kind::Path,
-        "A command name or a full path. Reads, converts and fingerprints audio."),
-    field("tools.ffprobe_path", TOOLS, "ffprobe", Kind::Path,
-        "A command name or a full path. Reads a download's format before import."),
+        "Inserts downloads directly into master.db after a backup."),
+    field("pending.ttl_days", DOWNLOADS, "Queue expiration (days)", int(1, 3650), ""),
+    field("tools.ffmpeg_path", TOOLS, "ffmpeg", Kind::Path, "Command name or path."),
+    field("tools.ffprobe_path", TOOLS, "ffprobe", Kind::Path, "Command name or path."),
     field("search.timeout_secs", SEARCH, "Time limit per source (s)", int(1, 600), ""),
     field("search.limit", SEARCH, "Results per source", int(1, 100), ""),
-    field("search.enrich_top_n", SEARCH, "Price-check the top results", int(0, 50),
-        "Each check fetches an item page, and too many invite rate limits. 0 turns it off."),
-    field("search.bulk_max", SEARCH, "Tracks per bulk search", int(1, 1000),
-        "A larger selection is searched in batches of this size."),
+    field("search.enrich_top_n", SEARCH, "Price-check top results", int(0, 50),
+        "0 disables price/format checks."),
+    field("search.bulk_max", SEARCH, "Tracks per bulk search", int(1, 1000), ""),
     field("bandcamp.enabled", BANDCAMP, "Search Bandcamp", Kind::Bool, ""),
     field("soundcloud.enabled", SOUNDCLOUD, "Search SoundCloud", Kind::Bool, ""),
-    field("soundcloud.yt_dlp_path", SOUNDCLOUD, "yt-dlp", Kind::Path,
-        "A command name or a full path."),
+    field("soundcloud.yt_dlp_path", SOUNDCLOUD, "yt-dlp", Kind::Path, "Command name or path."),
     field("soundcloud.cookies_from_browser", SOUNDCLOUD, "Cookies from browser", Kind::Choice(crate::acquire::browsers::installed),
-        "Signed in there, SoundCloud offers better formats. For one profile, write chrome:Profile 1 in config.toml."),
+        "For a specific profile, set e.g. chrome:Profile 1 in config.toml."),
     field("soundcloud.cookies_file", SOUNDCLOUD, "Cookie file", Kind::Path,
-        "A Netscape-format cookie jar, for a browser that isn't on this Mac."),
+        "Netscape-format cookies.txt file."),
     field("soundcloud.extra_args", SOUNDCLOUD, "Extra yt-dlp arguments", Kind::List, ""),
     field("soulseek.enabled", SOULSEEK, "Search Soulseek", Kind::Bool, ""),
     field("soulseek.url", SOULSEEK, "slskd address", Kind::Text,
-        "For example https://slskd.example.com:5030. Empty leaves Soulseek unconfigured."),
+        "e.g. https://slskd.example.com:5030"),
     field("soulseek.files_url", SOULSEEK, "Downloads URL", Kind::Text,
-        "Where slskd's downloads are served over HTTP. Empty means they are reachable on this Mac."),
-    field("soulseek.search_window_secs", SOULSEEK, "Wait after the last response (s)", int(5, 600), ""),
+        "HTTP URL for remote slskd downloads. Leave empty if local."),
+    field("soulseek.search_window_secs", SOULSEEK, "Wait after last response (s)", int(5, 600), ""),
     field("soulseek.search_limit", SOULSEEK, "Peers per search", int(1, 1000), ""),
-    field("soulseek.fetch_timeout_secs", SOULSEEK, "Download time limit (s)", int(60, 86400),
-        "A download still running then is left to slskd and picked up next time."),
-    field("soulseek.clean_up_remote", SOULSEEK, "Delete from slskd once collected", Kind::Bool,
-        "Stops sharing what you downloaded. Needs slskd's remote_file_management."),
-    field("soulseek.fetch_folder_image", SOULSEEK, "Fetch folder cover images", Kind::Bool,
-        "A second transfer from the same peer, tried only when the file has no cover."),
-    field("fingerprint.window_secs", FINGERPRINT, "Window (s)", int(10, 600),
-        "Seconds fingerprinted from the start of each file."),
+    field("soulseek.fetch_timeout_secs", SOULSEEK, "Download timeout (s)", int(60, 86400), ""),
+    field("soulseek.clean_up_remote", SOULSEEK, "Delete from slskd after download", Kind::Bool,
+        "Requires slskd remote_file_management."),
+    field("soulseek.fetch_folder_image", SOULSEEK, "Fetch folder cover art", Kind::Bool,
+        "Used when the audio file has no embedded cover."),
+    field("fingerprint.window_secs", FINGERPRINT, "Window (s)", int(10, 600), ""),
     field("fingerprint.score_max", FINGERPRINT, "Maximum score", float(0.0, 32.0),
-        "0 to 32; lower is stricter."),
+        "0–32; lower is stricter."),
     field("fingerprint.coverage_min", FINGERPRINT, "Minimum coverage", float(0.0, 1.0),
-        "Fraction of the shorter file the best match must cover."),
+        "Minimum matched fraction (0–1)."),
     field("fingerprint.shift_items_max", FINGERPRINT, "Maximum shift (items)", int(0, 100),
-        "One item is about 124 ms. Anything above 0 lets cues land off the beat."),
-    field("fingerprint.fine_shift_ms", FINGERPRINT, "Warn above a shift of (ms)", int(0, 10000),
-        "A warning, not a refusal."),
+        "~124 ms per item; 0 enforces beat alignment."),
+    field("fingerprint.fine_shift_ms", FINGERPRINT, "Shift warning threshold (ms)", int(0, 10000), ""),
     field("fingerprint.speed_ratio_tol", FINGERPRINT, "Speed tolerance", float(0.0, 1.0),
-        "Largest length or BPM ratio difference before calling it a re-pitched upload."),
+        "Max length or BPM ratio difference."),
     field("fingerprint.duration_tol_secs", FINGERPRINT, "Length tolerance (s)", int(0, 600), ""),
     field("fingerprint.cache", FINGERPRINT, "Cache fingerprints", Kind::Bool, ""),
-    field("fingerprint.stream_fetch", FINGERPRINT, "Fetch streams to fingerprint them", Kind::Bool, ""),
+    field("fingerprint.stream_fetch", FINGERPRINT, "Fetch streams for fingerprinting", Kind::Bool, ""),
 ];
 
 pub fn field_for(key: &str) -> Option<&'static Field> {
@@ -254,7 +245,7 @@ fn check(cfg: &Config) -> Result<()> {
     }
     let sc = &cfg.soundcloud;
     if !sc.cookies_from_browser.trim().is_empty() && !sc.cookies_file.trim().is_empty() {
-        bail!("SoundCloud takes cookies from a browser or a file, not both: clear one first");
+        bail!("Set either cookies_from_browser or cookies_file, not both");
     }
     Ok(())
 }
@@ -309,20 +300,12 @@ pub fn credential_state(creds: &Credentials, c: &Credential) -> CredentialState 
         }
     };
     let (set, overridden, note) = match resolved {
-        Ok(None) => (false, false, "Not set.".to_string()),
-        Ok(Some((_, CredentialSource::Config))) => {
-            (true, false, "Saved in credentials.toml.".to_string())
+        Ok(None) => (false, false, String::new()),
+        Ok(Some((_, CredentialSource::Config))) => (true, false, "Saved.".to_string()),
+        Ok(Some((_, CredentialSource::Env(var)))) => (true, true, format!("Overridden by {var}.")),
+        Ok(Some((_, CredentialSource::File(key)))) => {
+            (true, true, format!("Overridden by {key}."))
         }
-        Ok(Some((_, CredentialSource::Env(var)))) => (
-            true,
-            true,
-            format!("Set by the {var} environment variable, which overrides what is saved here."),
-        ),
-        Ok(Some((_, CredentialSource::File(key)))) => (
-            true,
-            true,
-            format!("Read from the file in {key}, which overrides what is saved here."),
-        ),
         Err(e) => (false, true, format!("{e:#}")),
     };
     CredentialState {

@@ -121,7 +121,7 @@ pub fn fetch(
                 .map(|(_, r)| r)
                 .ok_or_else(|| anyhow!("no backend recognises '{t}'"))?,
         },
-        (None, None) => bail!("give me a URL or an --offer ref"),
+        (None, None) => bail!("provide a URL or --offer ref"),
     };
 
     let backend = reg
@@ -161,8 +161,7 @@ pub fn fetch(
             // Be plain about it rather than letting a downgrade look like a win.
             println!(
                 "     {}",
-                "note: this is a lossy transcode, which may be worse than what you already have"
-                    .yellow()
+                "note: lossy transcode".yellow()
             );
         }
     }
@@ -504,10 +503,8 @@ fn import_missing(
     // Gate 1: the config opt-in.
     if !cfg.import.insert_content_rows {
         bail!(
-            "creating rekordbox rows is off. Set `insert_content_rows = true` under \
-             [import] in your config first — see `rekord-ripper config`. \
-             Without it, import the {} file(s) into rekordbox by hand and re-run \
-             without --import.",
+            "direct import is disabled; set insert_content_rows = true under [import] in config.toml \
+             or import the {} file(s) manually",
             planned.len()
         );
     }
@@ -568,7 +565,7 @@ fn build_query(
         });
     }
     if text.trim().is_empty() {
-        bail!("give me something to search for, or pass --track-id");
+        bail!("provide a search query or --track-id");
     }
     Ok(SearchQuery::from_text(text, limit))
 }

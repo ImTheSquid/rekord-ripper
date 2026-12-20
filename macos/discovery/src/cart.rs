@@ -25,13 +25,11 @@ use ureq::{Agent, Cookie};
 use url::Url;
 
 const ACCOUNT: &str = "https://bandcamp.com/api/fan/2/collection_summary";
-const LOGIN: &str = "Check the Bandcamp identity cookie in Settings → Sources.";
-const CART_COOKIE: &str =
-    "Set the cart_client_id cookie from your usual browser in Settings → Sources.";
-const CART_CHANGED: &str =
-    "Bandcamp changed the cart cookie. Update cart_client_id in Settings → Sources.";
-const CHECK: &str = "Couldn’t confirm the addition. Check Bandcamp before retrying.";
-const CHANGED: &str = "Bandcamp listing changed. Check the release manually.";
+const LOGIN: &str = "Check Bandcamp identity cookie in Settings → Sources.";
+const CART_COOKIE: &str = "Set cart_client_id in Settings → Sources.";
+const CART_CHANGED: &str = "Update cart_client_id in Settings → Sources.";
+const CHECK: &str = "Could not confirm cart addition. Check Bandcamp.";
+const CHANGED: &str = "Bandcamp listing changed.";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -143,7 +141,7 @@ fn get(agent: &Agent, url: &str) -> Result<String> {
         .get(url)
         .header("Cache-Control", "no-cache")
         .call()
-        .map_err(|_| anyhow!("Couldn’t read Bandcamp. Check your connection and sign-in."))?;
+        .map_err(|_| anyhow!("Could not reach Bandcamp."))?;
     ensure!(response.status().is_success(), LOGIN);
     response
         .body_mut()
@@ -209,7 +207,7 @@ impl Listing {
         ensure!(
             minimum == Some(item.minimum)
                 && blob::attr_value(html, "data-band-currency").as_ref() == Some(&item.currency),
-            "Bandcamp price or currency changed. Check the release manually."
+            "Bandcamp price or currency changed."
         );
         let cart = data("data-cart")?;
         // Treat an unknown cart format as unreadable, never as an empty cart.
@@ -405,7 +403,7 @@ impl Worker {
                 let guard = |item: &Item| {
                     ensure!(
                         !stop.load(Ordering::Acquire),
-                        "Stopped. Check Bandcamp for releases already added."
+                        "Stopped. Check Bandcamp cart."
                     );
                     ensure!(
                         approved(&db)?.contains(item),

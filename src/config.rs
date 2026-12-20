@@ -563,8 +563,7 @@ fn warn_if_world_readable(path: &Path) {
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
             eprintln!(
-                "warning: {} is mode {mode:o} — it holds a full-account credential. \
-                 chmod 600 it.",
+                "warning: {} has permissions {mode:o}; run chmod 600.",
                 path.display()
             );
         }

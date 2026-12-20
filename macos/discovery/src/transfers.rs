@@ -72,7 +72,7 @@ impl Scheduler {
         }
         let count = |slots: &[Option<Job>]| slots.iter().flatten().count();
         let mut s = if self.paused {
-            format!("PAUSED · {} waiting · p resume", self.waiting)
+            format!("Paused · {} waiting", self.waiting)
         } else {
             format!(
                 "SC/direct {}/{LIMIT} · Soulseek {}/{LIMIT} · {} waiting · {} saved",
@@ -83,7 +83,7 @@ impl Scheduler {
             )
         };
         if !self.stopping.is_empty() {
-            s += &format!(" · stopping {} on sky", self.stopping.len())
+            s += &format!(" · stopping {} on slskd", self.stopping.len())
         }
         s
     }
@@ -106,12 +106,10 @@ impl Scheduler {
         for id in finished {
             let result = self.stopping.remove(&id).unwrap().join();
             let note = match result {
-                Ok(Ok(true)) => "Stopped on sky",
+                Ok(Ok(true)) => "Stopped on slskd",
                 _ => {
-                    warning = Some(
-                        "Local fetch stopped · check slskd for any remaining transfer".to_string(),
-                    );
-                    "Remote stop unconfirmed · check slskd"
+                    warning = Some("Stopped locally; check slskd".to_string());
+                    "Remote stop unconfirmed; check slskd"
                 }
             };
             db.0.execute(
@@ -196,18 +194,13 @@ impl Scheduler {
         } else {
             ensure!(
                 !e.locked() && e.state != "skip" && !e.page(),
-                "Check the current approval or manual hold in B"
+                "Already approved or manual only"
             );
         }
         e.pick = pick;
         e.set(db, "queued", "")?;
         tx.commit()?;
-        Ok(if self.paused {
-            "Queued · p to resume"
-        } else {
-            "Queued · B then d for progress"
-        }
-        .into())
+        Ok(if self.paused { "Queued (paused)" } else { "Queued" }.into())
     }
     pub fn toggle_pause(&mut self, db: &Inbox) -> Result<String> {
         ensure!(!self.preview, "Preview · queue disabled");
@@ -220,7 +213,7 @@ impl Scheduler {
         if pause {
             recover(db)?;
             db.0.execute(
-                "UPDATE batch SET note='Paused · p to resume' WHERE state='queued'",
+                "UPDATE batch SET note='Paused' WHERE state='queued'",
                 [],
             )?;
         } else {
@@ -234,7 +227,7 @@ impl Scheduler {
             ));
         }
         Ok(if pause {
-            "Downloads paused · p resumes, even after restart"
+            "Downloads paused"
         } else {
             "Downloads resumed"
         }
@@ -250,14 +243,14 @@ impl Scheduler {
             .collect::<rusqlite::Result<_>>()?)
     }
     pub fn cancel(&mut self, db: &Inbox, ids: &HashSet<i64>) -> Result<String> {
-        ensure!(!self.preview, "Preview · reopen live to cancel");
+        ensure!(!self.preview, "Enable Live to cancel");
         let tx = db.writer()?;
         let mut stopped = HashSet::new();
         let mut pending = Vec::new();
         for id in ids {
             // A job may have finished while the confirmation was open.
             let count = tx.execute(
-                "UPDATE batch SET state='skip',note='Cancelled · Space to include again'
+                "UPDATE batch SET state='skip',note='Cancelled'
                 WHERE id=?1 AND state IN ('queued','running')",
                 [id],
             )?;
@@ -292,10 +285,7 @@ impl Scheduler {
         for (id, target) in pending {
             self.stop_remote(id, target)
         }
-        Ok(format!(
-            "{} cancelled · Space to include again",
-            stopped.len()
-        ))
+        Ok(format!("{} cancelled", stopped.len()))
     }
     fn stop_remote(&mut self, id: i64, target: String) {
         let cancel = self.cancel_peer;

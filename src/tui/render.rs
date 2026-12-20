@@ -281,20 +281,20 @@ fn status_bar(app: &App, frame: Rect) -> Vec<Line<'static>> {
 /// The keys that take a notice's next step, as a sentence after it.
 fn status_hint(action: &NoticeAction, screen: Screen) -> String {
     match action {
-        NoticeAction::OpenBuyPage { .. } => "Press 'o' to open the buy page.".into(),
-        NoticeAction::Research { .. } => "'r' re-runs it.".into(),
-        NoticeAction::FillBasket => "Press space on the tracks you want, then 'S'.".into(),
-        NoticeAction::NextBasketBatch { cap } => format!("Press 'S' again for the next {cap}."),
+        NoticeAction::OpenBuyPage { .. } => "Press 'o' to open.".into(),
+        NoticeAction::Research { .. } => "Press 'r' to re-search.".into(),
+        NoticeAction::FillBasket => "Use Space to select tracks, then 'S'.".into(),
+        NoticeAction::NextBasketBatch { cap } => format!("Press 'S' for the next {cap}."),
         NoticeAction::ImportDownloads if screen == Screen::Pending => "Press 'i' to import.".into(),
         NoticeAction::ImportDownloads => "Press 'p', then 'i' to import.".into(),
         NoticeAction::CheckDownloads if screen == Screen::Pending => "Press 'a' to check.".into(),
         NoticeAction::CheckDownloads => "Press 'p', then 'a' to check.".into(),
         NoticeAction::ForceEntry { .. } => "Press 'F' again.".into(),
-        NoticeAction::ForgetEntry { .. } => "'c' forgets this entry.".into(),
+        NoticeAction::ForgetEntry { .. } => "Press 'c' to forget.".into(),
         // A confirmation is modal here, so it is already on screen.
         NoticeAction::Review(_) => String::new(),
         NoticeAction::AllowWritesWhileRunning => {
-            "Close it, or restart with --i-know-rekordbox-is-open-and-may-corrupt-my-data.".into()
+            "Close rekordbox, or pass --i-know-rekordbox-is-open-and-may-corrupt-my-data.".into()
         }
         // The TUI does not edit playlists.
         NoticeAction::UndoPlaylistEdit { .. } => String::new(),
@@ -439,8 +439,8 @@ fn draw_force_confirm(f: &mut Frame, app: &mut App) {
         ),
         Line::styled(batch.verdict.summary(), Style::new().fg(Color::Red)),
         Line::styled(
-            "Nothing proves these are the same recording at the same alignment. \
-             Cues and the beat grid may land anywhere. master.db is backed up first.",
+            "Recording and alignment are unverified. Cues and beat grid may be misaligned. \
+             master.db is backed up first.",
             Style::new().fg(Color::Yellow),
         ),
         Line::from(""),
@@ -485,8 +485,8 @@ fn draw_clear_confirm(f: &mut Frame, app: &mut App) {
     let body = format!(
         "Forget all {n} queued transfer(s)?\n\
          \n\
-         This cannot be undone. The downloaded files stay on disk, and nothing\n\
-         in your rekordbox collection is touched — only the queue is emptied.\n\
+         Clears the queue only. Downloaded files and your rekordbox library\n\
+         are unchanged.\n\
          \n\
          y clear   n cancel"
     );
@@ -779,9 +779,9 @@ fn draw_pending_list(f: &mut Frame, area: Rect, app: &App) {
 
     if app.session.queue.entries.is_empty() {
         let empty = if app.session.store.is_none() {
-            "the queue could not be opened."
+            "Could not open queue."
         } else {
-            "nothing queued. Download something on the shop screen and it lands here."
+            "Queue is empty."
         };
         f.render_widget(
             Paragraph::new(empty)
@@ -1104,20 +1104,20 @@ fn offer_body(app: &App, width: u16, focused: bool) -> OfferView {
             " OFFERS ".into(),
             vec![
                 Line::from(Span::styled(
-                    "nothing searched yet.",
+                    "No search results.",
                     Style::new().fg(Color::DarkGray),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "  's' searches the highlighted track. Tap it on several and they",
+                    "  s      search highlighted track",
                     Style::new().fg(Color::DarkGray),
                 )),
                 Line::from(Span::styled(
-                    "  search one after another, results accumulating here.",
+                    "  Space  toggle basket",
                     Style::new().fg(Color::DarkGray),
                 )),
                 Line::from(Span::styled(
-                    "  Space fills the basket; 'S' searches all of it.",
+                    "  S      search basket",
                     Style::new().fg(Color::DarkGray),
                 )),
             ],
@@ -1158,7 +1158,7 @@ fn offer_body(app: &App, width: u16, focused: bool) -> OfferView {
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                "  Esc steps away without losing this; 's' brings it back",
+                "  Esc returns; 's' reopens",
                 Style::new().fg(Color::DarkGray),
             )));
             (" OFFERS — searching ".into(), lines)
@@ -1358,9 +1358,9 @@ fn detail_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             lines.push(Line::from(Span::styled(
                 match queued {
                     Some(id) => format!(
-                        "queued transfer #{id} — import the download folder, then `pending --apply`"
+                        "queued transfer #{id} — press 'p' or run `pending --apply`"
                     ),
-                    None => "no source track was selected, so no transfer was queued".into(),
+                    None => "no source track selected; no transfer queued".into(),
                 },
                 Style::new().fg(Color::DarkGray),
             )));
@@ -1657,105 +1657,66 @@ const SEARCH_HINT: &str = " words \"…\" -not OR p: is: bpm: len:";
 const NARROWEST_COLUMN: usize = 38;
 
 const HELP_BODY: &str = "\
-Two screens. Each one's selection means exactly one thing.
-
-TRANSFER SCREEN — copy analysis from one track onto others
+TRANSFER SCREEN — copy analysis from source to destination tracks
   Tab / Shift-Tab  Switch focus between SOURCES and DESTINATIONS
   ↑ ↓ / k j        Move cursor
   PgUp / PgDn      Page
   g / G            Jump top / bottom
-  /                Filter the focused column (Esc/Enter to leave, Ctrl-U clears)
-                   Searches like a web box: words are ANDed against title and
-                   artist, \"quoted words\" must be adjacent, -word excludes,
-                   OR alternates. p:name (or p:\"a name\") is a playlist or a
-                   folder of them. is:name is a keyword —
-                     local / cloud / stream   where the audio lives
-                     present / missing        whether the file is on this
-                                              machine (local rows only —
-                                              a cloud path cannot be checked)
-                     lossy / lossless         and mp3 m4a flac aiff wav
-                     cues / locked            what the track already has
-                   bpm: and len: take a number, a comparison or a span —
-                     bpm:128          128-something, so 128.02 counts
-                     bpm:>=128 bpm:<130   comparisons mean what you typed
-                     bpm:120-130      a span, inclusive at both ends
-                     len:3m len:>6m len:3m-6m len:4:30 len:210
-                   e.g. p:\"jn next\" is:stream — what to go shopping for
-                        is:local is:missing   — what moved or got deleted
-                        bpm:170-176 is:lossless — tracks for the fast half
-  Space            Pick a DESTINATION. The source is always the highlighted
-                   SOURCES row, so there is nothing to select on that side
-  c                Clear the destination selection
+  /                Filter focused column (Esc/Enter exits, Ctrl-U clears)
+                   Query syntax:
+                     words / \"phrase\" / -exclude / OR
+                     p:name / p:\"a name\"     playlist or folder
+                     is:local / cloud / stream
+                     is:present / missing    (local rows only)
+                     is:lossy / lossless     or mp3 m4a flac aiff wav
+                     has:cues / is:locked
+                     bpm:128  bpm:>=128  bpm:120-130
+                     len:3m  len:>6m  len:3m-6m  len:4:30  len:210
+  Space            Pick a DESTINATION (source is always the highlighted row)
+  c                Clear destination selection
   a                Toggle dest auto-mode (unlocked + cueless + audio)
   f                Toggle dest fuzzy-match-from-source filter
   r                Toggle --replace
-  l                Toggle --lock (set lock on dst after copy)
-  R                Force-reload tracks from master.db
-  s                Go shopping for the highlighted source track
-  p                The download queue — what has been fetched but not yet
-                   turned into a transfer
-  Enter            Build plans and open the confirm modal
-  y / Enter        (Confirm) Apply the batch
+  l                Toggle --lock
+  R                Reload tracks from master.db
+  s                Shop for highlighted source track
+  p                Open pending download queue
+  Enter            Review and confirm transfer
+  y / Enter        (Confirm) Apply
   n / Esc / q      (Confirm) Cancel
-  ↑ ↓ / PgUp/PgDn  (Confirm) Scroll a batch too tall for the modal
+  ↑ ↓ / PgUp/PgDn  (Confirm) Scroll
 
-SHOP SCREEN — find and download better copies
+SHOP SCREEN — search and download better copies
   Tab              Switch focus between TRACKS and OFFERS
-  ↑ ↓ / k j        Move cursor in the focused pane
-  /                Filter the track list, same syntax (Ctrl-U clears)
-  s                Search for the highlighted track. Tap it on several and they
-                   search one after another, results accumulating. On an
-                   already-searched track it just shows what it found
-  Space            Add the highlighted track to the basket
-  S                Search every track in the basket
-  c                Empty the basket
-  r                Re-run one search, keeping every other result
-  Enter            (Tracks) Search it   (Offers) Download it, or queue it
-  f                Download the highlighted offer, and queue an analysis
-                   transfer from its own source track onto the download
-  o                Open the offer's page in a browser (to buy it)
-  y                Show the offer's stable ref, for use with the CLI
-  Esc / q          Back to the transfer screen
-
-  Markers on a track row: ✓ in the basket, ▸ source of the highlighted offer.
-  The tag after them is what its search found: a count, · for nothing,
-  … for still queued.
-  's' and 'S' always act on the TRACKS list, whichever pane has focus.
-
-PENDING SCREEN — downloads that have not become transfers yet
   ↑ ↓ / k j        Move cursor
-  i                Create the rekordbox rows for downloads that have none,
-                   after showing you every value it would write. Needs
-                   insert_content_rows = true under [import] in your config
-  a                Fingerprint what has a row, then apply what passes. One
-                   at a time: a check against a streaming source downloads
-                   it first, so a queue of them takes minutes
-  F                Transfer the highlighted entry with NO fingerprint check,
-                   after showing you the plan. For a source the check cannot
-                   answer for at all — a DRM stream, a file on another
-                   machine — and for one it rejected that you disagree with.
-                   The entry is recorded as UNVERIFIED
-  r                Put the highlighted entry back in the queue — a rejection
-                   is meant to be retryable after re-encoding or after
-                   loosening score_max
-  c                Forget the highlighted entry (a hard delete, no undo)
-  C                Forget every entry. The downloaded files stay on disk
-  R                Re-read the queue, retiring anything stale
-  Esc / q          Back to the screen you opened this from
+  /                Filter track list (Ctrl-U clears)
+  s                Search highlighted track (or jump to cached results)
+  Space            Toggle highlighted track in basket
+  S                Search all tracks in basket
+  c                Clear basket
+  r                Re-run search for current track
+  Enter            (Tracks) Search   (Offers) Download
+  f                Download highlighted offer and queue transfer
+  o                Open offer URL in browser
+  y                Show offer item ref
+  Esc / q          Back to transfer screen
 
-  A download queued by 'f' on the shop screen lands here. Each row shows
-  where it has got to: awaiting import until rekordbox (or this tool) has
-  a row for the file, then the fingerprint verdict, then applied. Downloads
-  still running are listed above it, since they have no entry yet.
+  Track markers: ✓ in basket, ▸ source of highlighted offer.
+  Search counts: N offers, · none found, … queued.
 
-  'a' bypasses nothing: the fingerprint has to agree the two files are the
-  same recording and time-aligned. 'F' waives that one check and only that
-  one — master.db is still backed up first, it still refuses to write while
-  rekordbox is running, and the entry keeps a record that it was unverified.
+PENDING SCREEN — queued downloads awaiting transfer
+  ↑ ↓ / k j        Move cursor
+  i                Import downloads into rekordbox (needs import.insert_content_rows)
+  a                Fingerprint-check imported downloads and apply matches
+  F                Force-apply highlighted entry without fingerprint check (UNVERIFIED)
+  r                Retry highlighted entry
+  c                Forget highlighted entry
+  C                Clear all queue entries (keeps files on disk)
+  R                Refresh queue
+  Esc / q          Back to previous screen
 
-?                  This help. ↑ ↓ / k j / PgUp / PgDn / g / G scroll it,
-                   Esc or q closes it
-q / Esc            Quit (from the transfer screen)
+?                  This help (↑↓/jk/PgUp/PgDn/g/G scroll, Esc/q closes)
+q / Esc            Quit (from transfer screen)
 ";
 
 /// A centred popup just big enough for `body`, clamped to `area`.
@@ -2252,9 +2213,9 @@ mod tests {
         for expected in [
             "TRANSFER SCREEN",
             "SHOP SCREEN",
-            "Go shopping",
+            "Shop for highlighted source track",
             "basket",
-            "Back to the transfer screen",
+            "Back to transfer screen",
         ] {
             assert!(HELP_BODY.contains(expected), "help is missing {expected:?}");
         }
@@ -2262,20 +2223,17 @@ mod tests {
 
     #[test]
     fn the_help_says_what_each_screens_selection_means() {
-        // The confusion this split was for: one Space key that meant "copy
-        // target" in one column and "shop for this" in another. The help has to
-        // state each meaning separately, or the split buys nothing.
         let (transfer, shop) = HELP_BODY.split_once("SHOP SCREEN").expect("two sections");
         assert!(
             transfer.contains("Pick a DESTINATION"),
             "the transfer section must say Space picks destinations"
         );
         assert!(
-            transfer.contains("nothing to select on that side"),
+            transfer.contains("source is always the highlighted row"),
             "the transfer section must say sources are not selectable"
         );
         assert!(
-            shop.contains("Add the highlighted track to the basket"),
+            shop.contains("Toggle highlighted track in basket"),
             "the shop section must say Space fills the basket"
         );
         assert!(

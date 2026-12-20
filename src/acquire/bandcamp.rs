@@ -322,8 +322,7 @@ fn download_when_ready(
             .map_err(|e| http::map_err(BackendId::Bandcamp, &url, e))?;
         if attempt == 1 {
             note!(
-                "  bandcamp is preparing this download — a file nobody has fetched before can \
-                 take several minutes. Waiting up to {}s.",
+                "  bandcamp is preparing download (waiting up to {}s)",
                 READY_TIMEOUT.as_secs()
             );
         } else {
@@ -354,7 +353,7 @@ fn download_when_ready(
 
     Err(BackendError::Timeout {
         backend: BackendId::Bandcamp,
-        op: "waiting for bandcamp to prepare the download — try again in a few minutes",
+        op: "waiting for bandcamp download preparation",
         elapsed: started.elapsed(),
     })
 }

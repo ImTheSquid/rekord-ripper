@@ -271,10 +271,7 @@ pub fn levels(cfg: &CompatConfig) -> Result<Vec<Level>> {
 /// The level named by `--level`, or `default_level` when there is none.
 pub fn resolve_level(cfg: &CompatConfig, name: Option<&str>) -> Result<Level> {
     let name = name.or(cfg.default_level.as_deref()).ok_or_else(|| {
-        anyhow!(
-            "which level? Pass --level NAME, or set default_level under [compat]. \
-             `compat --levels` lists them."
-        )
+        anyhow!("missing --level NAME (or compat.default_level); run `compat --levels` to list")
     })?;
     levels(cfg)?
         .into_iter()
@@ -421,21 +418,15 @@ pub enum SkipReason {
 impl SkipReason {
     pub fn describe(self) -> &'static str {
         match self {
-            Self::Lossy => {
-                "lossy: re-encoding loses quality. Pass --allow-lossy, or `shop` for a lossless copy"
-            }
-            Self::NoTarget => "the level has no format this could be converted into",
+            Self::Lossy => "lossy (pass --allow-lossy to re-encode)",
+            Self::NoTarget => "no target format in level",
             Self::Unreadable => "unreadable",
-            Self::Cloud => "Cloud Library Sync rows; pass --include-cloud to convert them too",
-            Self::NoSyncFolder => {
-                "Cloud Library Sync rows, but rekordbox's settings name no sync folder"
-            }
-            Self::OnlineOnly => {
-                "only a Dropbox placeholder is on this machine; make it available offline first"
-            }
-            Self::Missing => "the file is not on this machine",
-            Self::Queued => "a queued analysis transfer is waiting on this file",
-            Self::TargetTaken => "both filenames for the converted copy are taken",
+            Self::Cloud => "Cloud Library Sync (pass --include-cloud)",
+            Self::NoSyncFolder => "Cloud Library Sync folder not configured in rekordbox",
+            Self::OnlineOnly => "Dropbox online-only placeholder",
+            Self::Missing => "file missing",
+            Self::Queued => "pending analysis transfer",
+            Self::TargetTaken => "target filenames already exist",
         }
     }
 }

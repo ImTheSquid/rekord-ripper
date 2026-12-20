@@ -27,14 +27,14 @@ impl UndoStack {
     /// worked out against.
     fn get(&self, token: u64) -> Result<&Edit, &'static str> {
         let Some(i) = self.entries.iter().position(|(t, _)| *t == token) else {
-            return Err("That edit has already been undone.");
+            return Err("Already undone.");
         };
         let edit = &self.entries[i].1;
         if self.entries[i + 1..]
             .iter()
             .any(|(_, later)| later.playlist() == edit.playlist())
         {
-            return Err("Undo the later edit to that playlist first.");
+            return Err("Undo newer edits to this playlist first.");
         }
         Ok(edit)
     }
@@ -132,7 +132,7 @@ impl Session {
             match self.db.backup() {
                 Ok(path) => self.edit_backup = Some(path),
                 Err(e) => {
-                    self.status.err(format!("Backing up master.db failed, so nothing was written: {e:#}"));
+                    self.status.err(format!("Backup failed: {e:#}"));
                     return None;
                 }
             }
@@ -150,7 +150,7 @@ impl Session {
         }
         match (&self.edit_backup, first) {
             (Some(backup), true) => self.status.ok(format!(
-                "{}. master.db was backed up first, to {}.",
+                "{}. Backup: {}",
                 plan.summary,
                 backup.display()
             )),
@@ -158,12 +158,12 @@ impl Session {
         }
         if let Some(why) = &plan.xml_failed {
             self.status.warn(format!(
-                "The edit is in master.db, but {} could not be updated: {why}",
+                "Saved to master.db, but {} update failed: {why}",
                 crate::playlist_xml::FILE
             ));
         }
         if let Err(e) = self.refresh_playlists() {
-            self.status.warn(format!("The edit was written, but re-reading playlists failed: {e:#}"));
+            self.status.warn(format!("Saved, but playlist reload failed: {e:#}"));
         }
         Some(plan)
     }

@@ -258,7 +258,7 @@ impl App {
             self.shop_focus = ShopFocus::Tracks;
             self.session
                 .status
-                .info("pick a track and press 's' to search for it.");
+                .info("Select a track and press 's' to search.");
             return false;
         };
         self.focus_shop_list_on(&row.id);
@@ -335,7 +335,7 @@ impl App {
         if self.shop_focus != ShopFocus::Tracks {
             self.session
                 .status
-                .info("space fills the basket — Tab back to the track list.");
+                .info("Press Tab to switch to the track list.");
             return;
         }
         let Some(id) = self.current_shop_track().map(|r| r.id.clone()) else {

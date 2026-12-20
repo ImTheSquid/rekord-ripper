@@ -54,7 +54,7 @@ struct ReviewSheet: View {
     private var buttons: some View {
         HStack {
             Button("Later") { model.presented = nil }
-                .help("Keep this waiting in Activity")
+                .help("Keep in Activity")
             Spacer()
             Button("Cancel", role: .cancel) { model.cancel(confirmation.kind) }
                 .keyboardShortcut(.cancelAction)

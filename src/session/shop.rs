@@ -442,7 +442,7 @@ impl Session {
                 *cursor = i;
             }
             self.status.info(format!(
-                "showing the {found} offer(s) already found for {}.",
+                "{found} cached offer(s) for {}.",
                 row.title
             ));
             self.status.act(NoticeAction::Research {
@@ -453,7 +453,7 @@ impl Session {
         // Already in the queue: nothing to do but say so.
         if self.shop_queued.contains(&row.id) {
             self.status.info(format!(
-                "{} is already queued — {} search(es) to go.",
+                "{} already queued ({} pending).",
                 row.title,
                 self.shop_outstanding()
             ));
@@ -487,8 +487,7 @@ impl Session {
             .collect();
 
         if specs.is_empty() {
-            self.status
-                .info("nothing new to search — those are already done or queued.");
+            self.status.info("Already searched or queued.");
             return false;
         }
         self.submit_shop_queued(specs)
@@ -510,11 +509,11 @@ impl Session {
     /// Re-run one search, replacing just that track's results.
     pub fn research(&mut self, id: Option<&str>) -> bool {
         let Some(row) = id.and_then(|id| self.row(id)).cloned() else {
-            self.status.warn("nothing to re-search.");
+            self.status.warn("Nothing to re-search.");
             return false;
         };
         let Some(spec) = self.spec_for(&row) else {
-            self.status.warn("that track has no title to search for.");
+            self.status.warn("Track has no title.");
             return false;
         };
         // Drop the stale block for this track only, so a re-search does not throw
@@ -545,7 +544,7 @@ impl Session {
     /// rows, and each track is a full fan-out across every backend.
     pub fn shop_basket(&mut self, basket: &HashSet<String>) -> bool {
         if basket.is_empty() {
-            self.status.warn("the basket is empty.");
+            self.status.warn("Basket is empty.");
             self.status.act(NoticeAction::FillBasket);
             return false;
         }
@@ -578,8 +577,7 @@ impl Session {
         };
 
         let Some(worker) = self.worker.as_mut() else {
-            self.status
-                .err("the search thread is not running; restart the app.");
+            self.status.err("Search worker stopped. Restart the app.");
             return false;
         };
         if !worker.submit(worker::Job::Shop {
@@ -601,9 +599,9 @@ impl Session {
             n => format!("{n} tracks"),
         };
         self.status.info(if outstanding > 1 {
-            format!("queued {what} — {outstanding} search(es) pending.")
+            format!("Queued {what} ({outstanding} pending).")
         } else {
-            format!("searching for {what} …")
+            format!("Searching {what}…")
         });
 
         // Keep existing results on screen while more arrive; only show the
@@ -663,21 +661,20 @@ impl Session {
 
         let pending = self.worker.as_ref().map(|w| w.outstanding()).unwrap_or(0);
         let tail = if pending > 0 {
-            format!(" — {pending} still queued")
+            format!(" ({pending} queued)")
         } else {
             String::new()
         };
         match (found, failed.is_empty()) {
-            (0, true) => self.status.warn(format!("no offers found{tail}.")),
+            (0, true) => self.status.warn(format!("No offers found{tail}.")),
             (0, false) => self
                 .status
-                .err(format!("no offers — {}{tail}", failed.join("; "))),
-            (n, true) => self.status.ok(format!("{n} more offers{tail}.")),
+                .err(format!("No offers: {}{tail}", failed.join("; "))),
+            (n, true) => self.status.ok(format!("{n} offers{tail}.")),
             // A partial table is still useful; say what is missing.
-            (n, false) => self.status.warn(format!(
-                "{n} more offers, degraded — {}{tail}",
-                failed.join("; ")
-            )),
+            (n, false) => self
+                .status
+                .warn(format!("{n} offers (degraded: {}){tail}", failed.join("; "))),
         }
     }
 
@@ -846,15 +843,15 @@ impl Session {
         };
         if !offer.fetchable() {
             self.status.warn(match &offer.enrich_error {
-                Some(why) => format!("that one can't be downloaded: {why}."),
-                None => "that one can't be downloaded.".to_string(),
+                Some(why) => format!("Not downloadable: {why}."),
+                None => "Not downloadable.".to_string(),
             });
             return false;
         }
         // Something you have to pay for cannot be fetched; say what to do instead.
         if offer.requires_purchase() {
             self.status.warn(format!(
-                "you don't own this yet ({}).",
+                "Purchase required ({}).",
                 crate::acquire::render::price_cell(&offer)
             ));
             self.status.act(NoticeAction::OpenBuyPage {
@@ -882,19 +879,17 @@ impl Session {
         match self.fetch_queue.stage_of(&offer.item_ref) {
             Some(DownloadStage::Waiting) => {
                 let n = self.fetch_queue.waiting_ahead_of(&offer.item_ref);
-                self.status.info(format!(
-                    "that one is already queued, {n} download(s) ahead of it."
-                ));
+                self.status.info(format!("Already queued ({n} ahead)."));
                 return false;
             }
             Some(_) => {
-                self.status.info("that one is downloading now.");
+                self.status.info("Already downloading.");
                 return false;
             }
             None => {}
         }
         if self.worker.is_none() {
-            self.status.err("the worker thread is not running.");
+            self.status.err("Worker is not running.");
             return false;
         }
 
@@ -909,10 +904,10 @@ impl Session {
                 let n = self.fetch_queue.waiting_ahead_of(&offer.item_ref);
                 let running = self.fetch_queue.running();
                 self.status.info(format!(
-                    "queued {what} — {running} downloading, {n} waiting ahead of it."
+                    "Queued {what} ({running} active, {n} ahead)."
                 ));
             }
-            Some(_) => self.status.info(format!("downloading {what} …")),
+            Some(_) => self.status.info(format!("Downloading {what}…")),
             // It could not be started, and said why.
             None => return false,
         }

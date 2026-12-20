@@ -187,10 +187,7 @@ pub fn check_schema(db: &MasterDb) -> Result<()> {
         }
     }
     if !problems.is_empty() {
-        bail!(
-            "this rekordbox database's schema is not the one playlist editing was written against: {}",
-            problems.join("; ")
-        );
+        bail!("unsupported playlist schema: {}", problems.join("; "));
     }
     Ok(())
 }
@@ -637,7 +634,7 @@ fn plan_restore(db: &MasterDb, playlist: &str, slots: &[(usize, String)]) -> Res
         number(playlist, &order, &mut writes);
     }
     Ok(Plan {
-        summary: format!("Put {} back in {path}", tracks(restored.len())),
+        summary: format!("Restored {} to {path}", tracks(restored.len())),
         lines,
         inverse: Edit::Remove {
             playlist: playlist.to_string(),
@@ -659,7 +656,7 @@ fn plan_order(db: &MasterDb, playlist: &str, wanted: &[String]) -> Result<Plan> 
     for (i, e) in live.iter().enumerate() {
         queues.entry(e.content.as_str()).or_default().push_back((i, e));
     }
-    let stale = || anyhow!("{path} has changed since this order was worked out; nothing was changed");
+    let stale = || anyhow!("{path} changed; order aborted");
     let mut placed: Vec<(usize, &Entry)> = Vec::with_capacity(wanted.len());
     for c in wanted {
         placed.push(queues.get_mut(c.as_str()).and_then(|q| q.pop_front()).ok_or_else(stale)?);
@@ -788,7 +785,7 @@ fn plan_new(db: &MasterDb, name: &str, parent: Option<&str>, at: usize, tracks: 
             let held = order.len();
             number(&id, &order, &mut writes);
             (
-                format!("Put playlist {where_}{name} back, with {}", self::tracks(held)),
+                format!("Restored playlist {where_}{name} ({})", self::tracks(held)),
                 Edit::Discard {
                     playlist: id.clone(),
                     uuid: Some(uuid),
@@ -1454,7 +1451,7 @@ mod tests {
         assert!(gone.xml.is_none(), "rekordbox leaves the node");
 
         let back = apply(&db, &gone.inverse).unwrap();
-        assert_eq!(back.summary, "Put playlist Gigs/Warmup back, with 4 tracks");
+        assert_eq!(back.summary, "Restored playlist Gigs/Warmup (4 tracks)");
         assert_eq!(library_shape(&db), before, "same place, same tracks, the duplicate kept");
         let again = apply(&db, &back.inverse).unwrap();
         assert!(again.summary.starts_with("Deleted playlist Gigs/Warmup"));

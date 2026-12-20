@@ -17,7 +17,7 @@ struct LibraryTable: View {
                     if t.missing {
                         Image(systemName: "exclamationmark.circle")
                             .foregroundStyle(.orange)
-                            .help("The file is not on this Mac")
+                            .help("File missing")
                     }
                     Text(t.displayTitle)
                         .foregroundStyle(t.missing ? .secondary : .primary)
@@ -91,7 +91,7 @@ struct LibraryTable: View {
                 if !query.isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else if !model.defaultFilter.isEmpty {
-                    ContentUnavailableView("No Tracks Match the Default Filter", systemImage: "line.3.horizontal.decrease.circle")
+                    ContentUnavailableView("No Matching Tracks", systemImage: "line.3.horizontal.decrease.circle")
                 }
             }
         }
