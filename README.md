@@ -80,6 +80,65 @@ The app and the TUI both pick up edits to `config.toml` and `credentials.toml`
 within a second. A file that no longer loads leaves the previous settings in
 place and says which line is wrong.
 
+### Discovery
+
+Open **Discovery** in the sidebar. The badge always shows the full **Wanted**
+count, even while searching or viewing Downloaded, Filed or Excluded.
+In Preview, open **Settings → Discovery** to set folders and an optional
+rekordbox playlist prefix. Enter a SoundCloud likes profile, a public playlist
+URL (`https://soundcloud.com/artist/sets/playlist`), or both. Settings save on
+Return, when leaving a field, or when choosing a folder. Use **Return to Preview**
+in the same pane to unlock editing while Live is running.
+Discovery checks these sources when they change, at launch and on **Sync Sources**.
+Each playlist track is saved separately. Removing tracks from the playlist
+leaves earlier discoveries intact.
+
+Use **Discovery Actions → Add Music Links** to paste one URL per line.
+Return starts another line and Command-Return submits the list. Blank lines
+and repeats are skipped. Saved links from the Shortcuts inbox still work.
+
+For file-based intake, choose a dedicated **Music URL inbox** in **Settings →
+Discovery** while in Preview. In Live, Discovery checks the folder every five
+seconds for UTF-8 `.txt` files, including files already there. After two stable
+scans it saves each file's URLs together, then moves the text file to Trash.
+That happens when the links are saved, before any music is acquired.
+Empty or invalid files stay in place. Clear the folder setting to stop watching.
+
+**Filed** shows discoveries matched to tracks in your rekordbox collection
+with Library's artwork and track columns. With a numbered playlist prefix set,
+the track also needs to belong to a playlist in that series.
+
+In **Wanted**, select one or more tracks and open **Review Acquisition** or
+**Review Selected Batch**. In the review sheet, use a row’s source menu or
+**Apply to Batch**. Expand **Offers and Albums** to choose a specific release
+or set a Bandcamp amount.
+The counts show how many items have an offer from each source. Switching
+sources saves the top matching offer. Items already using that source keep
+their exact selection, and items without a match stay unchanged. Check the
+offers and updated totals before approving in Live.
+
+Review a single or album offer before approving it. With slskd configured, you
+can inspect a Soulseek album folder and retry from the tracks already verified.
+For Bandcamp, open the cart in your usual browser profile. In **Settings →
+Sources**, enter the values of the `identity` and `cart_client_id` cookies
+from that same profile. Press Return after pasting each value. Bandcamp keeps
+a separate cart for each browser, so refresh the cart cookie here if you clear
+site data or switch profiles. In Live,
+**Approve & Add to Cart** adds eligible priced digital releases directly to the
+signed-in cart. Already owned releases and existing cart entries are skipped.
+Free or unpriced items need manual review. Use **Add Approved Releases to
+Cart…** to retry outstanding approvals. If the website changes or a price
+check fails, verify the cart manually before retrying. **Activity** opens
+automatically when a cart update finishes. You can also open it during an
+update to check progress or stop adding releases. Choose **View Cart** to finish
+checkout and download on Bandcamp in the same browser profile.
+
+Preview leaves your music files and rekordbox library alone. Live resumes when
+you reopen Rekord Ripper, waits for rekordbox to close before filing, and moves
+verified album ZIPs and expired backups to Trash after filing. Discovery needs
+`yt-dlp` for public SoundCloud likes and metadata and FFmpeg for audio checks.
+The app bundle includes the Rekord Ripper CLI used by its discovery workers.
+
 Every write except a playlist edit goes through the same gates as the TUI. A review sheet shows
 each track before and after, with its cues. Confirmations the pipeline opens
 wait in Activity rather than interrupting you, and post a notification when the

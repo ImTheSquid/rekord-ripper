@@ -1,0 +1,395 @@
+//! The only module allowed to change a Rekordbox library. Use Rekord Ripper's
+//! preflight, schema checks, row planning, backups, undo notes and XML updates.
+use anyhow::{Context, Result, ensure};
+use rekord_ripper::{
+    audio,
+    db::{self, MasterDb},
+    import,
+    playlist_edit::{self as edit, Edit},
+    playlists::{self, PlaylistNode},
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const CAP: usize = 1000;
+pub fn number_in(name: &str, lower_prefix: &str) -> Option<u32> {
+    let lower = name.trim().to_lowercase();
+    let digits = lower.strip_prefix(lower_prefix)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+fn series_for(db: &MasterDb, prefix: &str) -> Result<BTreeMap<u32, PlaylistNode>> {
+    let paths = playlists::names_by_id(db)?;
+    let lower = prefix.to_lowercase();
+    let mut lists = BTreeMap::<u32, PlaylistNode>::new();
+    for n in playlists::tree(db)? {
+        let path = paths
+            .get(&n.id)
+            .context("Missing Rekordbox playlist path")?;
+        if let Some(i) = number_in(path, &lower) {
+            ensure!(
+                !n.folder && !n.smart && !n.name.contains('/'),
+                "{path} isn't a regular playlist with an unambiguous path"
+            );
+            if let Some(first) = lists.values().next() {
+                ensure!(first.parent == n.parent, "Multiple folders match {prefix}N");
+            }
+            ensure!(lists.insert(i, n).is_none(), "Ambiguous {prefix}{i}");
+        }
+    }
+    ensure!(
+        !lists.is_empty(),
+        "No {prefix}N playlist found. Check the name and folder in Discovery Settings"
+    );
+    Ok(lists)
+}
+
+fn next_playlist(path_prefix: &str, list: &PlaylistNode, next: u32) -> Edit {
+    let leaf = path_prefix.rsplit('/').next().unwrap_or(path_prefix);
+    Edit::Create {
+        name: format!("{leaf}{next}"),
+        parent: list.parent.clone(),
+    }
+}
+
+pub fn latest(db: &MasterDb, prefix: &str) -> Result<(u32, PlaylistNode)> {
+    series_for(db, prefix)?
+        .pop_last()
+        .context("No numbered playlist")
+}
+
+pub(crate) fn guard() -> Result<()> {
+    db::safety_preflight(Default::default())?;
+    let result = Command::new("/usr/bin/pgrep")
+        .args(["-ix", "rekordbox"])
+        .output()?;
+    ensure!(
+        result.status.code() == Some(1) && result.stderr.is_empty(),
+        "Close Rekordbox before importing. Could not confirm it is closed."
+    );
+    Ok(())
+}
+
+fn write_edit(db: &MasterDb, change: Edit) -> Result<()> {
+    let _gate = crate::library_gate();
+    guard()?;
+    let backup = db.backup()?;
+    guard()?;
+    let plan = edit::apply(db, &change)?;
+    crate::library_changed();
+    ensure!(!plan.is_noop(), "Playlist did not change");
+    edit::write_note(&backup, &plan)?;
+    if let Some(e) = plan.xml_failed {
+        anyhow::bail!("Playlist saved but XML update failed: {e}")
+    }
+    Ok(())
+}
+
+fn append(db: &MasterDb, prefix: &str, ids: Vec<String>, cap: usize) -> Result<()> {
+    append_with(db, prefix, ids, cap, write_edit)
+}
+
+fn append_with(
+    db: &MasterDb,
+    prefix: &str,
+    ids: Vec<String>,
+    cap: usize,
+    write: impl Fn(&MasterDb, Edit) -> Result<()>,
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    for node in series_for(db, prefix)?.values() {
+        seen.extend(playlists::members(db, &node.id)?);
+    }
+    let pending: Vec<_> = ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    let mut left = pending.as_slice();
+    while !left.is_empty() {
+        let (n, list) = latest(db, prefix)?;
+        let count:usize=db.conn.query_row("SELECT count(*) FROM djmdSongPlaylist WHERE PlaylistID=?1 AND coalesce(rb_local_deleted,0)=0",[&list.id],|r|r.get::<_,u32>(0))? as usize;
+        if count >= cap {
+            let next = n.checked_add(1).context("playlist number overflow")?;
+            write(db, next_playlist(prefix, &list, next))?;
+            ensure!(
+                latest(db, prefix)?.0 == next,
+                "Could not verify new playlist"
+            );
+            continue;
+        }
+        let (batch, rest) = left.split_at((cap - count).min(left.len()));
+        write(
+            db,
+            Edit::Insert {
+                playlist: list.id.clone(),
+                tracks: batch.to_vec(),
+                before: None,
+            },
+        )?;
+        let members = playlists::members(db, &list.id)?;
+        ensure!(
+            batch.iter().all(|id| members.contains(id)),
+            "Playlist verification failed"
+        );
+        left = rest;
+    }
+    Ok(())
+}
+
+pub fn stamp(path: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path)?;
+    ensure!(m.is_file(), "Not a regular file");
+    Ok(format!(
+        "{}:{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec()
+    ))
+}
+
+pub fn apply(
+    home: &Path,
+    files: &[(PathBuf, String, Option<String>)],
+) -> Result<Vec<(PathBuf, String)>> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    guard()?;
+    let mut db = MasterDb::open()?;
+    let settings = crate::config::get();
+    let playlist = settings.playlist_prefix.as_deref();
+    if let Some(prefix) = playlist {
+        latest(&db, prefix)?;
+        edit::check_schema(&db)?;
+    }
+    let mut failures = vec![];
+    let mut ids = vec![];
+    let mut backup = None;
+    // Re-plan each entry against previous inserts, including partially completed
+    // batches. Never trust IDs parsed from a CLI transcript.
+    for (path, expected, existing) in files {
+        let result = (|| -> Result<String> {
+            let canonical = fs::canonicalize(path)?;
+            ensure!(
+                crate::config::get()
+                    .roots(home)
+                    .iter()
+                    .any(|root| canonical.starts_with(root)),
+                "Outside music folders"
+            );
+            ensure!(stamp(path)? == *expected, "File changed before import");
+            let id = match existing {
+                Some(id) => Some(id.clone()),
+                None => import::existing_row_for_path(&db, &canonical)?,
+            };
+            if let Some(id) = id {
+                ensure!(
+                    crate::library::references(&db.conn, &id, &canonical)?,
+                    "Rekordbox path changed · check relocation"
+                );
+                return Ok(id);
+            }
+            // A paused download can have a readable header and a stable
+            // length. Check for decoding errors before inserting it.
+            let decoded = rekord_ripper::media_command("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-xerror",
+                    "-protocol_whitelist",
+                    "file",
+                    "-i",
+                ])
+                .arg(path)
+                .args(["-map", "0:a:0", "-f", "null", "-"])
+                .output()?;
+            ensure!(
+                decoded.status.success(),
+                "Audio did not decode. Check the download and retry."
+            );
+            let info = audio::probe(path)?;
+            ensure!(
+                info.duration_secs > 0.0 && info.codec.is_some(),
+                "Incomplete audio"
+            );
+            let _gate = crate::library_gate();
+            if let Some(id) = import::existing_row_for_path(&db, &canonical)? {
+                return Ok(id);
+            }
+            let row = import::plan_insert(&db, path, &info, None, None)?;
+            import::check_schema(&db, &row)?;
+            if backup.is_none() {
+                guard()?;
+                backup = Some(db.backup()?);
+            }
+            let b = backup.as_ref().unwrap();
+            ensure!(stamp(path)? == *expected, "File changed during import");
+            guard()?;
+            let mut note = import::insert(&mut db, &row)?;
+            crate::library_changed();
+            note.backup = Some(b.to_string_lossy().to_string());
+            note.write_beside(b)?;
+            Ok(row.id)
+        })();
+        match result {
+            Ok(id) => ids.push(id),
+            Err(e) => failures.push((path.clone(), format!("{e:#}"))),
+        }
+    }
+    if let Some(prefix) = playlist {
+        append(&db, prefix, ids, CAP)?;
+    }
+    Ok(failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn precise_names() {
+        let prefix = "all ";
+        assert_eq!(number_in(&format!("{prefix}12"), prefix), Some(12));
+        assert_eq!(
+            number_in(&format!("{}12", prefix.to_uppercase()), prefix),
+            Some(12)
+        );
+        for s in [
+            format!("{prefix}2 extras"),
+            format!("folder/{prefix}1"),
+            format!("{prefix}0"),
+        ] {
+            assert!(number_in(&s, prefix).is_none());
+        }
+    }
+
+    #[test]
+    fn filing_rolls_over_and_retry_leaves_existing_entries_in_place() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = MasterDb {
+            conn: rusqlite::Connection::open_in_memory()?,
+            app_dir: folder.path().into(),
+        };
+        db.conn.execute_batch(
+            "CREATE TABLE djmdPlaylist (
+                ID TEXT, Seq INTEGER, Name TEXT, ImagePath TEXT, Attribute INTEGER,
+                ParentID TEXT, SmartList TEXT, UUID TEXT, rb_data_status INTEGER,
+                rb_local_data_status INTEGER, rb_local_deleted INTEGER, rb_local_synced INTEGER,
+                usn INTEGER, rb_local_usn INTEGER, created_at TEXT, updated_at TEXT
+             );
+             CREATE TABLE djmdSongPlaylist (
+                ID TEXT, PlaylistID TEXT, ContentID TEXT, TrackNo INTEGER, UUID TEXT,
+                rb_data_status INTEGER, rb_local_data_status INTEGER, rb_local_deleted INTEGER,
+                rb_local_synced INTEGER, usn INTEGER, rb_local_usn INTEGER, created_at TEXT, updated_at TEXT
+             );
+             CREATE TABLE djmdContent (ID TEXT, Title TEXT, ArtistID TEXT, rb_local_deleted INTEGER);
+             CREATE TABLE djmdArtist (ID TEXT, Name TEXT);
+             CREATE TABLE agentRegistry (registry_id TEXT, int_1 INTEGER, updated_at TEXT);
+             INSERT INTO agentRegistry VALUES ('localUpdateCount', 10, '');
+             INSERT INTO djmdArtist VALUES ('artist', 'Artist');
+             INSERT INTO djmdContent VALUES ('old','Old','artist',0),
+                 ('a','Track one','artist',0), ('b','Track two','artist',0);
+             INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, UUID, rb_local_deleted)
+                 VALUES ('root-list',1,'Mix 1',0,'root','original',0);
+             INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted)
+                 VALUES ('first','root-list','old',1,0);",
+        )?;
+        let write = |db: &MasterDb, edit: Edit| edit::apply(db, &edit).map(|_| ());
+        let album = ["old", "a", "b"].map(String::from).to_vec();
+        append_with(&db, "Mix ", album.clone(), 2, write)?;
+        append_with(&db, "Mix ", album, 2, write)?;
+        assert_eq!(playlists::members(&db, "root-list")?, ["old", "a"]);
+        let (number, latest) = latest(&db, "Mix ")?;
+        assert_eq!(number, 2);
+        assert_eq!(playlists::members(&db, &latest.id)?, ["b"]);
+        Ok(())
+    }
+    #[test]
+    fn nested_series_uses_only_its_own_folder_and_rolls_over_in_place() -> Result<()> {
+        let db = MasterDb {
+            conn: rusqlite::Connection::open_in_memory()?,
+            app_dir: PathBuf::new(),
+        };
+        db.conn.execute_batch(
+            "CREATE TABLE djmdPlaylist(ID TEXT,Name TEXT,ParentID TEXT,Attribute INTEGER,SmartList TEXT,Seq INTEGER,rb_local_deleted INTEGER);
+             INSERT INTO djmdPlaylist VALUES
+                ('root-list','Mix 9','root',0,'',1,0),
+                ('folder','Live','root',1,'',2,0),
+                ('a','Mix 1','folder',0,'',1,0),
+                ('b','Mix 2','folder',0,'',2,0),
+                ('c','Mix 3','folder',0,'',3,1);")?;
+        let series = series_for(&db, "Live/Mix ")?;
+        assert_eq!(series.keys().copied().collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(series_for(&db, "Mix ")?.len(), 1);
+        let Edit::Create { name, parent } = next_playlist("Live/Mix ", &series[&2], 3) else {
+            panic!()
+        };
+        assert_eq!(name, "Mix 3");
+        assert_eq!(parent.as_deref(), Some("folder"));
+        Ok(())
+    }
+
+    // This ignored test only operates in a disposable copy below a temporary HOME.
+    #[test]
+    #[ignore]
+    fn copied_library_rollover() -> Result<()> {
+        let home = PathBuf::from(std::env::var("HOME")?).canonicalize()?;
+        ensure!(
+            home.starts_with("/private/tmp") && home.join(".magpie-test").is_file(),
+            "test home required"
+        );
+        let folder = db::rekordbox_app_dir()?.canonicalize()?;
+        ensure!(folder.starts_with(&home), "expected a disposable database");
+        let db = MasterDb::open()?;
+        let prefix =
+            std::env::var("MAGPIE_TEST_PLAYLIST_PREFIX").unwrap_or_else(|_| "all ".to_owned());
+        let (n, p) = latest(&db, &prefix)?;
+        let current = playlists::members(&db, &p.id)?;
+        let count:usize=db.conn.query_row("SELECT count(*) FROM djmdSongPlaylist WHERE PlaylistID=?1 AND coalesce(rb_local_deleted,0)=0",[&p.id],|r|r.get::<_,u32>(0))? as usize;
+        let mut taken = HashSet::new();
+        for p in series_for(&db, &prefix)?.values() {
+            taken.extend(playlists::members(&db, &p.id)?);
+        }
+        ensure!(count < CAP, "expected space in the test playlist");
+        let candidates: Vec<String> = db
+            .conn
+            .prepare("SELECT ID FROM djmdContent WHERE coalesce(rb_local_deleted,0)=0")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?
+            .into_iter()
+            .filter(|id| !taken.contains(id))
+            .take(CAP - count + 2)
+            .collect();
+        ensure!(
+            candidates.len() == CAP - count + 2,
+            "not enough fixture tracks"
+        );
+        let before = series_for(&db, &prefix)?;
+        let target = before.values().find(|x| x.id != p.id).unwrap();
+        let old = playlists::members(&db, &target.id)?[0].clone();
+        let mut ids = vec![old, current[0].clone()];
+        ids.extend(candidates.clone());
+        append(&db, &prefix, ids.clone(), CAP)?;
+        append(&db, &prefix, ids, CAP)?;
+        assert_eq!(latest(&db, &prefix)?.0, n + 1);
+        assert_eq!(
+            playlists::members(&db, &p.id)?.len(),
+            current.len() + CAP - count
+        );
+        assert_eq!(
+            playlists::members(&db, &latest(&db, &prefix)?.1.id)?,
+            candidates[CAP - count..]
+        );
+        Ok(())
+    }
+}

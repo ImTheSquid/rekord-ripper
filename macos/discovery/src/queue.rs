@@ -1,0 +1,1067 @@
+//! Combine independent discoveries and files. Only a strong, unambiguous
+//! match can remove an outstanding request.
+use crate::{
+    catalog::{self, Entry, Local},
+    discovery::{Meta, Offer},
+    inbox::{Inbox, Item},
+};
+use anyhow::{Context, Result};
+use rusqlite::params;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub item: Item,
+    pub meta: Option<Meta>,
+    pub offer: Option<Offer>,
+    pub checked: i64,
+    pub custom: Option<String>,
+    pub manual: Option<String>,
+}
+impl Request {
+    // Some releases put the guest in the artist tag instead of the title.
+    // Preserve both names and any version text outside the final credit.
+    pub fn credited_track(&self) -> Option<(String, String)> {
+        use std::sync::LazyLock;
+        static GUEST: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(
+                r"(?i)^(.+?)\s+[\[(](?:w/\s*|(?:with|feat\.?|ft\.?)\s+)([^()\[\]]+)[\])]$",
+            )
+            .unwrap()
+        });
+        let m = self.meta.as_ref()?;
+        if self.custom.is_some() || m.count != 0 || m.artist.trim().is_empty() {
+            return None;
+        }
+        let parts = GUEST.captures(m.title.trim())?;
+        let guest = parts[2].trim();
+        let artist = m.artist.trim();
+        if norm(guest).is_empty() || norm(&parts[1]).contains(&norm(artist)) {
+            return None;
+        }
+        let credit = if norm(artist).ends_with(&norm(guest)) {
+            artist.to_owned()
+        } else {
+            format!("{artist} {guest}")
+        };
+        Some((credit, parts[1].trim().to_owned()))
+    }
+    pub fn title(&self) -> String {
+        self.custom
+            .as_ref()
+            .or_else(|| {
+                self.meta
+                    .as_ref()
+                    .map(|m| &m.title)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(&self.item.title)
+            .clone()
+    }
+    pub fn label(&self) -> String {
+        let title = self.title();
+        if let Some(m) = &self.meta
+            && !m.artist.is_empty()
+            && self.custom.is_none()
+            && !norm(&title).contains(&norm(&m.artist))
+        {
+            return format!("{} — {title}", m.artist);
+        }
+        title
+    }
+    pub fn artist_link(&self) -> Option<&str> {
+        self.meta
+            .as_ref()
+            .and_then(|m| m.buy.as_deref())
+            .or_else(|| {
+                let u = url::Url::parse(&self.item.url).ok()?;
+                let h = u.host_str()?;
+                (h.ends_with(".bandcamp.com")
+                    || h == "hypeddit.com"
+                    || h.ends_with(".hypeddit.com")
+                    || h == "bandcamp.com"
+                    || h == "beatport.com"
+                    || h.ends_with(".beatport.com"))
+                .then_some(self.item.url.as_str())
+            })
+    }
+    pub fn buy_link(&self) -> Option<&str> {
+        self.artist_link()
+            .or_else(|| self.offer.as_ref()?.url.as_deref())
+    }
+}
+
+pub fn requests(db: &Inbox) -> Result<Vec<Request>> {
+    let mut stmt = db.0.prepare(
+        "SELECT id,meta,offer,coalesce(checked,0),override_title,manual_path FROM details",
+    )?;
+    let mut meta = HashMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let m: Option<Meta> = row
+            .get::<_, Option<String>>(1)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        let o: Option<Offer> = row
+            .get::<_, Option<String>>(2)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        meta.insert(
+            row.get::<_, i64>(0)?,
+            (
+                m,
+                o,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ),
+        );
+    }
+    Ok(db
+        .items()?
+        .into_iter()
+        .map(|item| {
+            let (meta, offer, checked, custom, manual) = meta.remove(&item.id).unwrap_or_default();
+            Request {
+                item,
+                meta,
+                offer,
+                checked,
+                custom,
+                manual,
+            }
+        })
+        .collect())
+}
+
+fn forget(db: &Inbox, id: i64) -> Result<()> {
+    db.0.execute("DELETE FROM match_memory WHERE id=?1", [id])?;
+    db.0.execute("DELETE FROM rejected_matches WHERE id=?1", [id])?;
+    Ok(())
+}
+pub fn edit(db: &Inbox, id: i64, title: &str) -> Result<()> {
+    let tx = db.writer()?;
+    forget(db, id)?;
+    db.0.execute("INSERT INTO details(id,override_title) VALUES(?1,?2) ON CONFLICT(id)
+       DO UPDATE SET override_title=excluded.override_title,offer=NULL,checked=NULL,manual_path=NULL",
+       params![id,(!title.trim().is_empty()).then_some(title.trim())])?;
+    tx.commit()?;
+    Ok(())
+}
+fn digest(p: &std::path::Path, stamp: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if crate::filing::stamp(p).ok()? != stamp {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(p).ok()?, &mut hash).ok()?;
+    (crate::filing::stamp(p).ok()? == stamp).then(|| format!("{:x}", hash.finalize()))
+}
+pub fn bind(db: &Inbox, id: i64, hit: Option<&Entry>) -> Result<()> {
+    let tx = db.writer()?;
+    let path = hit.and_then(|f| f.file.path.to_str());
+    if let Some(f) = hit {
+        anyhow::ensure!(path.is_some() && crate::filing::stamp(&f.file.path)?==f.stamp &&
+            db.0.query_row("SELECT EXISTS(SELECT 1 FROM inventory WHERE path=?1 AND stamp=?2 AND active=1)",params![path,f.stamp],|r|r.get::<_,bool>(0))?,
+            "File changed. Rescan before matching");
+    }
+    forget(db, id)?;
+    db.0.execute("INSERT INTO details(id,manual_path) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET manual_path=excluded.manual_path",params![id,path])?;
+    if let Some(f) = hit {
+        save_match(db, id, f, true)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+struct Memory {
+    path: PathBuf,
+    stamp: String,
+    track: Option<String>,
+    digest: Option<String>,
+}
+fn save_match(db: &Inbox, id: i64, f: &Entry, manual: bool) -> Result<()> {
+    let path = f.file.path.to_str().context("Invalid audio path")?;
+    // Hash only confirmed bindings. Stamp checks handle moves on the same volume.
+    let hash = if manual {
+        digest(&f.file.path, &f.stamp)
+    } else {
+        None
+    };
+    db.0.execute(
+        "INSERT OR REPLACE INTO match_memory(id,path,stamp,track,digest) VALUES(?1,?2,?3,?4,?5)",
+        params![id, path, f.stamp, f.file.track, hash],
+    )?;
+    if manual {
+        db.0.execute(
+            "UPDATE details SET manual_path=?1 WHERE id=?2 AND manual_path<>?1",
+            params![path, id],
+        )?;
+    }
+    Ok(())
+}
+#[derive(Clone)]
+pub struct Hint {
+    pub reason: &'static str,
+    pub candidate: Option<Entry>,
+}
+impl Hint {
+    pub fn describe(&self) -> String {
+        match &self.candidate {
+            Some(f) => format!("{} · {}", self.reason, f.file.path.display()),
+            None => self.reason.into(),
+        }
+    }
+}
+pub fn dismiss(db: &Inbox, row: &Row) -> Result<()> {
+    let id = row.request.as_ref().context("No request")?.item.id;
+    let h = row.hint.as_ref().context("No suggestion")?;
+    let tx = db.writer()?;
+    if let Some(f) = &h.candidate {
+        db.0.execute(
+            "INSERT OR IGNORE INTO rejected_matches VALUES(?1,?2)",
+            params![id, f.stamp],
+        )?;
+    }
+    db.0.execute("UPDATE details SET manual_path=NULL WHERE id=?1", [id])?;
+    db.0.execute("DELETE FROM match_memory WHERE id=?1", [id])?;
+    // Let an obsolete successful job be proposed again, never automatically requeue it.
+    db.0.execute("DELETE FROM batch WHERE id=?1 AND state='saved'", [id])?;
+    tx.commit()?;
+    Ok(())
+}
+
+// Only discard a whitespace-separated hashtag tail. A version hashtag
+// (including a compound like #ClubRemix) is meaningful.
+fn promotional(s: &str) -> Option<String> {
+    let mut base = s.trim();
+    let mut stripped = false;
+    while let Some((prefix, word)) = base.rsplit_once(char::is_whitespace) {
+        let Some(tag) = word.strip_prefix('#') else {
+            break;
+        };
+        if tag.is_empty()
+            || !tag.chars().all(|c| c.is_alphanumeric() || c == '_')
+            || [
+                "mix",
+                "edit",
+                "bootleg",
+                "flip",
+                "version",
+                "dub",
+                "vip",
+                "instrumental",
+                "live",
+                "remaster",
+                "acapella",
+                "spedup",
+                "slowed",
+                "rework",
+                "extended",
+                "demo",
+            ]
+            .iter()
+            .any(|v| norm(tag).contains(v))
+        {
+            return None;
+        }
+        base = prefix.trim_end();
+        stripped = true;
+    }
+    (stripped && title(base).chars().count() >= 4).then(|| title(base))
+}
+
+pub fn norm(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+fn title(s: &str) -> String {
+    let s = s
+        .split_once(" -- ")
+        .filter(|(date, _)| {
+            date.split('.').count() == 3 && date.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+        .map_or(s, |(_, rest)| rest);
+    let lower = s
+        .to_lowercase()
+        .replace("you're ", "you are ")
+        .replace("you’re ", "you are ");
+    let mut result = norm(lower.split(" (out now").next().unwrap_or(""));
+    for suffix in ["freedownload", "freedl"] {
+        if let Some(t) = result.strip_suffix(suffix) {
+            result = t.into();
+        }
+    }
+    result
+}
+// Only split explicit artist credits. Keep every mix/version word intact.
+fn split_credit(s: &str) -> Option<(String, String)> {
+    [" - ", " – ", " — "]
+        .iter()
+        .find_map(|sep| s.split_once(sep))
+        .map(|(a, t)| (norm(a), title(t)))
+}
+
+fn untagged_tempo_title(stem: &str) -> Option<String> {
+    use std::sync::LazyLock;
+    static BPM: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)^(.+?)\s+[(\[]?(\d{2,3})\s*bpm[)\]]?$").unwrap());
+    let parts = BPM.captures(stem.trim())?;
+    let bpm = parts[2].parse::<u16>().ok()?;
+    (50..=300).contains(&bpm).then(|| title(&parts[1]))
+}
+
+pub struct Key {
+    t: String,
+    artist: String,
+    full: String,
+    stem: String,
+    credit: Option<(String, String)>,
+    tempo_title: Option<String>,
+    album: String,
+    album_artist: String,
+    seconds: i64,
+}
+impl Key {
+    pub fn new(f: &Local) -> Self {
+        let t = title(&f.title);
+        let artist = norm(&f.artist);
+        let filename = f.stem();
+        let stem = title(&filename);
+        let tempo_title = if artist.is_empty() && (t.is_empty() || t == stem) {
+            untagged_tempo_title(&filename)
+        } else {
+            None
+        };
+        Self {
+            full: format!("{artist}{t}"),
+            t,
+            artist,
+            stem,
+            credit: split_credit(&f.title),
+            tempo_title,
+            album: norm(&f.album),
+            album_artist: norm(&f.album_artist),
+            seconds: f.seconds,
+        }
+    }
+}
+pub struct Query {
+    promo: Option<String>,
+    t: String,
+    credited: Option<(String, String)>,
+    credit: Option<(String, String)>,
+    artist: String,
+    uploader: String,
+    slug: String,
+    seconds: i64,
+    album: usize,
+}
+impl Query {
+    pub fn new(r: &Request) -> Self {
+        let m = r.meta.clone().unwrap_or_default();
+        let slug = r
+            .item
+            .url
+            .strip_prefix("https://soundcloud.com/")
+            .and_then(|s| s.split('/').next())
+            .unwrap_or_default();
+        Self {
+            promo: r
+                .custom
+                .is_none()
+                .then(|| promotional(&r.title()))
+                .flatten(),
+            t: title(&r.title()),
+            credit: split_credit(&r.title()),
+            credited: r.credited_track().map(|(a, t)| (norm(&a), title(&t))),
+            artist: norm(&m.artist),
+            uploader: norm(&m.uploader),
+            slug: norm(slug),
+            seconds: m.seconds,
+            album: m.count,
+        }
+    }
+    pub fn matches(&self, k: &Key) -> bool {
+        self.matches_track(k, true)
+    }
+    pub fn matches_download(&self, k: &Key) -> bool {
+        self.matches_track(k, false)
+    }
+    fn likely(&self, k: &Key) -> bool {
+        if self.album > 0
+            || self.t.len() < 5
+            || k.seconds <= 0
+            || self.seconds <= 0
+            || self.seconds.abs_diff(k.seconds) > 4
+        {
+            return false;
+        }
+        let same_artist =
+            !k.artist.is_empty() && (self.artist == k.artist || self.uploader == k.artist);
+        let t = self.promo.as_ref().unwrap_or(&self.t);
+        let same_title = t == &k.t || t == &k.stem || t == &k.full;
+        (same_title && (same_artist || t.len() >= 8))
+            || (same_artist
+                && t.len() >= 7
+                && k.t.len() >= 7
+                && (k.t.contains(t) || t.contains(&k.t)))
+    }
+    fn matches_track(&self, k: &Key, allow_duration_only: bool) -> bool {
+        if self.t.len() < 3 || self.album > 0 {
+            return false;
+        }
+        let artist = !k.artist.is_empty()
+            && [
+                self.artist.as_str(),
+                self.uploader.as_str(),
+                self.slug.as_str(),
+            ]
+            .iter()
+            .any(|a| !a.is_empty() && (k.artist == *a || (a.len() >= 5 && k.artist.contains(a))));
+        let duration = self.seconds > 0 && k.seconds > 0;
+        if duration
+            && self.seconds.abs_diff(k.seconds) <= 2
+            && !self.artist.is_empty()
+            && self.artist == k.artist
+            && self
+                .promo
+                .as_ref()
+                .is_some_and(|t| t == &k.t || t == &k.full)
+        {
+            return true;
+        }
+        if duration && self.seconds.abs_diff(k.seconds) > 4 {
+            return false;
+        }
+        if duration
+            && self
+                .credited
+                .as_ref()
+                .is_some_and(|(a, t)| a == &k.artist && t == &k.t)
+        {
+            return true;
+        }
+        if duration && self.seconds.abs_diff(k.seconds) <= 2 && self.t.len() >= 12 {
+            // Artist-uploaded MP3 with no tags and a tempo appended by the DJ.
+            if k.tempo_title.as_ref() == Some(&self.t) {
+                return true;
+            }
+            // Bandcamp often credits the remixer as artist, then puts the
+            // original artist before the title. Require both credits.
+            if artist
+                && k.credit
+                    .as_ref()
+                    .is_some_and(|(a, t)| !a.is_empty() && a == &self.artist && t == &self.t)
+            {
+                return true;
+            }
+            // Conversely a SoundCloud title may include an extra artist.
+            // Require the same named remixer in the title AND the artist tag.
+            if k.artist == self.artist
+                && k.artist.len() >= 4
+                && k.t.len() >= 12
+                && k.t.contains(&k.artist)
+                && self
+                    .credit
+                    .as_ref()
+                    .is_some_and(|(a, t)| !a.is_empty() && t == &k.t)
+            {
+                return true;
+            }
+        }
+        let direct = self.t == k.t || self.t == k.full || self.t == k.stem;
+        let named = [&self.artist, &self.uploader]
+            .iter()
+            .any(|a| !a.is_empty() && k.stem == format!("{a}{}", self.t));
+        let distinctive = allow_duration_only
+            && self.t.len() >= 9
+            && duration
+            && self.seconds.abs_diff(k.seconds) <= 2;
+        named || (direct && (artist || distinctive || (!k.artist.is_empty() && self.t == k.full)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Need,
+    Downloaded,
+    Filed,
+    Excluded,
+}
+const MAX_SECONDS: i64 = 15 * 60;
+#[derive(Clone)]
+pub struct Row {
+    pub hint: Option<Hint>,
+    pub request: Option<Request>,
+    pub local: Option<Entry>,
+    pub group: Group,
+}
+impl Row {
+    pub fn duration(&self) -> i64 {
+        self.request
+            .as_ref()
+            .and_then(|r| r.meta.as_ref())
+            .filter(|m| m.count == 0 && m.seconds > 0)
+            .map(|m| m.seconds)
+            .or_else(|| self.local.as_ref().map(|f| f.file.seconds))
+            .unwrap_or_default()
+    }
+    pub fn toggle_excluded(&self, db: &Inbox) -> Result<()> {
+        db.0.execute(
+            "INSERT OR REPLACE INTO exclusions(key,excluded) VALUES(?1,?2)",
+            params![self.key(), self.group != Group::Excluded],
+        )?;
+        Ok(())
+    }
+    pub fn label(&self) -> String {
+        if let Some(r) = &self.request {
+            r.label()
+        } else {
+            self.local.as_ref().unwrap().file.label()
+        }
+    }
+    pub fn key(&self) -> String {
+        if let Some(r) = &self.request {
+            format!("id:{}", r.item.id)
+        } else {
+            self.local
+                .as_ref()
+                .unwrap()
+                .file
+                .path
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+    pub fn status(&self) -> &'static str {
+        if self.group == Group::Excluded {
+            return if self.duration() > MAX_SECONDS {
+                ">15 min"
+            } else {
+                "Excluded"
+            };
+        }
+        if let Some(h) = &self.hint {
+            return h.reason;
+        }
+        if let Some(f) = &self.local {
+            if f.file.moved {
+                "Relocate"
+            } else if f.file.filed {
+                "Filed"
+            } else if f.error.is_some() {
+                "Retry"
+            } else if f.automatic() {
+                "Queued"
+            } else {
+                "Review"
+            }
+        } else if let Some(r) = &self.request {
+            if r.artist_link().is_some() {
+                "Artist ↗"
+            } else if r.buy_link().is_some() {
+                "Offer ↗"
+            } else if let Some(offer) = &r.offer {
+                if offer.hits.iter().any(|h| h.backend == "soulseek") {
+                    return "Soulseek";
+                }
+                "Check"
+            } else {
+                "Wanted"
+            }
+        } else {
+            "Wanted"
+        }
+    }
+}
+
+pub fn snapshot(db: &Inbox) -> Result<Vec<Row>> {
+    resolve(db, false)
+}
+
+// Called inside the same write transaction as the inventory refresh.
+// Other callers, including optimistic startup, only read cached evidence.
+pub fn remember(db: &Inbox) -> Result<()> {
+    resolve(db, true)?;
+    Ok(())
+}
+
+fn resolve(db: &Inbox, persist: bool) -> Result<Vec<Row>> {
+    let files = catalog::inventory(db)?;
+    let keys = files.iter().map(|f| Key::new(&f.file)).collect::<Vec<_>>();
+    let mut used = HashSet::<PathBuf>::new();
+    let mut rows = vec![];
+    let history =
+        db.0.prepare("SELECT id,path,stamp,track,digest FROM match_memory")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    Memory {
+                        path: PathBuf::from(r.get::<_, String>(1)?),
+                        stamp: r.get(2)?,
+                        track: r.get(3)?,
+                        digest: r.get(4)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    let mut rejected: HashMap<i64, HashSet<String>> = HashMap::new();
+    for pair in
+        db.0.prepare("SELECT id,stamp FROM rejected_matches")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+    {
+        let (id, stamp) = pair?;
+        rejected.entry(id).or_default().insert(stamp);
+    }
+    for req in requests(db)? {
+        let query = Query::new(&req);
+        let id = req.item.id;
+        let manual = req.manual.is_some();
+        let memory = history.get(&id);
+        let denied = rejected.get(&id);
+        let allowed = |f: &Entry| !denied.is_some_and(|d| d.contains(&f.stamp));
+        let mut hint = None;
+        let mut matches = vec![];
+        let mut possible = None;
+        let mut same_path = None;
+        let mut same_track = None;
+        for (f, k) in files.iter().zip(&keys) {
+            if !allowed(f) {
+                continue;
+            }
+            if let Some(m) = memory {
+                if f.file.path == m.path {
+                    same_path = Some(f)
+                }
+                if m.track.is_some() && f.file.track == m.track {
+                    same_track = Some(f)
+                }
+                if m.stamp == f.stamp {
+                    matches.push(f)
+                } else if possible.is_none() && (query.matches(k) || query.likely(k)) {
+                    possible = Some(f)
+                }
+            } else if let Some(path) = &req.manual {
+                if f.file.path.to_str() == Some(path) {
+                    matches.push(f)
+                } else if possible.is_none() && (query.matches(k) || query.likely(k)) {
+                    possible = Some(f)
+                }
+            } else if query.album > 0 {
+                if !query.t.is_empty()
+                    && query.t == k.album
+                    && !query.artist.is_empty()
+                    && (k.artist.starts_with(&query.artist) || k.album_artist == query.artist)
+                {
+                    matches.push(f)
+                }
+            } else if query.matches(k) {
+                matches.push(f)
+            } else if possible.is_none() && query.likely(k) {
+                possible = Some(f)
+            }
+        }
+        let found = if let Some(m) = memory {
+            if matches.is_empty()
+                && persist
+                && let Some(expected) = &m.digest
+            {
+                // A copy across volumes has a new inode. Only accept a unique
+                // byte-for-byte match, and never hash every file in the library.
+                let size = m.stamp.split(':').nth(2);
+                if size.is_some() {
+                    matches.extend(files.iter().filter(|f| {
+                        allowed(f)
+                            && f.stamp.split(':').nth(2) == size
+                            && digest(&f.file.path, &f.stamp).as_ref() == Some(expected)
+                    }));
+                }
+            }
+            let hit = matches
+                .iter()
+                .copied()
+                .find(|f| f.file.path == m.path)
+                .or_else(|| {
+                    if matches.len() == 1 {
+                        Some(matches[0])
+                    } else {
+                        None
+                    }
+                });
+            if hit.is_none() {
+                let candidate = same_path
+                    .or(same_track)
+                    .or(matches.first().copied())
+                    .or(possible);
+                hint = Some(Hint {
+                    reason: if same_path.is_some() || same_track.is_some() {
+                        "Changed"
+                    } else if candidate.is_some() {
+                        "Possible"
+                    } else {
+                        "Missing"
+                    },
+                    candidate: candidate.cloned(),
+                });
+            }
+            hit
+        } else if query.album > 0 && !manual {
+            let unique: HashSet<_> = matches.iter().map(|v| norm(&v.file.title)).collect();
+            (unique.len() == query.album)
+                .then(|| {
+                    matches
+                        .iter()
+                        .find(|f| !f.file.filed)
+                        .or(matches.first())
+                        .copied()
+                })
+                .flatten()
+        } else if matches.len() == 1 {
+            Some(matches[0])
+        } else {
+            if let Some(f) = matches.first().copied().or(possible) {
+                hint = Some(Hint {
+                    reason: if matches.len() > 1 {
+                        "Ambiguous"
+                    } else {
+                        "Possible"
+                    },
+                    candidate: Some(f.clone()),
+                });
+            } else if manual {
+                hint = Some(Hint {
+                    reason: "Missing",
+                    candidate: None,
+                })
+            }
+            None
+        };
+        if persist
+            && let Some(f) = found
+            && (manual || query.album == 0)
+            && memory.is_none_or(|m| {
+                m.path != f.file.path || m.stamp != f.stamp || m.track != f.file.track
+            })
+        {
+            save_match(db, id, f, manual)?;
+        }
+        if let Some(f) = found {
+            used.insert(f.file.path.clone());
+        }
+        let group = match found {
+            Some(f) if f.file.filed => Group::Filed,
+            Some(_) => Group::Downloaded,
+            None => Group::Need,
+        };
+        rows.push(Row {
+            group,
+            hint,
+            request: Some(req),
+            local: found.cloned(),
+        });
+    }
+    for f in files {
+        if used.contains(&f.file.path) || f.file.moved {
+            continue;
+        }
+        if f.file.filed && f.decision == "filed" {
+            continue;
+        }
+        let group = if f.file.filed {
+            Group::Filed
+        } else {
+            Group::Downloaded
+        };
+        rows.push(Row {
+            group,
+            hint: None,
+            request: None,
+            local: Some(f),
+        });
+    }
+    let decisions =
+        db.0.prepare("SELECT key,excluded FROM exclusions")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    for row in &mut rows {
+        let excluded = decisions
+            .get(&row.key())
+            .copied()
+            .or_else(|| {
+                row.local
+                    .as_ref()
+                    .and_then(|f| decisions.get(f.file.path.to_str()?).copied())
+            })
+            .unwrap_or_else(|| row.duration() > MAX_SECONDS);
+        if excluded {
+            row.group = Group::Excluded;
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_deferred_requests_return_to_wanted_and_holds_require_review() -> Result<()> {
+        let db = discovery_db()?;
+        db.0.execute_batch(
+            "ALTER TABLE inbox ADD COLUMN deferred INTEGER NOT NULL DEFAULT 0;
+             UPDATE inbox SET deferred=1;",
+        )?;
+        let local = Local {
+            path: "old.flac".into(),
+            title: "Unrelated recording".into(),
+            ..Default::default()
+        };
+        db.0.execute(
+            "INSERT INTO inventory(path,info,stamp,decision) VALUES('old.flac',?1,'old','held')",
+            [serde_json::to_string(&local)?],
+        )?;
+        let db = Inbox::init(db.0)?;
+        let rows = snapshot(&db)?;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|r| r.request.is_some() && r.group == Group::Need)
+        );
+        let held = rows.iter().find(|r| r.local.is_some()).unwrap();
+        assert_eq!(held.group, Group::Downloaded);
+        assert_eq!(held.status(), "Review");
+        assert!(!held.local.as_ref().unwrap().automatic());
+        Ok(())
+    }
+
+    #[test]
+    fn exclusions_survive_refresh_and_restore_overrides_the_limit() -> Result<()> {
+        let dbfile = tempfile::NamedTempFile::new()?;
+        let open = || Inbox::init(rusqlite::Connection::open(dbfile.path())?);
+        let mut db = open()?;
+        for (name, seconds, count, excluded) in [
+            ("unknown", 0, 0, false),
+            ("boundary", 900, 0, false),
+            ("mix", 901, 0, true),
+            ("album", 4200, 12, false),
+        ] {
+            let mut link = crate::inbox::Link::parse(&format!("https://example.com/{name}"))?;
+            link.meta = Some(Meta {
+                seconds,
+                count,
+                title: name.into(),
+                ..Default::default()
+            });
+            db.save(std::slice::from_ref(&link))?;
+            let rows = snapshot(&db)?;
+            assert_eq!(rows[0].group == Group::Excluded, excluded);
+            rows[0].toggle_excluded(&db)?;
+            db.save(&[link])?;
+            let rows = snapshot(&open()?)?;
+            assert_eq!(rows[0].group == Group::Excluded, !excluded);
+            assert_eq!(rows[0].group == Group::Need, excluded);
+        }
+        Ok(())
+    }
+    #[test]
+    fn tempo_and_credit_variants_need_corroborating_evidence() -> Result<()> {
+        let mut db = Inbox::init(rusqlite::Connection::open_in_memory()?)?;
+        let mut link = crate::inbox::Link::parse("https://soundcloud.com/artist/long-edit")?;
+        link.meta = Some(Meta {
+            title: "A Distinctive Song (Club Mix)".into(),
+            artist: "Original".into(),
+            uploader: "Remixer".into(),
+            seconds: 128,
+            ..Default::default()
+        });
+        db.save(&[link])?;
+        let q = Query::new(&requests(&db)?[0]);
+        let mut f = Local {
+            path: "A Distinctive Song (Club Mix) 175bpm.mp3".into(),
+            seconds: 129,
+            ..Default::default()
+        };
+        assert!(q.matches_download(&Key::new(&f)));
+        f.title = f.stem();
+        assert!(q.matches(&Key::new(&f)));
+        f.artist = "Other".into();
+        assert!(!q.matches_download(&Key::new(&f)));
+        f.artist.clear();
+        f.seconds = 0;
+        assert!(!q.matches_download(&Key::new(&f)));
+        f.seconds = 132;
+        assert!(!q.matches_download(&Key::new(&f)));
+        f.seconds = 129;
+        f.title = "Original - A Distinctive Song (Club Mix)".into();
+        f.artist = "Other".into();
+        assert!(!q.matches_download(&Key::new(&f)));
+        f.artist = "Remixer".into();
+        assert!(q.matches_download(&Key::new(&f)));
+        f.title = "Original - A Distinctive Song (Radio Mix)".into();
+        assert!(!q.matches_download(&Key::new(&f)));
+        Ok(())
+    }
+    #[test]
+    fn versions_and_duration() {
+        let mut q = Query {
+            promo: None,
+            t: "skeleton".into(),
+            credited: None,
+            credit: None,
+            artist: "yola".into(),
+            uploader: String::new(),
+            slug: String::new(),
+            seconds: 220,
+            album: 0,
+        };
+        let mut f = Local {
+            title: "Skeleton".into(),
+            artist: "Yola".into(),
+            seconds: 198,
+            ..Default::default()
+        };
+        assert!(!q.matches(&Key::new(&f)));
+        f.seconds = 219;
+        assert!(q.matches(&Key::new(&f)));
+        q.t = title("Skeleton (A.G. Cook Remix)");
+        assert!(!q.matches(&Key::new(&f)));
+        f.title = "Skeleton (A G Cook Remix) FREE DL".into();
+        assert!(q.matches(&Key::new(&f)));
+        assert!(q.matches_download(&Key::new(&f)));
+        f.artist = "Someone else".into();
+        assert!(!q.matches_download(&Key::new(&f)));
+    }
+
+    fn discovery_db() -> Result<Inbox> {
+        let mut db = Inbox::init(rusqlite::Connection::open_in_memory()?)?;
+        let mut link = crate::inbox::Link::parse("https://soundcloud.com/tiffany/illegal")?;
+        link.meta = Some(Meta {
+            title: "ILLEGAL GIRL ANTHEM #offthatlala".into(),
+            artist: "tiffany".into(),
+            seconds: 260,
+            ..Default::default()
+        });
+        db.save(&[link])?;
+        Ok(db)
+    }
+    fn add_file(db: &Inbox, path: &std::path::Path, title: &str) -> Result<()> {
+        let f = Local {
+            path: path.into(),
+            artist: "Tiffany".into(),
+            title: title.into(),
+            seconds: 259,
+            filed: true,
+            ..Default::default()
+        };
+        db.0.execute(
+            "INSERT OR REPLACE INTO inventory(path,info,stamp,decision) VALUES(?1,?2,?3,'filed')",
+            params![
+                path.to_str(),
+                serde_json::to_string(&f)?,
+                crate::filing::stamp(path)?
+            ],
+        )?;
+        Ok(())
+    }
+    #[test]
+    fn hashtag_requires_exact_artist_close_time_and_same_mix() -> Result<()> {
+        let db = discovery_db()?;
+        let mut r = requests(&db)?.remove(0);
+        let mut f = Local {
+            artist: "Tiffany".into(),
+            title: "Illegal Girl Anthem".into(),
+            seconds: 258,
+            ..Default::default()
+        };
+        let q = Query::new(&r);
+        assert!(q.matches_download(&Key::new(&f)));
+        f.seconds = 257;
+        assert!(!q.matches(&Key::new(&f)));
+        f.seconds = 260;
+        f.artist = "Tiffany & Another".into();
+        assert!(!q.matches(&Key::new(&f)));
+        f.artist = "Tiffany".into();
+        for suffix in [
+            "#remix",
+            "#ClubEdit",
+            "#VIP #promo",
+            "#live",
+            "(VIP) #promo",
+        ] {
+            r.meta.as_mut().unwrap().title = format!("Illegal Girl Anthem {suffix}");
+            assert!(!Query::new(&r).matches(&Key::new(&f)));
+        }
+        Ok(())
+    }
+    #[test]
+    fn confirmed_copy_follows_bytes_but_replacement_needs_consent() -> Result<()> {
+        use std::fs;
+        let db = discovery_db()?;
+        let id = requests(&db)?[0].item.id;
+        let dir = tempfile::tempdir()?;
+        let p = dir.path().join("unrelated.wav");
+        let q = dir.path().join("renamed.wav");
+        fs::write(&p, b"one")?;
+        add_file(&db, &p, "Different title")?;
+        bind(&db, id, Some(&catalog::inventory(&db)?[0]))?;
+        fs::copy(&p, &q)?;
+        fs::write(&p, b"two")?;
+        add_file(&db, &p, "Different title")?;
+        add_file(&db, &q, "New title")?;
+        remember(&db)?;
+        let row = snapshot(&db)?.remove(0);
+        assert_eq!(row.group, Group::Filed);
+        assert_eq!(row.request.unwrap().manual.as_deref(), q.to_str());
+        fs::write(&q, b"replacement")?;
+        add_file(&db, &q, "New title")?;
+        remember(&db)?;
+        let row = snapshot(&db)?.remove(0);
+        assert_eq!(row.status(), "Changed");
+        assert!(row.local.is_none());
+        assert!(crate::batch::entries(&db)?.is_empty());
+        bind(&db, id, row.hint.unwrap().candidate.as_ref())?;
+        assert_eq!(snapshot(&db)?[0].group, Group::Filed);
+        Ok(())
+    }
+    #[test]
+    fn automatic_match_survives_rename_and_dismissal_sticks() -> Result<()> {
+        let db = discovery_db()?;
+        let temp = tempfile::tempdir()?;
+        let p = temp.path().join("old.wav");
+        let q = temp.path().join("new.wav");
+        std::fs::write(&p, b"old")?;
+        add_file(&db, &p, "Illegal Girl Anthem")?;
+        remember(&db)?;
+        std::fs::rename(&p, &q)?;
+        db.0.execute("UPDATE inventory SET active=0", [])?;
+        add_file(&db, &q, "Different spelling")?;
+        remember(&db)?;
+        assert_eq!(snapshot(&db)?[0].local.as_ref().unwrap().file.path, q);
+        std::fs::write(&q, b"new recording")?;
+        add_file(&db, &q, "Illegal Girl Anthem")?;
+        remember(&db)?;
+        let row = snapshot(&db)?.remove(0);
+        assert_eq!(row.status(), "Changed");
+        dismiss(&db, &row)?;
+        remember(&db)?;
+        let row = snapshot(&db)?.remove(0);
+        assert!(row.hint.is_none() && row.local.is_none());
+        assert_eq!(crate::batch::entries(&db)?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn likely_version_does_not_count_as_acquired() -> Result<()> {
+        let db = discovery_db()?;
+        let f = tempfile::NamedTempFile::new()?;
+        add_file(&db, f.path(), "Illegal Girl Anthem (VIP)")?;
+        let row = snapshot(&db)?.remove(0);
+        assert_eq!(row.status(), "Possible");
+        assert_eq!(row.group, Group::Need);
+        assert!(crate::batch::entries(&db)?.is_empty());
+        Ok(())
+    }
+}

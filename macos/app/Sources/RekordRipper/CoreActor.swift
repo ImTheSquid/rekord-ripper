@@ -9,7 +9,7 @@ struct OpenError: Error {
 struct PollRequest: Equatable {
     var scope = Scope.library
     var query = ""
-    var defaultFilter = ""
+    var defaultFilters: [String: String] = [:]
     var inspected: String?
     /// Tracks whose search state is worth asking after.
     var searched: Set<String> = []
@@ -65,6 +65,7 @@ actor CoreActor {
     private var lastNotice: UInt64 = 0
     private var latestNotice: Notice?
     private var visibleKey: VisibleKey?
+    private var countKey: CountKey?
     private var visible: [Int]?
     private var inspectionKey: InspectionKey?
     private var reviews: [UInt8: (lines: [Confirmation.Line], plans: [PlanReview])] = [:]
@@ -82,6 +83,13 @@ actor CoreActor {
         let id: String?
     }
 
+    private struct CountKey: Equatable {
+        let revision: UInt64
+        let playlists: UInt64
+        let query: String
+        let defaultFilters: [String: String]
+    }
+
     init() throws {
         do {
             core = try CoreSession.open()
@@ -92,10 +100,12 @@ actor CoreActor {
 
     /// Runs `body` against the session, between polls.
     func run<T: Sendable>(_ body: @Sendable (CoreSession) -> T) -> T {
-        body(core)
+        withExtendedLifetime(core.take_library_gate()) { body(core) }
     }
 
     func poll(_ req: PollRequest) -> Snapshot {
+        let gate = core.take_library_gate()
+        defer { withExtendedLifetime(gate) {} }
         core.poll()
         var s = Snapshot()
 
@@ -103,13 +113,23 @@ actor CoreActor {
         let prev = core.playlists_revision()
         if rev != revision {
             s.tracks = core.rows().map(Track.init)
-            s.collections = core.collections().map(CollectionCount.init)
         }
         if rev != revision || prev != playlistsRevision {
             s.playlists = PlaylistNode.tree(core.playlists())
         }
         revision = rev
         playlistsRevision = prev
+        let counts = CountKey(revision: rev, playlists: prev, query: req.query, defaultFilters: req.defaultFilters)
+        if counts != countKey {
+            countKey = counts
+            s.collections = core.collections().map { collection in
+                let code = collection.code()
+                let filter = req.defaultFilters[String(code)] ?? ""
+                let count = req.query.isEmpty && filter.isEmpty
+                    ? collection.count() : core.collection_visible_count(code, req.query, filter)
+                return CollectionCount(collection, count: count)
+            }
+        }
 
         let crev = core.config_revision()
         if crev != configRevision {
@@ -118,15 +138,18 @@ actor CoreActor {
             s.credentials = core.credentials().map(CredentialSetting.init)
         }
 
+        let filter: String
+        if case let .collection(code) = req.scope { filter = req.defaultFilters[String(code)] ?? "" }
+        else { filter = "" }
         let vkey = VisibleKey(revision: rev, playlists: prev, scope: req.scope,
-                              query: req.query, defaultFilter: req.defaultFilter)
+                              query: req.query, defaultFilter: filter)
         if vkey != visibleKey {
             visibleKey = vkey
-            let raw = switch req.scope {
-            case let .collection(code): core.collection_visible(code, req.query, req.defaultFilter)
-            case let .playlist(id): core.playlist_visible(id, req.query)
+            let v: [Int] = switch req.scope {
+            case .discovery: []
+            case let .collection(code): core.collection_visible(code, req.query, filter).map(Int.init)
+            case let .playlist(id): core.playlist_visible(id, req.query).map(Int.init)
             }
-            let v = raw.map { Int($0) }
             if v != visible || s.tracks != nil {
                 visible = v
                 s.visible = v

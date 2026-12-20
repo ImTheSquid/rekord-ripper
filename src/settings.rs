@@ -271,6 +271,7 @@ pub struct Credential {
 #[rustfmt::skip]
 pub const CREDENTIALS: &[Credential] = &[
     Credential { key: "bandcamp.identity_cookie", group: BANDCAMP, label: "Identity cookie", secret: true },
+    Credential { key: "bandcamp.cart_client_id", group: BANDCAMP, label: "Cart cookie (cart_client_id)", secret: true },
     Credential { key: "soulseek.api_key", group: SOULSEEK, label: "slskd API key", secret: true },
     Credential { key: "soulseek.files_user", group: SOULSEEK, label: "Downloads URL user", secret: false },
     Credential { key: "soulseek.files_password", group: SOULSEEK, label: "Downloads URL password", secret: true },
@@ -291,6 +292,10 @@ pub struct CredentialState {
 pub fn credential_state(creds: &Credentials, c: &Credential) -> CredentialState {
     let resolved = match c.key {
         "bandcamp.identity_cookie" => creds.bandcamp_identity(),
+        "bandcamp.cart_client_id" => {
+            let cookie = &creds.bandcamp.cart_client_id;
+            Ok((!cookie.is_empty()).then(|| (cookie.clone(), CredentialSource::Config)))
+        }
         "soulseek.api_key" => creds.soulseek_api_key(),
         "soulseek.files_password" => creds.soulseek_files_password(),
         _ => {
@@ -334,6 +339,16 @@ pub fn edit_credential(text: &str, key: &str, raw: &str) -> Result<String> {
         bail!("{key} is not a credential");
     }
     let raw = raw.trim();
+    if key == "bandcamp.cart_client_id"
+        && !raw.is_empty()
+        && (!raw
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b','))
+            || raw.starts_with("cart_client_id=")
+            || raw.starts_with("identity="))
+    {
+        bail!("Paste only the value of the cart_client_id cookie from bandcamp.com");
+    }
     let out = set_key(text, key, (!raw.is_empty()).then(|| raw.into()))?;
     toml::from_str::<Credentials>(&out).context("the edited credentials.toml does not load")?;
     Ok(out)
@@ -490,6 +505,23 @@ mod tests {
             edit_credential("", "soulseek.url", "x").is_err(),
             "not a credential"
         );
+    }
+
+    #[test]
+    fn browser_cart_cookie_is_write_only_and_independent_of_identity() {
+        let key = "bandcamp.cart_client_id";
+        let initial = "[bandcamp]\nidentity_cookie = \"fan-cookie\"\n";
+        let updated = edit_credential(initial, key, " browser-cookie\n").unwrap();
+        let creds: Credentials = toml::from_str(&updated).unwrap();
+        assert_eq!(creds.bandcamp.identity_cookie.expose(), "fan-cookie");
+        assert_eq!(creds.bandcamp.cart_client_id.expose(), "browser-cookie");
+        let field = CREDENTIALS.iter().find(|c| c.key == key).unwrap();
+        let state = credential_state(&creds, field);
+        assert!(field.secret && state.set && state.value.is_empty());
+        assert!(!state.note.contains("browser-cookie"));
+        assert_eq!(edit_credential(&updated, key, "").unwrap(), initial);
+        assert!(edit_credential(initial, key, "cart_client_id=value").is_err());
+        assert!(edit_credential(initial, key, "value; another=value").is_err());
     }
 
     #[test]

@@ -10,35 +10,58 @@ out="$root/target/macos/Rekord Ripper.app"
 # Not MACOSX_DEPLOYMENT_TARGET: that also reaches proc-macro dylibs, and rustc
 # then fails to load them. Its own target dir, because changed CFLAGS rebuild
 # the C dependencies and would invalidate the CLI's release cache.
+# Prefer full Xcode when the system selection points at Command Line Tools.
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p 2>/dev/null || true)" == "/Library/Developer/CommandLineTools" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+export CLANG_MODULE_CACHE_PATH="$root/target/swift-module-cache"
+mkdir -p "$CLANG_MODULE_CACHE_PATH"
+
 export CFLAGS="-mmacosx-version-min=14.0"
 rust_target="$root/target/macos-rust"
-cargo build --manifest-path "$root/Cargo.toml" -p rekord-ripper-macos --release --target-dir "$rust_target"
+cargo build --manifest-path "$root/Cargo.toml" --locked -p rekord-ripper-macos -p rekord-ripper --release --target-dir "$rust_target"
 mkdir -p "$app_pkg/.rust"
 cp "$rust_target/release/librekord_ripper_macos.a" "$app_pkg/.rust/"
 
-swift build --package-path "$app_pkg" -c release --product RekordRipper
-bin="$(swift build --package-path "$app_pkg" -c release --show-bin-path)/RekordRipper"
+# SwiftPM doesn't track the archive passed via -L. Change a build setting
+# when its bytes change so an incremental build still links the new library.
+digest="$(shasum -a 256 "$app_pkg/.rust/librekord_ripper_macos.a" | cut -c1-24)"
+swift_flags=(--package-path "$app_pkg" --scratch-path "$root/target/swift-xcode"
+  --manifest-cache local --disable-sandbox -c release -Xswiftc "-DRustArchive_$digest")
+xcrun swift build "${swift_flags[@]}" --product RekordRipper
+bin="$(xcrun swift build "${swift_flags[@]}" --show-bin-path)/RekordRipper"
 
-rm -rf "$out"
-mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
-cp "$bin" "$out/Contents/MacOS/RekordRipper"
-cp "$app_pkg/Resources/Info.plist" "$out/Contents/Info.plist"
-# The Icon Composer icon needs Xcode's actool; the .icns made from it stands in without.
+staging="$(mktemp -d "$root/target/macos-build.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+bundle="$staging/Rekord Ripper.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
+cp "$bin" "$bundle/Contents/MacOS/RekordRipper"
+cp "$rust_target/release/rekord-ripper" "$bundle/Contents/Helpers/rekord-ripper"
+cp "$app_pkg/Resources/Info.plist" "$bundle/Contents/Info.plist"
+cp "$app_pkg/Resources/AppIcon.icns" "$bundle/Contents/Resources/"
+# Keep the fallback icon even when actool is available but produces no asset.
 if xcrun --find actool >/dev/null 2>&1; then
-  xcrun actool "$app_pkg/Resources/AppIcon.icon" --compile "$out/Contents/Resources" \
+  if ! xcrun actool "$app_pkg/Resources/AppIcon.icon" --compile "$bundle/Contents/Resources" \
     --platform macosx --minimum-deployment-target 14.0 --app-icon AppIcon \
-    --output-partial-info-plist "$(mktemp -d)/icon.plist" --errors >/dev/null
-else
-  cp "$app_pkg/Resources/AppIcon.icns" "$out/Contents/Resources/"
+    --output-partial-info-plist "$staging/icon.plist" --errors >"$staging/actool.log" 2>&1 ||
+    [[ ! -f "$bundle/Contents/Resources/Assets.car" ]]; then
+    echo "Using the bundled AppIcon.icns."
+  fi
 fi
-cp "$app_pkg/Resources/Credits.html" "$out/Contents/Resources/"
+cp "$app_pkg/Resources/Credits.html" "$bundle/Contents/Resources/"
 
 # Alluja LLC's Developer ID when it is in the keychain, otherwise ad hoc.
 identity="${CODESIGN_IDENTITY:-Developer ID Application: Alluja LLC (Z74U5327X4)}"
 if security find-identity -v -p codesigning | grep -qF "$identity"; then
-  codesign --force --options runtime --timestamp --sign "$identity" "$out"
+  codesign --force --options runtime --timestamp --sign "$identity" "$bundle/Contents/Helpers/rekord-ripper"
+  codesign --force --options runtime --timestamp --sign "$identity" "$bundle"
 else
-  codesign --force --sign - "$out"
+  codesign --force --sign - "$bundle/Contents/Helpers/rekord-ripper"
+  codesign --force --sign - "$bundle"
 fi
 
+codesign --verify --strict "$bundle"
+mkdir -p "$(dirname "$out")"
+rm -rf "$out"
+mv "$bundle" "$out"
 echo "built $out"

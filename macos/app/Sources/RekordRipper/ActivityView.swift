@@ -33,6 +33,37 @@ struct ActivityView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let discovery = model.discovery.state, discovery.configured {
+                    group("Discovery") {
+                        Text(discovery.downloads).font(.callout)
+                        let status = model.discovery.error.isEmpty ? discovery.status : model.discovery.error
+                        if !status.isEmpty {
+                            Text(status).font(.callout)
+                        }
+                        if !discovery.library_status.isEmpty {
+                            Text(discovery.library_status).foregroundStyle(.secondary)
+                        }
+                        if !discovery.cart_status.isEmpty {
+                            Text("Bandcamp · \(discovery.cart_status)").font(.callout)
+                        }
+                        HStack {
+                            Button("Open Discovery") {
+                                model.scope = .discovery
+                                model.activityShown = false
+                            }
+                            Link(destination: URL(string: "https://bandcamp.com/cart")!) {
+                                Label("View Cart", systemImage: "cart")
+                            }
+                            .buttonStyle(.bordered)
+                            if discovery.cart_busy {
+                                Spacer()
+                                Button("Stop") { model.discovery.send("stop_cart") }
+                                    .help("Stop adding releases to Bandcamp")
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
                 if !model.waiting.isEmpty {
                     group("Waiting for You") {
                         ForEach(model.waiting) { c in

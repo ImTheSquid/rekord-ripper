@@ -11,6 +11,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 rekord-ripper = { path = "../.." }
+rekord-ripper-discovery = { path = "../discovery" }
 swift-bridge = "=0.1.59"
 
 [build-dependencies]
