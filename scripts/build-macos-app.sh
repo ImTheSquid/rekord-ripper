@@ -25,9 +25,13 @@ cp "$rust_target/release/librekord_ripper_macos.a" "$app_pkg/.rust/"
 
 # SwiftPM doesn't track the archive passed via -L. Change a build setting
 # when its bytes change so an incremental build still links the new library.
+# Swift Build also invokes swiftc without SDKROOT, which causes clang's link
+# step to fall back to sdk_version=14.0 unless we pass -platform_version.
 digest="$(shasum -a 256 "$app_pkg/.rust/librekord_ripper_macos.a" | cut -c1-24)"
+sdk_version="$(xcrun --show-sdk-version)"
 swift_flags=(--package-path "$app_pkg" --scratch-path "$root/target/swift-xcode"
-  --manifest-cache local --disable-sandbox -c release -Xswiftc "-DRustArchive_$digest")
+  --manifest-cache local --disable-sandbox -c release -Xswiftc "-DRustArchive_$digest"
+  -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$sdk_version")
 xcrun swift build "${swift_flags[@]}" --product RekordRipper
 bin="$(xcrun swift build "${swift_flags[@]}" --show-bin-path)/RekordRipper"
 
