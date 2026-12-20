@@ -8,6 +8,7 @@
 pub mod collections;
 pub mod config;
 pub mod confirm;
+mod delete;
 pub mod diff;
 pub mod filter;
 pub mod pipeline;

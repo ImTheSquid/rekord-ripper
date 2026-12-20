@@ -107,6 +107,53 @@ func confirmDeletePlaylist(_ model: SessionModel, _ node: PlaylistNode) {
     }
 }
 
+@MainActor
+func promptDefaultFilter(_ model: SessionModel, code: UInt8, title: String) {
+    let saved = model.defaultFilter(for: code)
+    let alert = NSAlert()
+    alert.messageText = "Default Filter for \(title)"
+    alert.informativeText = "Use search syntax to set a default for this view. "
+        + "Apply to All replaces the default in every Library view. Leave the field empty to clear the filter."
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+    field.placeholderString = "is:local -is:lossless"
+    field.stringValue = saved
+    alert.accessoryView = field
+    alert.window.initialFirstResponder = field
+    alert.addButton(withTitle: "Save")
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Apply to All").isEnabled = !model.collections.isEmpty
+    let clearTag = saved.isEmpty ? nil : alert.addButton(withTitle: "Clear Filter").tag
+    let response = alert.runModal()
+    switch response {
+    case .alertFirstButtonReturn: model.setDefaultFilter(field.stringValue, for: code)
+    case .alertThirdButtonReturn: model.setDefaultFilter(field.stringValue, for: code, applyToAll: true)
+    default:
+        if response.rawValue == clearTag { model.setDefaultFilter("", for: code) }
+    }
+}
+
+@MainActor
+func confirmDeleteTracks(_ model: SessionModel, _ ids: Set<Track.ID>) {
+    let tracks = model.visibleTracks.filter { ids.contains($0.id) }
+    guard let first = tracks.first else { return }
+    let alert = NSAlert()
+    alert.messageText = tracks.count == 1
+        ? "Delete “\(first.displayTitle)” from the library?"
+        : "Delete \(tracks.count) tracks from the library?"
+    alert.informativeText = "This removes the tracks from the rekordbox collection and its playlists. "
+        + "The removal can sync to other devices. Audio files used by other tracks stay where they are."
+    let audio = NSButton(checkboxWithTitle: "Move local audio files to Trash", target: nil, action: nil)
+    audio.sizeToFit()
+    audio.isEnabled = tracks.contains { $0.origin == .local && $0.present == true }
+    alert.accessoryView = audio
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Delete")
+    alert.buttons[1].hasDestructiveAction = true
+    if alert.runModal() == .alertSecondButtonReturn {
+        model.deleteTracks(tracks, withAudio: audio.state == .on)
+    }
+}
+
 /// Off by default and never remembered: the GUI equivalent of the CLI's
 /// deliberately unwieldy override flag.
 @MainActor

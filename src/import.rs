@@ -725,53 +725,60 @@ fn install_artwork(db: &MasterDb, new: &NewContent) -> Option<String> {
 
 use crate::artwork::ScratchFile;
 
-/// Mark an inserted row deleted, the way rekordbox does.
+/// Mark a row deleted, the way rekordbox does.
 ///
 /// Not a `DELETE`: on a synced library a hard delete would leave the other
 /// devices holding a row for a file they do not have. Setting
 /// `rb_local_deleted = 1` with a fresh USN makes the removal itself something
 /// rekordbox propagates.
 pub fn tombstone(db: &mut MasterDb, content_id: &str, expect_uuid: Option<&str>) -> Result<()> {
-    let found: Option<(String, Option<i64>)> = db
-        .conn
-        .query_row(
-            "SELECT UUID, rb_local_deleted FROM djmdContent WHERE ID = ?1",
-            params![content_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
+    tombstone_tracks(db, &[(content_id, expect_uuid)]).map(|_| ())
+}
 
-    let Some((uuid, deleted)) = found else {
-        bail!("track {content_id} is not in the database");
-    };
-    // Guard against a recycled ID pointing at somebody else's track by now.
-    if let Some(expected) = expect_uuid
-        && uuid != expected
-    {
-        bail!(
-            "track {content_id} is no longer the row that was inserted \
-             (uuid {uuid} != {expected}) — refusing to touch it"
-        );
+/// Mark a batch deleted in a single transaction, with a fresh USN per track.
+/// The expected UUID protects against an ID being reused since selection.
+pub fn tombstone_tracks(db: &MasterDb, tracks: &[(&str, Option<&str>)]) -> Result<usize> {
+    if tracks.is_empty() {
+        return Ok(0);
     }
-    if deleted == Some(1) {
-        return Ok(());
-    }
-
-    let usn = db.read_local_usn()? + 1;
-    let now = now_db_string();
     let tx = db.conn.unchecked_transaction()?;
-    let n = tx.execute(
-        "UPDATE djmdContent
-         SET rb_local_deleted = 1, rb_local_synced = 0, rb_local_usn = ?2, updated_at = ?3
-         WHERE ID = ?1",
-        params![content_id, usn, now],
-    )?;
-    if n != 1 {
-        bail!("expected to update 1 row, updated {n}");
+    let mut usn = db.read_local_usn()?;
+    let now = now_db_string();
+    let mut count = 0;
+    for &(id, expected) in tracks {
+        let found: Option<(Option<String>, Option<i64>)> = tx
+            .query_row(
+                "SELECT UUID, rb_local_deleted FROM djmdContent WHERE ID = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((uuid, deleted)) = found else {
+            bail!("track {id} is not in the database");
+        };
+        if expected.is_some_and(|value| value != uuid.as_deref().unwrap_or_default()) {
+            bail!("track {id} has changed identity. Reload the library before deleting it.");
+        }
+        if deleted == Some(1) {
+            continue;
+        }
+        usn += 1;
+        let n = tx.execute(
+            "UPDATE djmdContent
+             SET rb_local_deleted = 1, rb_local_synced = 0, rb_local_usn = ?2, updated_at = ?3
+             WHERE ID = ?1",
+            params![id, usn, now],
+        )?;
+        if n != 1 {
+            bail!("expected to update 1 row for track {id}, updated {n}");
+        }
+        count += 1;
     }
-    db.write_local_usn(usn)?;
+    if count > 0 {
+        db.write_local_usn(usn)?;
+    }
     tx.commit()?;
-    Ok(())
+    Ok(count)
 }
 
 /// The ANLZ path a freshly inserted row would use, for reporting.
@@ -1176,6 +1183,44 @@ pub fn apply_source_covers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_tracks_rolls_back_the_batch_if_an_id_was_reused() {
+        let db = MasterDb {
+            conn: rusqlite::Connection::open_in_memory().unwrap(),
+            app_dir: ".".into(),
+        };
+        db.conn
+            .execute_batch(
+                "CREATE TABLE agentRegistry (registry_id TEXT, int_1 INTEGER, updated_at TEXT);
+                 INSERT INTO agentRegistry VALUES ('localUpdateCount', 10, NULL);
+                 CREATE TABLE djmdContent (
+                     ID TEXT, UUID TEXT, rb_local_deleted INTEGER, rb_local_synced INTEGER,
+                     rb_local_usn INTEGER, updated_at TEXT
+                 );
+                 INSERT INTO djmdContent VALUES
+                     ('1', 'first', 0, 1, 3, NULL), ('2', 'second', NULL, 1, 5, NULL);",
+            )
+            .unwrap();
+        let live_count = || {
+            db.conn
+                .query_row(
+                    "SELECT count(*) FROM djmdContent WHERE COALESCE(rb_local_deleted, 0) = 0",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert!(tombstone_tracks(&db, &[("1", Some("first")), ("2", Some("stale"))]).is_err());
+        assert_eq!(live_count(), 2);
+        assert_eq!(db.read_local_usn().unwrap(), 10);
+
+        let tracks = [("1", Some("first")), ("2", Some("second"))];
+        assert_eq!(tombstone_tracks(&db, &tracks).unwrap(), 2);
+        assert_eq!(live_count(), 0);
+        assert_eq!(tombstone_tracks(&db, &tracks).unwrap(), 0);
+        assert_eq!(db.read_local_usn().unwrap(), 12);
+    }
     use crate::audio::AudioInfo;
 
     /// The columns an INSERT supplies values for, so a test can compare the two

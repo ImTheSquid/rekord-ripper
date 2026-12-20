@@ -138,8 +138,11 @@ mod ffi {
         fn collections(&self) -> Vec<CollectionView>;
         // Indices into `rows()`: a collection (`CollectionView::code`), or a
         // playlist in its own order, narrowed by `query`.
-        fn collection_visible(&self, code: u8, query: &str) -> Vec<u32>;
+        fn collection_visible(&self, code: u8, query: &str, default_filter: &str) -> Vec<u32>;
         fn playlist_visible(&self, id: &str, query: &str) -> Vec<u32>;
+        // Comma-separated id:uuid pairs. Returns local audio paths eligible for Trash.
+        fn delete_tracks(&mut self, tracks: &str, with_audio: bool) -> Vec<String>;
+        fn report_trash_result(&mut self, moved: u32, failed: u32, first_failure: &str);
         // Bumped by playlist edits, which leave `rows_revision` alone.
         fn playlists_revision(&self) -> u64;
         // Track ids are comma-separated; an empty `before` is the end. True
@@ -869,11 +872,11 @@ impl CoreSession {
             .collect()
     }
 
-    fn collection_visible(&self, code: u8, query: &str) -> Vec<u32> {
+    fn collection_visible(&self, code: u8, query: &str, default_filter: &str) -> Vec<u32> {
         let Some(c) = collection_code(code) else {
             return Vec::new();
         };
-        indices(self.0.scoped_visible(&Scope::Collection(c), query))
+        indices(self.0.scoped_visible_filtered(&Scope::Collection(c), query, default_filter))
     }
 
     fn playlist_visible(&self, id: &str, query: &str) -> Vec<u32> {
@@ -881,6 +884,28 @@ impl CoreSession {
             self.0
                 .scoped_visible(&Scope::Playlist(id.to_string()), query),
         )
+    }
+
+    fn delete_tracks(&mut self, tracks: &str, with_audio: bool) -> Vec<String> {
+        let Some(tracks) = tracks
+            .split(',')
+            .map(|key| key.split_once(':'))
+            .collect::<Option<Vec<_>>>()
+        else {
+            self.0.status.err("Invalid track selection.");
+            return Vec::new();
+        };
+        self.0.delete_tracks(&tracks, with_audio)
+    }
+
+    fn report_trash_result(&mut self, moved: u32, failed: u32, first_failure: &str) {
+        if failed > 0 {
+            self.0.status.warn(format!(
+                "Tracks deleted. Moved {moved} audio file(s) to Trash, but {failed} failed. {first_failure}"
+            ));
+        } else if moved > 0 {
+            self.0.status.ok(format!("Moved {moved} audio file(s) to Trash."));
+        }
     }
 
     fn playlists_revision(&self) -> u64 {
