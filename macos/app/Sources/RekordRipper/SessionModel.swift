@@ -20,6 +20,17 @@ final class SessionModel {
     @ObservationIgnored private var trackIndex: [Track.ID: Int] = [:]
     @ObservationIgnored private var visibleIndices: [Int] = []
     private var libraryTracks: [Track] = []
+    /// Bumped when the active track list content changes.
+    private(set) var visibleRevision: UInt64 = 0
+    /// Bumped when per-row upgrade badges change.
+    private(set) var upgradeRevision: UInt64 = 0
+    @ObservationIgnored private var visibleCache: [VisibleCacheKey: [Int]] = [:]
+
+    private struct VisibleCacheKey: Hashable {
+        let scope: Scope
+        let query: String
+        let filter: String
+    }
     var visibleTracks: [Track] {
         guard scope == .discovery else { return libraryTracks }
         guard discovery.group == "Filed" else { return [] }
@@ -31,8 +42,22 @@ final class SessionModel {
     }
     private(set) var playlists: [PlaylistNode] = []
     private(set) var collections: [CollectionCount] = []
-    var scope = Scope.library { didSet { if scope != oldValue { kick() } } }
-    var query = "" { didSet { if query != oldValue { kick() } } }
+    var scope = Scope.library {
+        didSet {
+            if scope != oldValue {
+                applyCachedVisible()
+                kick()
+            }
+        }
+    }
+    var query = "" {
+        didSet {
+            if query != oldValue {
+                applyCachedVisible()
+                kick()
+            }
+        }
+    }
     private var defaultFilters: [String: String] = [:]
     private var savedSorts: [String: [SavedSort]] = [:]
     private var librarySelection = Set<Track.ID>()
@@ -180,17 +205,31 @@ final class SessionModel {
         if let t = s.tracks {
             tracks = t
             trackIndex = Dictionary(uniqueKeysWithValues: t.enumerated().map { ($1.id, $0) })
+            visibleCache.removeAll()
             let ids = Set(trackIndex.keys)
             if !librarySelection.isSubset(of: ids) { librarySelection.formIntersection(ids) }
             if scope == .discovery, !selection.isSubset(of: ids) { selection.formIntersection(ids) }
         }
-        if let p = s.playlists, p != playlists { playlists = p }
+        if let p = s.playlists {
+            visibleCache.removeAll()
+            if p != playlists { playlists = p }
+        }
         if let c = s.collections, c != collections { collections = c }
         if let st = s.settings { settings = st }
         if let c = s.credentials { credentials = c }
-        if let v = s.visible { visibleIndices = v }
-        if s.tracks != nil || s.visible != nil {
+        if let v = s.visible, let vs = s.visibleScope {
+            let key = VisibleCacheKey(scope: vs, query: s.visibleQuery, filter: s.visibleFilter)
+            visibleCache[key] = v
+            if vs == scope && s.visibleQuery == query && s.visibleFilter == defaultFilter {
+                if v != visibleIndices || s.tracks != nil {
+                    visibleIndices = v
+                    libraryTracks = v.compactMap { $0 < tracks.count ? tracks[$0] : nil }
+                    visibleRevision &+= 1
+                }
+            }
+        } else if s.tracks != nil {
             libraryTracks = visibleIndices.compactMap { $0 < tracks.count ? tracks[$0] : nil }
+            visibleRevision &+= 1
         }
         if case let .some(i) = s.inspection, i != inspection { inspection = i }
 
@@ -200,11 +239,16 @@ final class SessionModel {
         assign(\.copyReplace, s.copyReplace)
         assign(\.copyLock, s.copyLock)
         assign(\.shop, s.shop)
+        var upgradeChanged = false
         if s.offers != offers {
             offers = s.offers
             offersBySrc = Dictionary(grouping: s.offers, by: \.srcId)
+            upgradeChanged = true
         }
-        assign(\.shopStates, s.shopStates)
+        if s.shopStates != shopStates {
+            shopStates = s.shopStates
+            upgradeChanged = true
+        }
         answersTrack = s.answers?.trackId
         assign(\.answers, s.answers?.list ?? [])
         if fetch.kind == .running, s.fetch.kind == .done {
@@ -213,12 +257,17 @@ final class SessionModel {
             Notifier.shared.post("Download failed", s.fetch.text)
         }
         assign(\.fetch, s.fetch)
-        assign(\.downloads, s.downloads)
+        if s.downloads != downloads {
+            downloads = s.downloads
+            upgradeChanged = true
+        }
         if s.entries != entries {
             notifySettled(old: entries, new: s.entries)
             entries = s.entries
             entriesBySrc = Dictionary(grouping: s.entries, by: \.srcId)
+            upgradeChanged = true
         }
+        if upgradeChanged { upgradeRevision &+= 1 }
         unresolvedErrors = s.unresolvedErrors
         workInFlight = s.workInFlight
 
@@ -348,20 +397,27 @@ final class SessionModel {
         }
     }
 
-    var activeSortOrder: [KeyPathComparator<TableTrack>] {
+    private func applyCachedVisible() {
+        guard scope != .discovery else { return }
+        let key = VisibleCacheKey(scope: scope, query: query, filter: defaultFilter)
+        guard let cached = visibleCache[key] else { return }
+        if cached != visibleIndices {
+            visibleIndices = cached
+            libraryTracks = cached.compactMap { $0 < tracks.count ? tracks[$0] : nil }
+            visibleRevision &+= 1
+        }
+    }
+
+    var activeSavedSorts: [SavedSort] {
         get {
-            if let saved = savedSorts[sortScopeKey] {
-                let comparators = saved.compactMap(\.trackComparator)
-                if !comparators.isEmpty { return comparators }
-            }
-            return activePlaylistID != nil ? [KeyPathComparator(\TableTrack.position, order: .forward)] : []
+            if let saved = savedSorts[sortScopeKey], !saved.isEmpty { return saved }
+            return activePlaylistID != nil ? [SavedSort(column: "position", order: .forward)] : []
         }
         set {
-            let encoded = newValue.compactMap(SavedSort.init(track:))
-            if encoded.isEmpty || (activePlaylistID != nil && encoded == [SavedSort(column: "position", order: .forward)]) {
+            if newValue.isEmpty || (activePlaylistID != nil && newValue == [SavedSort(column: "position", order: .forward)]) {
                 savedSorts.removeValue(forKey: sortScopeKey)
             } else {
-                savedSorts[sortScopeKey] = encoded
+                savedSorts[sortScopeKey] = newValue
             }
             if let data = try? JSONEncoder().encode(savedSorts) {
                 UserDefaults.standard.set(data, forKey: "tableSortOrders")

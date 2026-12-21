@@ -667,7 +667,7 @@ struct DiscoveryReviewMenuContent: View {
 }
 
 @MainActor
-private func promptDiscoveryField(title: String, placeholder: String, initial: String, save: (String) -> Void) {
+func promptDiscoveryField(title: String, placeholder: String, initial: String, save: (String) -> Void) {
     let alert = NSAlert()
     alert.messageText = title
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))

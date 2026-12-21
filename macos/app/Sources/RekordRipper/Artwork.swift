@@ -6,6 +6,11 @@ enum Artwork {
     /// NSCache is thread-safe.
     nonisolated(unsafe) private static let cache = NSCache<NSString, CGImage>()
 
+    /// Synchronous cache lookup so table cells avoid spawning tasks on cache hits.
+    static func cached(_ path: String, pixels: Int) -> CGImage? {
+        cache.object(forKey: "\(pixels)|\(path)" as NSString)
+    }
+
     static func thumbnail(_ path: String, pixels: Int) async -> CGImage? {
         let key = "\(pixels)|\(path)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
@@ -46,9 +51,14 @@ struct ArtworkView: View {
         .frame(width: size, height: size)
         .clipShape(.rect(cornerRadius: size > 32 ? 6 : 3))
         .task(id: path) {
+            guard let path else { image = nil; return }
+            let pixels = Int(size * scale)
+            if let hit = Artwork.cached(path, pixels: pixels) {
+                image = hit
+                return
+            }
             image = nil
-            guard let path else { return }
-            image = await Artwork.thumbnail(path, pixels: Int(size * scale))
+            image = await Artwork.thumbnail(path, pixels: pixels)
         }
     }
 }

@@ -29,6 +29,10 @@ struct Snapshot {
     var credentials: [CredentialSetting]?
     /// Indices into the newest `tracks`; set when they changed.
     var visible: [Int]?
+    /// Scope and query that `visible` was computed for.
+    var visibleScope: Scope?
+    var visibleQuery = ""
+    var visibleFilter = ""
     /// Set when the inspected track or its data changed.
     var inspection: Inspection??
     var notices: [Notice] = []
@@ -65,12 +69,13 @@ actor CoreActor {
     private var lastNotice: UInt64 = 0
     private var latestNotice: Notice?
     private var visibleKey: VisibleKey?
+    private var visibleCache: [VisibleKey: [Int]] = [:]
     private var countKey: CountKey?
     private var visible: [Int]?
     private var inspectionKey: InspectionKey?
     private var reviews: [UInt8: (lines: [Confirmation.Line], plans: [PlanReview])] = [:]
 
-    private struct VisibleKey: Equatable {
+    private struct VisibleKey: Hashable {
         let revision: UInt64
         let playlists: UInt64
         let scope: Scope
@@ -116,6 +121,7 @@ actor CoreActor {
         }
         if rev != revision || prev != playlistsRevision {
             s.playlists = PlaylistNode.tree(core.playlists())
+            visibleCache.removeAll()
         }
         revision = rev
         playlistsRevision = prev
@@ -145,14 +151,23 @@ actor CoreActor {
                               query: req.query, defaultFilter: filter)
         if vkey != visibleKey {
             visibleKey = vkey
-            let v: [Int] = switch req.scope {
-            case .discovery: []
-            case let .collection(code): core.collection_visible(code, req.query, filter).map(Int.init)
-            case let .playlist(id): core.playlist_visible(id, req.query).map(Int.init)
+            let v: [Int]
+            if let hit = visibleCache[vkey] {
+                v = hit
+            } else {
+                v = switch req.scope {
+                case .discovery: []
+                case let .collection(code): core.collection_visible(code, req.query, filter).map(Int.init)
+                case let .playlist(id): core.playlist_visible(id, req.query).map(Int.init)
+                }
+                visibleCache[vkey] = v
             }
             if v != visible || s.tracks != nil {
                 visible = v
                 s.visible = v
+                s.visibleScope = req.scope
+                s.visibleQuery = req.query
+                s.visibleFilter = filter
             }
         }
 
