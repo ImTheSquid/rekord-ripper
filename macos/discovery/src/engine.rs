@@ -345,46 +345,53 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
     publish(output, engine.view()?);
     loop {
         let mut changed = false;
-        match commands.recv_timeout(Duration::from_millis(250)) {
-            Ok(Command::Stop(done)) => {
-                drop(engine);
-                let _ = done.send(());
-                return Ok(());
-            }
-            Ok(Command::Action(action)) => {
-                let saving = matches!(action, Action::SaveSettings { .. });
-                let review_token = match &action {
-                    Action::Batch { token, .. } => Some(token.clone()),
-                    Action::Inspect { .. } | Action::Album { .. } => {
-                        engine.review_error = None;
-                        engine.plan.as_ref().map(|review| review.token.clone())
-                    }
-                    _ => None,
-                };
-                match engine.handle(action) {
-                    Ok(note) => {
-                        if saving {
-                            engine.settings_error.clear();
-                        }
-                        if let Some(note) = note {
-                            engine.status = note;
-                        }
-                    }
-                    Err(e) => {
-                        engine.status = format!("{e:#}");
-                        if let Some(token) = review_token {
-                            engine.review_error =
-                                Some(json!({"token":token,"message":engine.status}));
-                        }
-                        if saving {
-                            engine.settings_error.clone_from(&engine.status);
-                        }
-                    }
-                }
-                changed = true;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        let first = match commands.recv_timeout(Duration::from_millis(250)) {
+            Ok(cmd) => Some(cmd),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        let mut next = first;
+        while let Some(cmd) = next {
+            match cmd {
+                Command::Stop(done) => {
+                    drop(engine);
+                    let _ = done.send(());
+                    return Ok(());
+                }
+                Command::Action(action) => {
+                    let saving = matches!(action, Action::SaveSettings { .. });
+                    let review_token = match &action {
+                        Action::Batch { token, .. } => Some(token.clone()),
+                        Action::Inspect { .. } | Action::Album { .. } => {
+                            engine.review_error = None;
+                            engine.plan.as_ref().map(|review| review.token.clone())
+                        }
+                        _ => None,
+                    };
+                    match engine.handle(action) {
+                        Ok(note) => {
+                            if saving {
+                                engine.settings_error.clear();
+                            }
+                            if let Some(note) = note {
+                                engine.status = note;
+                            }
+                        }
+                        Err(e) => {
+                            engine.status = format!("{e:#}");
+                            if let Some(token) = review_token {
+                                engine.review_error =
+                                    Some(json!({"token":token,"message":engine.status}));
+                            }
+                            if saving {
+                                engine.settings_error.clone_from(&engine.status);
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+            }
+            next = commands.try_recv().ok();
         }
         engine.tick();
         if changed || last_publish.elapsed() >= Duration::from_secs(1) {

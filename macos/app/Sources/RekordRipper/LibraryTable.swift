@@ -1,67 +1,109 @@
 import AppKit
 import SwiftUI
 
+struct TableTrack: Identifiable {
+    let position: Int
+    let track: Track
+
+    var id: Track.ID { track.id }
+    var title: String { track.title }
+    var artist: String { track.artist }
+    var bpmValue: Double { track.bpmValue }
+    var key: String { track.key }
+    var lengthSort: Int64 { track.lengthSort }
+    var sourceText: String { track.sourceText }
+    var cueCount: Int64 { track.cueCount }
+}
+
+struct SavedSort: Codable, Equatable {
+    let column: String
+    let forward: Bool
+
+    init(column: String, order: SortOrder) {
+        self.column = column
+        self.forward = order == .forward
+    }
+
+    var sortOrder: SortOrder { forward ? .forward : .reverse }
+
+    init?(track comparator: KeyPathComparator<TableTrack>) {
+        let col: String
+        switch comparator.keyPath {
+        case \TableTrack.position: col = "position"
+        case \TableTrack.title: col = "title"
+        case \TableTrack.artist: col = "artist"
+        case \TableTrack.bpmValue: col = "bpm"
+        case \TableTrack.key: col = "key"
+        case \TableTrack.lengthSort: col = "time"
+        case \TableTrack.sourceText: col = "source"
+        case \TableTrack.cueCount: col = "cues"
+        default: return nil
+        }
+        self.init(column: col, order: comparator.order)
+    }
+
+    var trackComparator: KeyPathComparator<TableTrack>? {
+        switch column {
+        case "position": KeyPathComparator(\TableTrack.position, order: sortOrder)
+        case "title": KeyPathComparator(\TableTrack.title, order: sortOrder)
+        case "artist": KeyPathComparator(\TableTrack.artist, order: sortOrder)
+        case "bpm": KeyPathComparator(\TableTrack.bpmValue, order: sortOrder)
+        case "key": KeyPathComparator(\TableTrack.key, order: sortOrder)
+        case "time": KeyPathComparator(\TableTrack.lengthSort, order: sortOrder)
+        case "source": KeyPathComparator(\TableTrack.sourceText, order: sortOrder)
+        case "cues": KeyPathComparator(\TableTrack.cueCount, order: sortOrder)
+        default: nil
+        }
+    }
+}
+
 struct LibraryTable: View {
     @Environment(SessionModel.self) private var model
-    @State private var sortOrder: [KeyPathComparator<Track>] = []
 
     var body: some View {
+        Group {
+            if model.activePlaylistID != nil {
+                table {
+                    TableColumn("#", value: \.position) { row in
+                        Text("\(row.position)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .width(min: 32, ideal: 40, max: 56)
+                    commonColumns
+                }
+            } else {
+                table {
+                    commonColumns
+                }
+            }
+        }
+        .overlay {
+            if rows.isEmpty, !model.tracks.isEmpty {
+                let query = model.scope == .discovery ? model.discovery.query : model.query
+                if !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else if !model.defaultFilter.isEmpty {
+                    ContentUnavailableView("No Matching Tracks", systemImage: "line.3.horizontal.decrease.circle")
+                }
+            }
+        }
+        .background(FixedRowHeight(rows: rows.count))
+        .onDeleteCommand(perform: model.editablePlaylist == nil ? nil : {
+            model.removeFromPlaylist(model.selection)
+        })
+    }
+
+    private func table<C: TableColumnContent<TableTrack, KeyPathComparator<TableTrack>>>(
+        @TableColumnBuilder<TableTrack, KeyPathComparator<TableTrack>> columns: () -> C
+    ) -> some View {
         @Bindable var model = model
-        Table(of: Track.self, selection: $model.selection, sortOrder: $sortOrder) {
-            TableColumn("") { t in
-                ArtworkView(path: t.artworkPath, size: 20)
-            }
-            .width(24)
-            TableColumn("Title", value: \.title) { t in
-                HStack(spacing: 4) {
-                    if t.missing {
-                        Image(systemName: "exclamationmark.circle")
-                            .foregroundStyle(.orange)
-                            .help("File missing")
-                    }
-                    Text(t.displayTitle)
-                        .foregroundStyle(t.missing ? .secondary : .primary)
-                }
-            }
-            .width(min: 160, ideal: 280)
-            TableColumn("Artist", value: \.artist)
-                .width(min: 100, ideal: 180)
-            TableColumn("BPM", value: \.bpmValue) { t in
-                Text(t.bpmText)
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(56)
-            TableColumn("Key", value: \.key)
-                .width(40)
-            TableColumn("Time", value: \.lengthSort) { t in
-                Text(t.lengthText)
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(48)
-            TableColumn("Source", value: \.sourceText) { t in
-                SourceBadge(track: t)
-            }
-            .width(min: 64, ideal: 90)
-            TableColumn("Cues", value: \.cueCount) { t in
-                HStack(spacing: 2) {
-                    Text(t.cueCount > 0 ? "\(t.cueCount)" : "—").monospacedDigit()
-                    if t.locked {
-                        Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .width(48)
-            TableColumn("Upgrade") { t in
-                UpgradeCell(upgrade: model.upgrade(for: t.id))
-            }
-            .width(min: 120, ideal: 220)
-        } rows: {
-            ForEach(rows) { t in
-                TableRow(t)
-                    .draggable(TrackDrop.prefix + t.id)
-                    .dropDestination(for: TrackDrop.self) { model.drop($0, on: t.id) }
+        return Table(of: TableTrack.self, selection: $model.selection, sortOrder: $model.activeSortOrder, columns: columns) {
+            ForEach(rows) { row in
+                TableRow(row)
+                    .draggable(TrackDrop.prefix + row.id)
+                    .dropDestination(for: TrackDrop.self) { model.drop($0, on: row.id) }
             }
         }
         .contextMenu(forSelectionType: Track.ID.self) { ids in
@@ -81,33 +123,84 @@ struct LibraryTable: View {
                 Button("Copy Artist and Title") { model.copy(ids, .both) }
                 Button("Copy Title") { model.copy(ids, .title) }
                 Button("Copy Artist") { model.copy(ids, .artist) }
+                if model.scope == .discovery, let state = model.discovery.state {
+                    let discoveryRows = model.discovery.rows(forTrackIDs: ids)
+                    if !discoveryRows.isEmpty {
+                        Divider()
+                        DiscoveryReviewMenuContent(model: model.discovery, rows: discoveryRows, state: state, includeLinks: false)
+                    }
+                }
             }
         } primaryAction: { _ in
             model.inspectorShown = true
         }
-        .overlay {
-            if rows.isEmpty, !model.tracks.isEmpty {
-                let query = model.scope == .discovery ? model.discovery.query : model.query
-                if !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                } else if !model.defaultFilter.isEmpty {
-                    ContentUnavailableView("No Matching Tracks", systemImage: "line.3.horizontal.decrease.circle")
+    }
+
+    @TableColumnBuilder<TableTrack, KeyPathComparator<TableTrack>>
+    private var commonColumns: some TableColumnContent<TableTrack, KeyPathComparator<TableTrack>> {
+        TableColumn("") { row in
+            ArtworkView(path: row.track.artworkPath, size: 20)
+        }
+        .width(24)
+        TableColumn("Title", value: \.title) { row in
+            let t = row.track
+            HStack(spacing: 4) {
+                if t.missing {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
+                        .help("File missing")
+                }
+                Text(t.displayTitle)
+                    .foregroundStyle(t.missing ? .secondary : .primary)
+            }
+        }
+        .width(min: 160, ideal: 280)
+        TableColumn("Artist", value: \.artist)
+            .width(min: 100, ideal: 180)
+        TableColumn("BPM", value: \.bpmValue) { row in
+            Text(row.track.bpmText)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(56)
+        TableColumn("Key", value: \.key)
+            .width(40)
+        TableColumn("Time", value: \.lengthSort) { row in
+            Text(row.track.lengthText)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(48)
+        TableColumn("Source", value: \.sourceText) { row in
+            SourceBadge(track: row.track)
+        }
+        .width(min: 64, ideal: 90)
+        TableColumn("Cues", value: \.cueCount) { row in
+            let t = row.track
+            HStack(spacing: 2) {
+                Text(t.cueCount > 0 ? "\(t.cueCount)" : "—").monospacedDigit()
+                if t.locked {
+                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }
-        .background(FixedRowHeight(rows: rows.count))
-        .onDeleteCommand(perform: model.editablePlaylist == nil ? nil : {
-            model.removeFromPlaylist(model.selection)
-        })
-        .onChange(of: sortOrder) { model.tableSorted = !sortOrder.isEmpty }
-        // A playlist opens in its own order, which is the one moves act on.
-        .onChange(of: model.scope) {
-            if case .playlist = model.scope { sortOrder = [] }
+        .width(48)
+        TableColumn("Upgrade") { row in
+            UpgradeCell(upgrade: model.upgrade(for: row.id))
         }
+        .width(min: 120, ideal: 220)
     }
 
-    private var rows: [Track] {
-        sortOrder.isEmpty ? model.visibleTracks : model.visibleTracks.sorted(using: sortOrder)
+    private var rows: [TableTrack] {
+        let numbered = model.visibleTracks.enumerated().map { TableTrack(position: $0 + 1, track: $1) }
+        let order = model.activeSortOrder
+        if order.isEmpty || order == [KeyPathComparator(\TableTrack.position, order: .forward)] {
+            return numbered
+        }
+        if order == [KeyPathComparator(\TableTrack.position, order: .reverse)] {
+            return Array(numbered.reversed())
+        }
+        return numbered.sorted(using: order)
     }
 }
 

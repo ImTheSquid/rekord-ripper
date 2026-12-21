@@ -34,6 +34,7 @@ final class SessionModel {
     var scope = Scope.library { didSet { if scope != oldValue { kick() } } }
     var query = "" { didSet { if query != oldValue { kick() } } }
     private var defaultFilters: [String: String] = [:]
+    private var savedSorts: [String: [SavedSort]] = [:]
     private var librarySelection = Set<Track.ID>()
     // Filed uses library IDs in the table, but keeps Discovery keys for review actions.
     var selection: Set<Track.ID> {
@@ -59,8 +60,11 @@ final class SessionModel {
             kick()
         }
     }
-    /// Set by the table, which owns its sort order.
-    var tableSorted = false
+    /// True when the active table is sorted away from native order.
+    var tableSorted: Bool {
+        guard let saved = savedSorts[sortScopeKey], !saved.isEmpty else { return false }
+        return !(activePlaylistID != nil && saved == [SavedSort(column: "position", order: .forward)])
+    }
     private(set) var inspection: Inspection?
 
     // Session state.
@@ -126,6 +130,10 @@ final class SessionModel {
         let defaults = UserDefaults.standard
         Self.adoptPreferences(from: "com.github.imthesquid.rekord-ripper", into: defaults)
         defaultFilters = defaults.dictionary(forKey: "collectionDefaultFilters") as? [String: String] ?? [:]
+        if let data = defaults.data(forKey: "tableSortOrders"),
+           let decoded = try? JSONDecoder().decode([String: [SavedSort]].self, from: data) {
+            savedSorts = decoded
+        }
         setAutoAdvance(defaults.object(forKey: "autoAdvance") as? Bool ?? true)
         if defaults.object(forKey: "replaceCues") != nil {
             setCopyOptions(replace: defaults.bool(forKey: "replaceCues"), lock: defaults.bool(forKey: "lockAfterCopy"))
@@ -325,6 +333,40 @@ final class SessionModel {
     var editablePlaylist: PlaylistNode? {
         guard case let .playlist(id) = scope, let node = playlist(id), node.editable else { return nil }
         return node
+    }
+
+    var activePlaylistID: String? {
+        if case let .playlist(id) = scope { return id }
+        return nil
+    }
+
+    var sortScopeKey: String {
+        switch scope {
+        case let .collection(code): "collection:\(code)"
+        case let .playlist(id): "playlist:\(id)"
+        case .discovery: "discovery:filed"
+        }
+    }
+
+    var activeSortOrder: [KeyPathComparator<TableTrack>] {
+        get {
+            if let saved = savedSorts[sortScopeKey] {
+                let comparators = saved.compactMap(\.trackComparator)
+                if !comparators.isEmpty { return comparators }
+            }
+            return activePlaylistID != nil ? [KeyPathComparator(\TableTrack.position, order: .forward)] : []
+        }
+        set {
+            let encoded = newValue.compactMap(SavedSort.init(track:))
+            if encoded.isEmpty || (activePlaylistID != nil && encoded == [SavedSort(column: "position", order: .forward)]) {
+                savedSorts.removeValue(forKey: sortScopeKey)
+            } else {
+                savedSorts[sortScopeKey] = encoded
+            }
+            if let data = try? JSONEncoder().encode(savedSorts) {
+                UserDefaults.standard.set(data, forKey: "tableSortOrders")
+            }
+        }
     }
 
     /// Moves act on the playlist's own order, so the table must show all of it, unsorted.

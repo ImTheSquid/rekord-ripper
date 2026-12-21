@@ -9,9 +9,107 @@ final class DiscoveryModel {
     @ObservationIgnored private var previous = ""
     private(set) var state: DiscoverySnapshot?
     private(set) var error = ""
+    struct BatchSelection: Identifiable {
+        let id = UUID()
+        let ids: [Int64]
+    }
+
     var group = "Wanted" { didSet { if group != oldValue { selectedKeys = [] } } }
     var query = ""
     var selectedKeys: Set<String> = []
+    var showAdd = false
+    var cartReview: [DiscoverySnapshot.Job] = []
+    var showLiveConfirmation = false
+    var batch: BatchSelection?
+    private var savedSorts: [String: [SavedSort]] = [:]
+
+    var activeSortOrder: [KeyPathComparator<DiscoverySnapshot.Row>] {
+        get { (savedSorts[group] ?? []).compactMap(Self.rowComparator) }
+        set {
+            let encoded = newValue.compactMap(Self.savedSort)
+            if encoded.isEmpty {
+                savedSorts.removeValue(forKey: group)
+            } else {
+                savedSorts[group] = encoded
+            }
+            if let data = try? JSONEncoder().encode(savedSorts) {
+                UserDefaults.standard.set(data, forKey: "discoverySortOrders")
+            }
+        }
+    }
+
+    var sortedRows: [DiscoverySnapshot.Row] {
+        let order = activeSortOrder
+        return order.isEmpty ? visibleRows : visibleRows.sorted(using: order)
+    }
+
+    private static func savedSort(_ comparator: KeyPathComparator<DiscoverySnapshot.Row>) -> SavedSort? {
+        switch comparator.keyPath {
+        case \DiscoverySnapshot.Row.title: SavedSort(column: "title", order: comparator.order)
+        case \DiscoverySnapshot.Row.status: SavedSort(column: "status", order: comparator.order)
+        default: nil
+        }
+    }
+
+    private static func rowComparator(_ saved: SavedSort) -> KeyPathComparator<DiscoverySnapshot.Row>? {
+        switch saved.column {
+        case "title": KeyPathComparator(\DiscoverySnapshot.Row.title, order: saved.sortOrder)
+        case "status": KeyPathComparator(\DiscoverySnapshot.Row.status, order: saved.sortOrder)
+        default: nil
+        }
+    }
+
+    func rows(for keys: Set<String>) -> [DiscoverySnapshot.Row] {
+        visibleRows.filter { keys.contains($0.key) }
+    }
+
+    func rows(forTrackIDs ids: Set<Track.ID>) -> [DiscoverySnapshot.Row] {
+        visibleRows.filter { row in row.trackID.map(ids.contains) ?? false }
+    }
+
+    func reviewBatch(_ ids: [Int64]) {
+        guard !ids.isEmpty else { return }
+        batch = BatchSelection(ids: ids)
+    }
+
+    func toggleExclude(_ rows: [DiscoverySnapshot.Row]) {
+        guard !rows.isEmpty else { return }
+        selectedKeys.subtract(rows.map(\.key))
+        for row in rows {
+            send("exclude", ["key": row.key])
+        }
+    }
+
+    func refreshOffers(_ rows: [DiscoverySnapshot.Row]) {
+        var seen = Set<Int64>()
+        for id in rows.compactMap(\.requestID) where seen.insert(id).inserted {
+            send("refresh_offers", ["id": id])
+        }
+    }
+
+    func dismissMatches(_ rows: [DiscoverySnapshot.Row]) {
+        for row in rows where row.has_match {
+            send("dismiss_match", ["key": row.key])
+        }
+    }
+
+    func toggleManual(_ rows: [DiscoverySnapshot.Row], toManual: Bool, state: DiscoverySnapshot) {
+        let jobsByID = Dictionary(uniqueKeysWithValues: state.jobs.map { ($0.id, $0) })
+        var seen = Set<Int64>()
+        for id in rows.compactMap(\.requestID) where seen.insert(id).inserted {
+            guard let job = jobsByID[id] else { continue }
+            let eligible = toManual ? job.state == "pick" : ["skip", "review", "failed"].contains(job.state)
+            if eligible {
+                send("manual", ["id": id])
+            }
+        }
+    }
+
+    func approveFiling(_ rows: [DiscoverySnapshot.Row]) {
+        for row in rows where row.group == "Downloaded" {
+            send("review_file", ["key": row.key])
+        }
+    }
 
     var wantedCount: Int {
         state?.rows.lazy.filter { $0.group == "Wanted" }.count ?? 0
@@ -25,6 +123,10 @@ final class DiscoveryModel {
     }
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: "discoverySortOrders"),
+           let decoded = try? JSONDecoder().decode([String: [SavedSort]].self, from: data) {
+            savedSorts = decoded
+        }
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 self?.refresh()
@@ -203,9 +305,6 @@ struct DiscoveryView: View {
     let model: DiscoveryModel
     @Environment(SessionModel.self) private var session
     @Environment(\.openSettings) private var openSettings
-    @State private var showAdd = false
-    @State private var cartReview: [DiscoverySnapshot.Job] = []
-    @State private var showLiveConfirmation = false
 
     var body: some View {
         @Bindable var model = model
@@ -215,11 +314,19 @@ struct DiscoveryView: View {
                     if model.group == "Filed" {
                         LibraryTable()
                     } else {
-                        Table(model.visibleRows, selection: $model.selectedKeys) {
+                        Table(model.sortedRows, selection: $model.selectedKeys, sortOrder: $model.activeSortOrder) {
                             TableColumn("Track or Release", value: \.title)
                                 .width(min: 150, ideal: 300)
                             TableColumn("Status", value: \.status)
                                 .width(min: 65, ideal: 112)
+                        }
+                        .contextMenu(forSelectionType: String.self) { keys in
+                            let rows = model.rows(for: keys)
+                            if !rows.isEmpty {
+                                DiscoveryReviewMenuContent(model: model, rows: rows, state: state, includeLinks: true)
+                            }
+                        } primaryAction: { _ in
+                            session.inspectorShown = true
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -242,26 +349,18 @@ struct DiscoveryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .toolbar {
-            if let state = model.state, state.configured {
-                ToolbarItem(placement: .principal) { groupPicker }
-                ToolbarItem(placement: .primaryAction) { liveButton(state) }
-                ToolbarItem(placement: .primaryAction) { actionsMenu(state) }
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed, placement: .primaryAction)
-                }
-            }
-            WindowActions()
-        }
-        .sheet(isPresented: $showAdd) {
+        .sheet(isPresented: $model.showAdd) {
             AddMusicLinks { model.enqueue("add", ["links": $0]) }
         }
-        .sheet(isPresented: Binding(get: { !cartReview.isEmpty }, set: { if !$0 { cartReview = [] } })) {
+        .sheet(item: $model.batch) { selection in
+            DiscoveryBatch(model: model, ids: selection.ids)
+        }
+        .sheet(isPresented: Binding(get: { !model.cartReview.isEmpty }, set: { if !$0 { model.cartReview = [] } })) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Add Approved Releases to Bandcamp").font(.title2.bold())
                 Text("Owned and in-cart items are skipped. Checkout stays on Bandcamp.")
                     .foregroundStyle(.secondary)
-                List(cartReview) { job in
+                List(model.cartReview) { job in
                     HStack {
                         Text(job.name).lineLimit(2)
                         Spacer()
@@ -270,10 +369,10 @@ struct DiscoveryView: View {
                 }
                 HStack {
                     Spacer()
-                    Button("Cancel", role: .cancel) { cartReview = [] }
+                    Button("Cancel", role: .cancel) { model.cartReview = [] }
                     CartActionButton {
-                        model.send("add_to_cart", ["items": cartReview.compactMap { $0.cart_item?.fields }])
-                        cartReview = []
+                        model.send("add_to_cart", ["items": model.cartReview.compactMap { $0.cart_item?.fields }])
+                        model.cartReview = []
                     }
                     .disabled(model.state?.live != true || model.state?.cart_busy != false)
                 }
@@ -281,12 +380,34 @@ struct DiscoveryView: View {
             .padding(20)
             .frame(width: 540, height: 360)
         }
-        .confirmationDialog("Enable Live Discovery?", isPresented: $showLiveConfirmation, titleVisibility: .visible) {
+        .confirmationDialog("Enable Live Discovery?", isPresented: $model.showLiveConfirmation, titleVisibility: .visible) {
             Button("Enable Live") { model.send("set_live", ["enabled": true]) }
         } message: {
             Text("Moves downloads, files tracks, and trashes verified ZIPs and expired backups"
                  + (model.state?.settings.link_inbox == nil ? "" : " and imported inbox .txt files")
                  + ". Persists across launches.")
+        }
+    }
+
+    private func showSettings() {
+        session.settingsTab = .discovery
+        openSettings()
+    }
+}
+
+struct DiscoveryToolbar: ToolbarContent {
+    let model: DiscoveryModel
+    @Environment(SessionModel.self) private var session
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some ToolbarContent {
+        if let state = model.state, state.configured {
+            ToolbarItem(placement: .principal) { groupPicker }
+            ToolbarItem(placement: .primaryAction) { liveButton(state) }
+            ToolbarItem(placement: .primaryAction) { actionsMenu(state) }
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
         }
     }
 
@@ -309,7 +430,7 @@ struct DiscoveryView: View {
         let action = state.live ? "Return to Preview" : "Enable Live"
         return Button {
             if state.live { model.returnToPreview() }
-            else { showLiveConfirmation = true }
+            else { model.showLiveConfirmation = true }
         } label: {
             Label(action, systemImage: state.live ? "stop.fill" : "antenna.radiowaves.left.and.right")
         }
@@ -318,7 +439,7 @@ struct DiscoveryView: View {
 
     private func actionsMenu(_ state: DiscoverySnapshot) -> some View {
         Menu {
-            Button("Add Music Links…") { showAdd = true }
+            Button("Add Music Links…") { model.showAdd = true }
             Button("Sync Sources") { model.send("sync", ["older": false]) }
             Button("Load Older SoundCloud Likes") { model.send("sync", ["older": true]) }.disabled(state.settings.soundcloud == nil)
             Button("Load All Public SoundCloud Likes") { model.send("sync_all") }.disabled(state.settings.soundcloud == nil)
@@ -326,7 +447,7 @@ struct DiscoveryView: View {
             Button(state.paused ? "Resume Downloads" : "Pause Downloads") { model.send("pause") }
                 .disabled(!state.live)
             Button("Add Approved Releases to Cart…") {
-                cartReview = state.jobs.filter { $0.cart_item != nil }
+                model.cartReview = state.jobs.filter { $0.cart_item != nil }
             }
             .disabled(!state.live || state.cart_busy || !state.jobs.contains { $0.cart_item != nil })
             Link("Open Bandcamp Cart", destination: URL(string: "https://bandcamp.com/cart")!)
@@ -344,11 +465,6 @@ struct DiscoveryView: View {
 struct DiscoveryInspector: View {
     @Environment(SessionModel.self) private var session
     let model: DiscoveryModel
-    private struct BatchSelection: Identifiable {
-        let id = UUID()
-        let ids: [Int64]
-    }
-    @State private var batch: BatchSelection?
 
     var body: some View {
         Group {
@@ -357,9 +473,6 @@ struct DiscoveryInspector: View {
             } else {
                 ContentUnavailableView("No Selection", systemImage: "binoculars")
             }
-        }
-        .sheet(item: $batch) { selection in
-            DiscoveryBatch(model: model, ids: selection.ids)
         }
     }
 
@@ -386,7 +499,7 @@ struct DiscoveryInspector: View {
     private func reviewAllButton(_ state: DiscoverySnapshot) -> some View {
         if model.group == "Wanted" {
             Button("Review All…") {
-                reviewBatch(state.rows.filter { $0.group == "Wanted" }.compactMap(\.requestID))
+                model.reviewBatch(state.rows.filter { $0.group == "Wanted" }.compactMap(\.requestID))
             }
         }
     }
@@ -405,15 +518,16 @@ struct DiscoveryInspector: View {
                     }
                     if let source = row.source { Text(source).font(.caption).foregroundStyle(.secondary) }
                     if let detail = row.detail { Text(detail).foregroundStyle(.secondary) }
-                    DiscoveryRowActions(model: model, row: row, state: state)
+                    DiscoveryRowActions(model: model, rows: rows, state: state)
                     if let track = filedTrack {
                         BetterCopiesSection(track: track)
                     }
                 } else if !rows.isEmpty {
                     Text("\(rows.count) selected").font(.headline)
+                    DiscoveryRowActions(model: model, rows: rows, state: state)
                 }
                 if !ids.isEmpty && model.group == "Wanted" {
-                    Button(ids.count == 1 ? "Review Acquisition…" : "Review Selected Batch…") { reviewBatch(ids) }
+                    Button(ids.count == 1 ? "Review Acquisition…" : "Review Selected Batch…") { model.reviewBatch(ids) }
                 }
                 reviewAllButton(state)
                 if !archives.isEmpty {
@@ -440,62 +554,131 @@ struct DiscoveryInspector: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-
-    private func reviewBatch(_ ids: [Int64]) {
-        batch = BatchSelection(ids: ids)
-    }
 }
 
 private struct DiscoveryRowActions: View {
     let model: DiscoveryModel
-    let row: DiscoverySnapshot.Row
+    let rows: [DiscoverySnapshot.Row]
     let state: DiscoverySnapshot
-    @State private var prompt = "Edit Search Title"
-    @State private var showPrompt = false
-    @State private var input = ""
 
     var body: some View {
-        HStack {
-            if let url = row.url.flatMap(URL.init(string:)) { Link("Open Original", destination: url) }
-            if let path = row.path {
-                Button("Reveal File") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
-            }
-            if let job = state.jobs.first(where: { $0.id == row.requestID }), let offer = job.offer {
-                Text(offer).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        if rows.count == 1, let row = rows.first {
+            HStack {
+                if let url = row.url.flatMap(URL.init(string:)) { Link("Open Original", destination: url) }
+                if let path = row.path {
+                    Button("Reveal File") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+                }
+                if let job = state.jobs.first(where: { $0.id == row.requestID }), let offer = job.offer {
+                    Text(offer).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
         }
         Menu("Review Actions") {
-            if let id = row.requestID {
-                Button("Refresh Offers") { model.send("refresh_offers", ["id": id]) }
-                Button("Edit Search Title…") { input = row.title; prompt = "Edit Search Title"; showPrompt = true }
-                Button("Match Local File…") { input = ""; prompt = "Match Local File"; showPrompt = true }
-                if row.has_match {
-                    Button("Dismiss Candidate") { model.send("dismiss_match", ["key": row.key]) }
+            DiscoveryReviewMenuContent(model: model, rows: rows, state: state, includeLinks: false)
+        }
+    }
+}
+
+struct DiscoveryReviewMenuContent: View {
+    let model: DiscoveryModel
+    let rows: [DiscoverySnapshot.Row]
+    let state: DiscoverySnapshot
+    let includeLinks: Bool
+
+    var body: some View {
+        let ids = rows.compactMap(\.requestID)
+        let matchRows = rows.filter(\.has_match)
+        let jobsByID = Dictionary(uniqueKeysWithValues: state.jobs.map { ($0.id, $0) })
+        let pickRows = rows.filter { $0.requestID.flatMap { jobsByID[$0]?.state } == "pick" }
+        let nonPickRows = rows.filter {
+            $0.requestID.flatMap { jobsByID[$0]?.state }.map { ["skip", "review", "failed"].contains($0) } == true
+        }
+        let filingRows = state.live ? rows.filter { $0.group == "Downloaded" } : []
+        let allExcluded = rows.allSatisfy { $0.group == "Excluded" }
+
+        if includeLinks {
+            if !ids.isEmpty && model.group == "Wanted" {
+                Button(ids.count == 1 ? "Review Acquisition…" : "Review Selected Batch…") {
+                    model.reviewBatch(ids)
                 }
-                if let job = state.jobs.first(where: { $0.id == id }),
-                   ["skip", "pick", "review", "failed"].contains(job.state) {
-                    Button(job.state == "pick" ? "Mark Manual Only" : "Include in Batch") {
-                        model.send("manual", ["id": id])
+                Divider()
+            }
+            if rows.count == 1, let row = rows.first {
+                let url = row.url.flatMap(URL.init(string:))
+                if let url {
+                    Button("Open Original") { NSWorkspace.shared.open(url) }
+                }
+                if let path = row.path {
+                    Button("Reveal File") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                     }
                 }
-            }
-            if state.live && row.group == "Downloaded" {
-                Button("Approve Filing") { model.send("review_file", ["key": row.key]) }
-            }
-            Button(row.group == "Excluded" ? "Restore Discovery" : "Exclude") {
-                model.send("exclude", ["key": row.key])
+                if url != nil || row.path != nil { Divider() }
             }
         }
-        .alert(prompt, isPresented: $showPrompt) {
-            TextField(prompt == "Match Local File" ? "Unique part of the file path" : "Search title", text: $input)
-            Button("Save") {
-                if let id = row.requestID {
-                    if prompt == "Match Local File" { model.send("match", ["id": id, "path": input]) }
-                    else { model.send("edit", ["id": id, "title": input]) }
+        if !ids.isEmpty {
+            Button(ids.count == 1 ? "Refresh Offers" : "Refresh Offers (\(ids.count))") {
+                model.refreshOffers(rows)
+            }
+        }
+        if rows.count == 1, let row = rows.first, let id = row.requestID {
+            Button("Edit Search Title…") {
+                promptDiscoveryField(title: "Edit Search Title", placeholder: "Search title", initial: row.title) {
+                    model.send("edit", ["id": id, "title": $0])
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Match Local File…") {
+                promptDiscoveryField(title: "Match Local File", placeholder: "Unique part of the file path", initial: "") {
+                    model.send("match", ["id": id, "path": $0])
+                }
+            }
         }
+        if !matchRows.isEmpty {
+            Button(matchRows.count == 1 ? "Dismiss Candidate" : "Dismiss \(matchRows.count) Candidates") {
+                model.dismissMatches(matchRows)
+            }
+        }
+        if !pickRows.isEmpty {
+            Button(pickRows.count == 1 ? "Mark Manual Only" : "Mark \(pickRows.count) Manual Only") {
+                model.toggleManual(pickRows, toManual: true, state: state)
+            }
+        }
+        if !nonPickRows.isEmpty {
+            Button(nonPickRows.count == 1 ? "Include in Batch" : "Include \(nonPickRows.count) in Batch") {
+                model.toggleManual(nonPickRows, toManual: false, state: state)
+            }
+        }
+        if !filingRows.isEmpty {
+            Button(filingRows.count == 1 ? "Approve Filing" : "Approve Filing (\(filingRows.count))") {
+                model.approveFiling(filingRows)
+            }
+        }
+        if !rows.isEmpty {
+            if !ids.isEmpty || !matchRows.isEmpty || !pickRows.isEmpty || !nonPickRows.isEmpty || !filingRows.isEmpty {
+                Divider()
+            }
+            Button(allExcluded
+                   ? (rows.count == 1 ? "Restore Discovery" : "Restore \(rows.count) Items")
+                   : (rows.count == 1 ? "Exclude" : "Exclude \(rows.count) Items")) {
+                model.toggleExclude(rows)
+            }
+        }
+    }
+}
+
+@MainActor
+private func promptDiscoveryField(title: String, placeholder: String, initial: String, save: (String) -> Void) {
+    let alert = NSAlert()
+    alert.messageText = title
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+    field.placeholderString = placeholder
+    field.stringValue = initial
+    alert.accessoryView = field
+    alert.window.initialFirstResponder = field
+    alert.addButton(withTitle: "Save")
+    alert.addButton(withTitle: "Cancel")
+    if alert.runModal() == .alertFirstButtonReturn {
+        save(field.stringValue)
     }
 }
 

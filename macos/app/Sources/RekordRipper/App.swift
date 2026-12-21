@@ -91,50 +91,50 @@ struct MainView: View {
                 }
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
             }
+            .searchable(text: Binding(
+                get: { model.scope == .discovery ? model.discovery.query : model.query },
+                set: { if model.scope == .discovery { model.discovery.query = $0 } else { model.query = $0 } }
+            ), placement: .toolbar, prompt: "Search")
+            .searchSuggestions {
+                if model.scope != .discovery {
+                    ForEach(SearchHint.completing(model.query), id: \.self) { hint in
+                        Text(hint.term).searchCompletion(hint.query)
+                    }
+                }
+            }
+            .toolbar {
+                if model.scope == .discovery {
+                    DiscoveryToolbar(model: model.discovery)
+                } else {
+                    if case let .collection(code) = model.scope {
+                        ToolbarItem {
+                            Button {
+                                promptDefaultFilter(model, code: code, title: title)
+                            } label: {
+                                Label("Default Filter", systemImage: model.defaultFilter.isEmpty
+                                      ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                            }
+                            .help(model.defaultFilter.isEmpty ? "Set Default Filter"
+                                  : "Default filter: \(model.defaultFilter)")
+                        }
+                    }
+                    ToolbarItem {
+                        Button {
+                            confirmDeleteTracks(model, model.selection)
+                        } label: {
+                            Label("Delete Tracks from Library", systemImage: "trash")
+                        }
+                        .help("Delete Selected Tracks from Library")
+                        .disabled(!model.visibleTracks.contains { model.selection.contains($0.id) })
+                    }
+                }
+                WindowActions()
+            }
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
         .onChange(of: model.discovery.state?.cart_completed ?? 0) { previous, completed in
             if completed > previous { model.activityShown = true }
-        }
-        .searchable(text: Binding(
-            get: { model.scope == .discovery ? model.discovery.query : model.query },
-            set: { if model.scope == .discovery { model.discovery.query = $0 } else { model.query = $0 } }
-        ), placement: .toolbar, prompt: "Search")
-        .searchSuggestions {
-            if model.scope != .discovery {
-                ForEach(SearchHint.completing(model.query), id: \.self) { hint in
-                    Text(hint.term).searchCompletion(hint.query)
-                }
-            }
-        }
-        .toolbar {
-            ToolbarItem {
-                if case let .collection(code) = model.scope {
-                    Button {
-                        promptDefaultFilter(model, code: code, title: title)
-                    } label: {
-                        Label("Default Filter", systemImage: model.defaultFilter.isEmpty
-                              ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                    }
-                    .help(model.defaultFilter.isEmpty ? "Set Default Filter"
-                          : "Default filter: \(model.defaultFilter)")
-                }
-            }
-            ToolbarItem {
-                if model.scope != .discovery {
-                    Button {
-                        confirmDeleteTracks(model, model.selection)
-                    } label: {
-                        Label("Delete Tracks from Library", systemImage: "trash")
-                    }
-                    .help("Delete Selected Tracks from Library")
-                    .disabled(!model.visibleTracks.contains { model.selection.contains($0.id) })
-                }
-            }
-            if model.scope != .discovery {
-                WindowActions()
-            }
         }
         .sheet(item: Binding(get: { model.presentedConfirmation }, set: { if $0 == nil { model.presented = nil } })) {
             ReviewSheet(confirmation: $0)
