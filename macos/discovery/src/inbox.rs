@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{collections::HashSet, time::Duration};
 use url::Url;
 
@@ -230,6 +230,34 @@ impl Inbox {
                     )?
                 {
                     continue;
+                }
+            }
+            if playlist
+                && let Some(sc_id) = &link.soundcloud_id
+                && !link
+                    .url
+                    .starts_with("https://api-v2.soundcloud.com/tracks/")
+            {
+                // If an earlier sync stored an api-v2 stub row while a shared row
+                // already holds the permalink URL, drop the unreferenced stub first.
+                let perm_id: Option<i64> = tx
+                    .query_row("SELECT id FROM inbox WHERE url=?1", [&link.url], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                let stub_id: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM inbox WHERE soundcloud_id=?1 AND url LIKE 'https://api-v2.soundcloud.com/tracks/%'",
+                        [sc_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let (Some(p), Some(s)) = (perm_id, stub_id)
+                    && p != s
+                {
+                    tx.execute("DELETE FROM details WHERE id=?1", [s])?;
+                    tx.execute("DELETE FROM batch WHERE id=?1 AND state NOT IN ('queued','running','saved')", [s])?;
+                    tx.execute("DELETE FROM inbox WHERE id=?1", [s])?;
                 }
             }
             let values = params![link.url, link.title, link.soundcloud_id];

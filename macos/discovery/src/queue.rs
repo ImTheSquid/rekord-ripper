@@ -92,6 +92,12 @@ impl Request {
         self.artist_link()
             .or_else(|| self.offer.as_ref()?.url.as_deref())
     }
+    pub fn loading_metadata(&self) -> bool {
+        self.custom.is_none()
+            && self.meta.is_none()
+            && self.offer.is_none()
+            && (!self.item.liked || !self.item.url.contains("soundcloud.com/"))
+    }
 }
 
 pub fn requests(db: &Inbox) -> Result<Vec<Request>> {
@@ -571,6 +577,8 @@ impl Row {
                     return "Soulseek";
                 }
                 "Check"
+            } else if r.loading_metadata() {
+                "Loading…"
             } else {
                 "Wanted"
             }

@@ -229,8 +229,9 @@ struct DiscoverySnapshot: Decodable {
         let detail: String?
         let path: String?
         let has_match: Bool
+        let loading: Bool
         enum CodingKeys: String, CodingKey {
-            case key, title, status, group, detail, url, path, has_match, source
+            case key, title, status, group, detail, url, path, has_match, source, loading
             case requestID = "id"
             case trackID = "track_id"
             case localTitle = "local_title"
@@ -308,6 +309,7 @@ struct DiscoverySnapshot: Decodable {
     let configured: Bool
     let live: Bool
     let paused: Bool
+    let syncing: Bool
     let status: String
     let library_status: String
     let settings_error: String
@@ -353,14 +355,42 @@ struct DiscoveryView: View {
                     )
                 }
                 if state.configured {
+                    let loadingCount = state.rows.lazy.filter(\.loading).count
+                    if state.syncing || loadingCount > 0 {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(state.syncing
+                                 ? "Syncing SoundCloud sources…"
+                                 : "Loading metadata for \(loadingCount) \(loadingCount == 1 ? "track" : "tracks")…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.bar)
+                        Divider()
+                    }
                     if model.group == "Filed" {
                         LibraryTable()
                     } else {
                         Table(model.sortedRows, selection: $model.selectedKeys, sortOrder: $model.activeSortOrder) {
-                            TableColumn("Track or Release", value: \.title)
-                                .width(min: 150, ideal: 300)
-                            TableColumn("Status", value: \.status)
-                                .width(min: 65, ideal: 112)
+                            TableColumn("Track or Release", value: \.title) { row in
+                                Text(row.title)
+                                    .foregroundStyle(row.loading ? .secondary : .primary)
+                            }
+                            .width(min: 150, ideal: 300)
+                            TableColumn("Status", value: \.status) { row in
+                                if row.loading {
+                                    HStack(spacing: 6) {
+                                        ProgressView().controlSize(.mini)
+                                        Text(row.status).foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    Text(row.status)
+                                }
+                            }
+                            .width(min: 75, ideal: 112)
                         }
                         .contextMenu(forSelectionType: String.self) { keys in
                             let rows = model.rows(for: keys)

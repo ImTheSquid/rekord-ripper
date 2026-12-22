@@ -1043,6 +1043,7 @@ impl Engine {
             "track_id": r.local.as_ref().and_then(|f| f.file.track.as_deref()),
             "local_title": r.local.as_ref().map(|f| f.file.label()),
             "has_match": r.hint.is_some(),
+            "loading": r.request.as_ref().is_some_and(queue::Request::loading_metadata),
         })).collect::<Vec<_>>();
         let offers = self.offers.iter().enumerate().map(|(index, c)| {
             let release = bandcamp::canonical(c.key()).and_then(|url| prices.get(&url));
@@ -1060,6 +1061,7 @@ impl Engine {
         let (cart_status, cart_busy, cart_completed) = self.cart.snapshot();
         Ok(json!({
             "configured":self.configured, "live":self.live, "paused":self.scheduler.paused(),
+            "syncing": self.source_sync.is_some(),
             "status":self.status, "library_status":self.library_status, "settings_error":self.settings_error,
             "error": self.error.as_ref().map(|(id, message)| json!({"id": id, "message": message})),
             "library_error": self.library_error,

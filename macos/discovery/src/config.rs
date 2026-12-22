@@ -167,10 +167,12 @@ pub(crate) fn link_inbox(input: &str, home: &Path) -> Result<Option<PathBuf>> {
 
 pub(crate) fn playlist_url(input: &str) -> Result<String> {
     const HELP: &str =
-        "Enter a public playlist URL like https://soundcloud.com/artist/sets/playlist";
+        "Enter a playlist URL like https://soundcloud.com/artist/sets/playlist";
     let url = url::Url::parse(input).map_err(|_| anyhow::anyhow!(HELP))?;
     let path = url.path().trim_end_matches('/');
     let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+    let valid_path = matches!(parts.as_slice(), [_, "sets", _])
+        || matches!(parts.as_slice(), [_, "sets", _, secret] if secret.starts_with("s-") && secret.len() > 2);
     ensure!(
         matches!(url.scheme(), "http" | "https")
             && matches!(
@@ -181,7 +183,7 @@ pub(crate) fn playlist_url(input: &str) -> Result<String> {
             && url.username().is_empty()
             && url.password().is_none()
             && !path.starts_with("//")
-            && matches!(parts.as_slice(), [_, "sets", _])
+            && valid_path
             && parts.iter().all(|p| !p.is_empty()
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))),

@@ -85,8 +85,9 @@ place and says which line is wrong.
 Open **Discovery** in the sidebar. The badge always shows the full **Wanted**
 count, even while searching or viewing Downloaded, Filed or Excluded.
 In Preview, open **Settings → Discovery** to set folders and an optional
-rekordbox playlist or numbered series prefix. Enter a SoundCloud likes profile, a public playlist
-URL (`https://soundcloud.com/artist/sets/playlist`), or both. Settings save on
+rekordbox playlist or numbered series prefix. Enter a SoundCloud likes profile, a playlist
+URL (`https://soundcloud.com/artist/sets/playlist`, including private playlists when SoundCloud
+cookies are configured in **Settings → Sources**), or both. Settings save on
 Return, when leaving a field, or when choosing a folder. Use **Return to Preview**
 in the same pane to unlock editing while Live is running.
 Discovery checks these sources when they change, at launch and on **Sync Sources**.

@@ -133,6 +133,7 @@ struct MainView: View {
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
+        .frame(minWidth: 720, minHeight: 420)
         .onChange(of: model.discovery.state?.cart_completed ?? 0) { previous, completed in
             if completed > previous { model.activityShown = true }
         }

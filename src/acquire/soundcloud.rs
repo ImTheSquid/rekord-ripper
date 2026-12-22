@@ -137,6 +137,34 @@ impl SoundCloud {
         }
     }
 
+    pub fn from_config(cfg: &crate::config::SoundCloud) -> Self {
+        let yt_dlp = if cfg.yt_dlp_path.trim().is_empty() {
+            "yt-dlp"
+        } else {
+            cfg.yt_dlp_path.trim()
+        };
+        Self::new(
+            yt_dlp,
+            Cookies::from_config(&cfg.cookies_from_browser, &cfg.cookies_file),
+            cfg.extra_args.clone(),
+            Duration::from_secs(30),
+        )
+    }
+
+    /// Build a yt-dlp command carrying the configured binary, cookies, and extra args.
+    pub fn command<I, S>(&self, args: I) -> Result<Command>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.ytdlp(args)
+    }
+
+    /// Fail loudly if yt-dlp logged a SoundCloud cookie error in stderr.
+    pub fn check_cookies(&self, stderr: &[u8]) -> Result<()> {
+        self.audit_cookies(stderr)
+    }
+
     /// Why `cookies_file` cannot be used, if it cannot.
     ///
     /// Checked once at construction: an unusable jar is a configuration mistake,

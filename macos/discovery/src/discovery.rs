@@ -110,6 +110,120 @@ pub fn attach_pages(dir: &Path, links: &mut [Link]) -> Result<()> {
     Ok(())
 }
 
+fn client_id_from_pages(dir: &Path) -> Option<String> {
+    for entry in fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.contains("api-v2.soundcloud.com") {
+            continue;
+        }
+        if let Some((_, rest)) = name.split_once("client_id=") {
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if id.len() >= 8 {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+pub fn soundcloud_oauth_from_jar(path: &str) -> Option<String> {
+    let expanded = rekord_ripper::paths::expand_tilde(path).ok()?;
+    let raw = fs::read_to_string(expanded).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() >= 7
+            && cols[0].trim_start_matches('.').ends_with("soundcloud.com")
+            && cols[5] == "oauth_token"
+            && !cols[6].is_empty()
+        {
+            return Some(cols[6].to_owned());
+        }
+    }
+    None
+}
+
+fn apply_hydrated_tracks(links: &mut [Link], tracks: &[Value]) {
+    let mut by_id = HashMap::new();
+    for track in tracks {
+        if let Some(id) = track["id"].as_u64()
+            && track["title"].is_string()
+        {
+            let permalink = track["permalink_url"]
+                .as_str()
+                .and_then(|u| Link::parse(u).ok())
+                .map(|l| l.url)
+                .filter(|u| u.starts_with("https://soundcloud.com/"));
+            by_id.insert(format!("track:{id}"), (soundcloud(track), permalink));
+        }
+    }
+    for link in links {
+        let Some(key) = link.soundcloud_id.as_deref() else {
+            continue;
+        };
+        if let Some((meta, permalink)) = by_id.remove(key) {
+            if let Some(url) = permalink {
+                link.url = url;
+            }
+            if !meta.title.is_empty() {
+                link.title.clone_from(&meta.title);
+            }
+            link.meta = Some(meta);
+        }
+    }
+}
+
+/// Hydrate ID-only SoundCloud playlist stubs in batches of 50 using the
+/// `client_id` yt-dlp just used, so tracks have real titles, permalinks, and
+/// metadata immediately after sync instead of crawling one-by-one.
+pub fn hydrate_tracks(dir: &Path, links: &mut [Link], oauth_token: Option<&str>) -> Result<()> {
+    let missing: Vec<String> = links
+        .iter()
+        .filter(|l| l.meta.is_none())
+        .filter_map(|l| l.soundcloud_id.as_deref()?.strip_prefix("track:"))
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_owned)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let Some(client_id) = client_id_from_pages(dir) else {
+        return Ok(());
+    };
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .user_agent(rekord_ripper::acquire::http::USER_AGENT)
+        .build()
+        .into();
+    let mut fetched = Vec::new();
+    for chunk in missing.chunks(50) {
+        let ids = chunk.join(",");
+        let url = format!("https://api-v2.soundcloud.com/tracks?ids={ids}&client_id={client_id}");
+        let mut req = agent.get(&url);
+        if let Some(token) = oauth_token {
+            req = req.header("Authorization", &format!("OAuth {token}"));
+        }
+        let mut resp = req
+            .call()
+            .context("Failed to fetch SoundCloud playlist track metadata")?;
+        let batch: Vec<Value> = resp
+            .body_mut()
+            .read_json()
+            .context("Invalid SoundCloud track batch response")?;
+        fetched.extend(batch);
+    }
+    apply_hydrated_tracks(links, &fetched);
+    Ok(())
+}
+
 fn apple(url: &Url) -> Result<Meta> {
     let id = url
         .query_pairs()
@@ -193,26 +307,40 @@ pub fn shared(raw: &str) -> Result<Meta> {
 
 fn extract(raw: &str, sc: bool, store: bool) -> Result<Meta> {
     let pages = tempfile::tempdir()?;
-    let mut cmd = rekord_ripper::media_command("yt-dlp");
-    if sc {
+    let cfg = rekord_ripper::config::Config::load(&rekord_ripper::paths::config_path(None)?)?;
+    let base_args = [
+        "--ignore-config",
+        "--no-cache-dir",
+        "--dump-single-json",
+        "--skip-download",
+        "--flat-playlist",
+        "--no-playlist",
+        "--retries",
+        "1",
+        "--socket-timeout",
+        "10",
+    ];
+    let sc_client = sc.then(|| {
+        rekord_ripper::acquire::soundcloud::SoundCloud::from_config(&cfg.soundcloud)
+    });
+    let mut cmd = if let Some(client) = &sc_client {
+        let mut cmd = client.command(base_args)?;
         cmd.arg("--write-pages").current_dir(pages.path());
+        cmd
+    } else {
+        let yt_dlp = if cfg.soundcloud.yt_dlp_path.trim().is_empty() {
+            "yt-dlp"
+        } else {
+            cfg.soundcloud.yt_dlp_path.trim()
+        };
+        let mut cmd = rekord_ripper::media_command(yt_dlp);
+        cmd.args(base_args);
+        cmd
+    };
+    let result = cmd.args(["--", raw]).output()?;
+    if let Some(client) = &sc_client {
+        client.check_cookies(&result.stderr)?;
     }
-    let result = cmd
-        .args([
-            "--ignore-config",
-            "--no-cache-dir",
-            "--dump-single-json",
-            "--skip-download",
-            "--flat-playlist",
-            "--no-playlist",
-            "--retries",
-            "1",
-            "--socket-timeout",
-            "10",
-            "--",
-            raw,
-        ])
-        .output()?;
     ensure!(
         result.status.success(),
         "Metadata lookup failed; edit search title"
@@ -278,5 +406,51 @@ mod tests {
             901
         );
         assert!(web("file:///abc").is_none());
+    }
+
+    #[test]
+    fn hydrates_soundcloud_playlist_stubs_from_batch_response() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join(
+                "user_sets_mix_https_-_api-v2.soundcloud.com_resolveurl=foo_client_id=AbCdEf123456.dump",
+            ),
+            "{}",
+        )?;
+        assert_eq!(
+            client_id_from_pages(dir.path()).as_deref(),
+            Some("AbCdEf123456")
+        );
+        let jar = dir.path().join("cookies.txt");
+        fs::write(
+            &jar,
+            "# Netscape HTTP Cookie File\n.soundcloud.com\tTRUE\t/\tTRUE\t0\toauth_token\t2-123-abc\n",
+        )?;
+        assert_eq!(
+            soundcloud_oauth_from_jar(jar.to_str().unwrap()).as_deref(),
+            Some("2-123-abc")
+        );
+        let mut links = vec![Link {
+            url: "https://api-v2.soundcloud.com/tracks/2014930707".into(),
+            title: "SoundCloud track 2014930707".into(),
+            soundcloud_id: Some("track:2014930707".into()),
+            meta: None,
+        }];
+        apply_hydrated_tracks(
+            &mut links,
+            &[serde_json::json!({
+                "id": 2014930707_u64,
+                "title": "Knoir - ???",
+                "permalink_url": "https://soundcloud.com/jumpupsupplier/knoir",
+                "full_duration": 180000,
+                "user": {"username": "Jump Up Supplier"}
+            })],
+        );
+        assert_eq!(links[0].url, "https://soundcloud.com/jumpupsupplier/knoir");
+        assert_eq!(links[0].title, "Knoir - ???");
+        let meta = links[0].meta.as_ref().unwrap();
+        assert_eq!(meta.artist, "Jump Up Supplier");
+        assert_eq!(meta.seconds, 180);
+        Ok(())
     }
 }

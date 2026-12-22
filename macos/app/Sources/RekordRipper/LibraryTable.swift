@@ -56,6 +56,7 @@ struct LibraryTable: View {
             savedSorts: model.activeSavedSorts,
             selection: model.selection
         )
+        .frame(minWidth: 200, maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
         .overlay {
             if isEmpty, !model.tracks.isEmpty {
                 let query = model.scope == .discovery ? model.discovery.query : model.query
@@ -85,6 +86,10 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         context.coordinator.makeScrollView()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 600, height: 400))
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -180,12 +185,16 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             table.delegate = self
             tableView = table
 
-            let scroll = NSScrollView()
+            let scroll = TrackScrollView()
             scroll.documentView = table
             scroll.hasVerticalScroller = true
             scroll.hasHorizontalScroller = true
             scroll.autohidesScrollers = true
             scroll.drawsBackground = false
+            scroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
+            scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            scroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
             return scroll
         }
 
@@ -617,6 +626,12 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                 discovery.toggleExclude(rows)
             })
         }
+    }
+}
+
+private final class TrackScrollView: NSScrollView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 }
 

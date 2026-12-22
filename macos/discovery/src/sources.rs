@@ -80,15 +80,25 @@ fn parse_playlist(data: &[u8]) -> Result<Vec<Link>> {
     Ok(links)
 }
 
+fn soundcloud_client() -> Result<(rekord_ripper::acquire::soundcloud::SoundCloud, Option<String>)> {
+    let cfg = rekord_ripper::config::Config::load(&rekord_ripper::paths::config_path(None)?)?;
+    let oauth = (!cfg.soundcloud.cookies_file.trim().is_empty())
+        .then(|| crate::discovery::soundcloud_oauth_from_jar(cfg.soundcloud.cookies_file.trim()))
+        .flatten();
+    Ok((
+        rekord_ripper::acquire::soundcloud::SoundCloud::from_config(&cfg.soundcloud),
+        oauth,
+    ))
+}
+
 fn fetch(
     url: &str,
     end: Option<usize>,
     parse: fn(&[u8]) -> Result<Vec<Link>>,
 ) -> Result<Vec<Link>> {
     let pages = tempfile::tempdir()?;
-    let mut cmd = rekord_ripper::media_command("yt-dlp");
-    cmd.current_dir(pages.path()).arg("--write-pages");
-    cmd.args([
+    let (sc, oauth) = soundcloud_client()?;
+    let mut cmd = sc.command([
         "--ignore-config",
         "--no-cache-dir",
         "--flat-playlist",
@@ -98,7 +108,8 @@ fn fetch(
         "10",
         "--retries",
         "1",
-    ]);
+    ])?;
+    cmd.current_dir(pages.path()).arg("--write-pages");
     if let Some(n) = end {
         cmd.arg("--playlist-end").arg(n.to_string());
     }
@@ -107,6 +118,7 @@ fn fetch(
         .arg(url)
         .output()
         .context("cannot run yt-dlp. Is it on PATH?")?;
+    sc.check_cookies(&out.stderr)?;
     ensure!(
         out.status.success(),
         "{}",
@@ -119,6 +131,7 @@ fn fetch(
     );
     let mut links = parse(&out.stdout)?;
     crate::discovery::attach_pages(pages.path(), &mut links)?;
+    crate::discovery::hydrate_tracks(pages.path(), &mut links, oauth.as_deref())?;
     Ok(links)
 }
 
@@ -444,14 +457,47 @@ mod tests {
         assert!(settings.soundcloud_playlist.is_none());
         let set = playlist_url("https://m.soundcloud.com/dj/sets/new-music/?si=123#tracks")?;
         assert_eq!(set, "https://soundcloud.com/dj/sets/new-music");
+        let secret = playlist_url("https://soundcloud.com/dj/sets/private-mix/s-AbC123/?si=1")?;
+        assert_eq!(secret, "https://soundcloud.com/dj/sets/private-mix/s-AbC123");
         for bad in [
             "https://soundcloud.com/name/track",
             "https://soundcloud.com/name/sets/mix/secret",
+            "https://soundcloud.com/name/sets/mix/s-",
             "https://example.org/a/sets/b",
             "https://me@soundcloud.com/a/sets/b",
         ] {
             assert!(playlist_url(bad).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn soundcloud_client_passes_configured_yt_dlp_cookies_and_extra_args() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let jar = dir.path().join("cookies.txt");
+        fs::write(&jar, ".soundcloud.com\tTRUE\t/\tTRUE\t0\toauth_token\tabc\n")?;
+        let cfg = rekord_ripper::config::SoundCloud {
+            yt_dlp_path: "/opt/homebrew/bin/yt-dlp".into(),
+            cookies_file: jar.to_string_lossy().into_owned(),
+            extra_args: vec!["--force-ipv4".into()],
+            ..Default::default()
+        };
+        let sc = rekord_ripper::acquire::soundcloud::SoundCloud::from_config(&cfg);
+        let cmd = sc.command(["--flat-playlist"])?;
+        assert_eq!(cmd.get_program(), "/opt/homebrew/bin/yt-dlp");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "--flat-playlist",
+                "--cookies",
+                jar.to_string_lossy().as_ref(),
+                "--force-ipv4"
+            ]
+        );
         Ok(())
     }
 
