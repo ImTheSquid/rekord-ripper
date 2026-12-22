@@ -87,16 +87,23 @@ impl Scheduler {
         }
         s
     }
+    #[cfg(test)]
     pub fn tick(&mut self, db: &Inbox, home: &Path) -> Option<String> {
-        if self.preview {
-            return None;
-        }
-        self.advance(db, home)
-            .unwrap_or_else(|e| Some(format!("Downloads · {e:#}")))
+        let (note, error) = self.poll(db, home);
+        error.or(note)
     }
-    fn advance(&mut self, db: &Inbox, home: &Path) -> Result<Option<String>> {
+    pub fn poll(&mut self, db: &Inbox, home: &Path) -> (Option<String>, Option<String>) {
+        if self.preview {
+            return (None, None);
+        }
+        match self.advance(db, home) {
+            Ok(outcome) => outcome,
+            Err(e) => (None, Some(format!("Downloads · {e:#}"))),
+        }
+    }
+    fn advance(&mut self, db: &Inbox, home: &Path) -> Result<(Option<String>, Option<String>)> {
         let mut message = None;
-        let mut warning = None;
+        let mut error = None;
         let finished: Vec<_> = self
             .stopping
             .iter()
@@ -108,7 +115,7 @@ impl Scheduler {
             let note = match result {
                 Ok(Ok(true)) => "Stopped on slskd",
                 _ => {
-                    warning = Some("Stopped locally; check slskd".to_string());
+                    error = Some("Stopped locally; check slskd".to_string());
                     "Remote stop unconfirmed; check slskd"
                 }
             };
@@ -122,14 +129,16 @@ impl Scheduler {
                 continue;
             };
             if let Some(msg) = Job::tick(slot, db, home, false) {
-                if slot.is_none()
-                    && db.0.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM batch WHERE id=?1 AND state='saved')",
-                        [id],
-                        |r| r.get::<_, bool>(0),
-                    )?
-                {
-                    self.saved.insert(id);
+                if slot.is_none() {
+                    let state: Option<String> = db
+                        .0
+                        .query_row("SELECT state FROM batch WHERE id=?1", [id], |r| r.get(0))
+                        .ok();
+                    if state.as_deref() == Some("saved") {
+                        self.saved.insert(id);
+                    } else if state.as_deref() == Some("failed") {
+                        error = Some(format!("Download failed · {msg}"));
+                    }
                 }
                 message = Some(msg);
             }
@@ -148,7 +157,7 @@ impl Scheduler {
                         }
                         Ok(None) => break,
                         Err(e) => {
-                            message = Some(format!("Fetch · {e:#}"));
+                            error = Some(format!("Fetch · {e:#}"));
                             break;
                         }
                     }
@@ -159,7 +168,7 @@ impl Scheduler {
             db.0.query_row("SELECT count(*) FROM batch WHERE state='queued'", [], |r| {
                 r.get(0)
             })?;
-        Ok(warning.or(message))
+        Ok((message, error))
     }
     pub fn retry(&self, db: &Inbox, prior: &batch::Entry) -> Result<String> {
         self.approve_one(db, &prior.req, prior.pick.clone(), true)

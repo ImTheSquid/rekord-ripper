@@ -96,7 +96,14 @@ private struct DiscoverySettings: View {
 
     init(model: DiscoveryModel, settings: DiscoverySnapshot.Settings) {
         self.model = model
-        _settings = State(initialValue: settings)
+        _settings = State(initialValue: Self.normalized(settings))
+    }
+
+    private static func normalized(_ settings: DiscoverySnapshot.Settings) -> DiscoverySnapshot.Settings {
+        var copy = settings
+        let trimmed = settings.playlist_prefix?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        copy.playlist_prefix = trimmed.isEmpty ? nil : trimmed
+        return copy
     }
 
     var body: some View {
@@ -128,9 +135,14 @@ private struct DiscoverySettings: View {
                 folder("Albums", path: $settings.albums)
             }
 
-            Section("Rekordbox") {
-                TextField("Numbered playlist prefix", text: nonNil(\.playlist_prefix), prompt: Text("Collection only"))
+            Section {
+                TextField("Playlist or prefix", text: nonNil(\.playlist_prefix), prompt: Text("Collection only"))
                     .focused($focusedField, equals: "prefix")
+            } header: {
+                Text("Rekordbox")
+            } footer: {
+                Text("Optional regular playlist or numbered series prefix, such as All or DJ/All. Rolls over to … 2 at 1,000 tracks.")
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -150,10 +162,11 @@ private struct DiscoverySettings: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
                 .background(.bar)
-            } else if lastSubmission != nil {
+            } else {
                 let error = model.error.isEmpty ? model.state?.settings_error ?? "" : model.error
                 if !error.isEmpty {
                     Text(error).foregroundStyle(.red)
+                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 12)
@@ -189,7 +202,7 @@ private struct DiscoverySettings: View {
 
     private func save() {
         guard let state = model.state, !state.live else { return }
-        if lastSubmission == nil, state.configured, settings == state.settings { return }
+        if lastSubmission == nil, state.configured, Self.normalized(settings) == Self.normalized(state.settings) { return }
         let values = [
             "profile": settings.soundcloud ?? "", "soundcloud_playlist": settings.soundcloud_playlist ?? "",
             "link_inbox": settings.link_inbox ?? "",

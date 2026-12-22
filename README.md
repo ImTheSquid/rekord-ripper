@@ -85,7 +85,7 @@ place and says which line is wrong.
 Open **Discovery** in the sidebar. The badge always shows the full **Wanted**
 count, even while searching or viewing Downloaded, Filed or Excluded.
 In Preview, open **Settings → Discovery** to set folders and an optional
-rekordbox playlist prefix. Enter a SoundCloud likes profile, a public playlist
+rekordbox playlist or numbered series prefix. Enter a SoundCloud likes profile, a public playlist
 URL (`https://soundcloud.com/artist/sets/playlist`), or both. Settings save on
 Return, when leaving a field, or when choosing a folder. Use **Return to Preview**
 in the same pane to unlock editing while Live is running.
@@ -105,8 +105,8 @@ That happens when the links are saved, before any music is acquired.
 Empty or invalid files stay in place. Clear the folder setting to stop watching.
 
 **Filed** shows discoveries matched to tracks in your rekordbox collection
-with Library's artwork and track columns. With a numbered playlist prefix set,
-the track also needs to belong to a playlist in that series.
+with Library's artwork and track columns. With a playlist or numbered prefix set,
+the track also needs to belong to that playlist or series.
 
 In **Wanted**, select one or more tracks and open **Review Acquisition** or
 **Review Selected Batch**. In the review sheet, use a row’s source menu or

@@ -328,11 +328,22 @@ final class SessionModel {
     }
 
     /// A notice from the app itself rather than the session.
-    private func say(_ text: String, _ level: StatusMessage.Level) {
+    private func say(_ text: String, _ level: StatusMessage.Level, showToast: Bool = true) {
         localNotices += 1
         let notice = Notice(id: .max - localNotices, level: level, text: text, step: .none)
         notices = Array((notices + [notice]).suffix(50))
+        guard showToast else { return }
         toast = notice
+        toastTimer?.cancel()
+        toastTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(level == .error ? 8 : 4))
+            guard !Task.isCancelled else { return }
+            if self?.toast?.id == notice.id { self?.toast = nil }
+        }
+    }
+
+    func recordDiscoveryError(_ message: String, showToast: Bool) {
+        say("Discovery: \(message)", .error, showToast: showToast)
     }
 
     // MARK: Reading

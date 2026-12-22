@@ -14,7 +14,7 @@ struct ActivityButton: View {
                 } else {
                     Image(systemName: "tray.full")
                 }
-                if !model.waiting.isEmpty {
+                if !model.waiting.isEmpty || model.discovery.hasError {
                     Circle().fill(.red).frame(width: 8, height: 8).offset(x: 3, y: -3)
                 }
             }
@@ -36,11 +36,19 @@ struct ActivityView: View {
                 if let discovery = model.discovery.state, discovery.configured {
                     group("Discovery") {
                         Text(discovery.downloads).font(.callout)
-                        let status = model.discovery.error.isEmpty ? discovery.status : model.discovery.error
-                        if !status.isEmpty {
-                            Text(status).font(.callout)
+                        if !model.discovery.error.isEmpty {
+                            Text(model.discovery.error).font(.callout).foregroundStyle(.red)
+                                .textSelection(.enabled)
+                        } else if let err = discovery.error {
+                            Text(err.message).font(.callout).foregroundStyle(.red)
+                                .textSelection(.enabled)
+                        } else if !discovery.status.isEmpty {
+                            Text(discovery.status).font(.callout)
                         }
-                        if !discovery.library_status.isEmpty {
+                        if let libErr = discovery.library_error, !libErr.isEmpty {
+                            Text(libErr).font(.callout).foregroundStyle(.red)
+                                .textSelection(.enabled)
+                        } else if !discovery.library_status.isEmpty {
                             Text(discovery.library_status).foregroundStyle(.secondary)
                         }
                         if !discovery.cart_status.isEmpty {

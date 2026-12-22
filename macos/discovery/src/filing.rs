@@ -18,6 +18,10 @@ use std::{
 const CAP: usize = 1000;
 pub fn number_in(name: &str, lower_prefix: &str) -> Option<u32> {
     let lower = name.trim().to_lowercase();
+    let base = lower_prefix.trim_end();
+    if !base.is_empty() && lower == base {
+        return Some(1);
+    }
     let digits = lower.strip_prefix(lower_prefix)?;
     if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -28,11 +32,30 @@ pub fn number_in(name: &str, lower_prefix: &str) -> Option<u32> {
 fn series_for(db: &MasterDb, prefix: &str) -> Result<BTreeMap<u32, PlaylistNode>> {
     let paths = playlists::names_by_id(db)?;
     let lower = prefix.to_lowercase();
+    let base = lower.trim_end();
     let mut lists = BTreeMap::<u32, PlaylistNode>::new();
+    let mut exact = None;
+    let mut exact_folder = None;
     for n in playlists::tree(db)? {
         let path = paths
             .get(&n.id)
             .context("Missing Rekordbox playlist path")?;
+        let normalized = path.trim().to_lowercase();
+        if !base.is_empty() && normalized == base {
+            if n.folder {
+                exact_folder = Some(path.clone());
+                continue;
+            }
+            ensure!(
+                !n.smart && !n.name.contains('/'),
+                "{path} isn't a regular playlist with an unambiguous path"
+            );
+            ensure!(
+                exact.replace((path.clone(), n)).is_none(),
+                "Ambiguous {path}"
+            );
+            continue;
+        }
         if let Some(i) = number_in(path, &lower) {
             ensure!(
                 !n.folder && !n.smart && !n.name.contains('/'),
@@ -44,10 +67,24 @@ fn series_for(db: &MasterDb, prefix: &str) -> Result<BTreeMap<u32, PlaylistNode>
             ensure!(lists.insert(i, n).is_none(), "Ambiguous {prefix}{i}");
         }
     }
-    ensure!(
-        !lists.is_empty(),
-        "No {prefix}N playlist found. Check the name and folder in Discovery Settings"
-    );
+    if let Some((path, n)) = exact {
+        if let Some(first) = lists.values().next() {
+            ensure!(first.parent == n.parent, "Multiple folders match {prefix}N");
+        }
+        ensure!(
+            lists.insert(1, n).is_none(),
+            "Ambiguous {path} and {prefix}1"
+        );
+    }
+    if lists.is_empty() {
+        if let Some(folder) = exact_folder {
+            anyhow::bail!("{folder} is a folder; choose a regular playlist in Discovery Settings");
+        }
+        let display = prefix.trim_end();
+        anyhow::bail!(
+            "No {display} or {prefix}N playlist found. Check the name and folder in Discovery Settings"
+        );
+    }
     Ok(lists)
 }
 
@@ -259,6 +296,8 @@ mod tests {
     #[test]
     fn precise_names() {
         let prefix = "all ";
+        assert_eq!(number_in("all", prefix), Some(1));
+        assert_eq!(number_in("ALL", prefix), Some(1));
         assert_eq!(number_in(&format!("{prefix}12"), prefix), Some(12));
         assert_eq!(
             number_in(&format!("{}12", prefix.to_uppercase()), prefix),
@@ -267,10 +306,79 @@ mod tests {
         for s in [
             format!("{prefix}2 extras"),
             format!("folder/{prefix}1"),
+            "folder/all".to_owned(),
+            "allx".to_owned(),
             format!("{prefix}0"),
         ] {
             assert!(number_in(&s, prefix).is_none());
         }
+    }
+
+    #[test]
+    fn unnumbered_playlist_starts_series_and_rolls_over_to_two() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = MasterDb {
+            conn: rusqlite::Connection::open_in_memory()?,
+            app_dir: folder.path().into(),
+        };
+        db.conn.execute_batch(
+            "CREATE TABLE djmdPlaylist (
+                ID TEXT, Seq INTEGER, Name TEXT, ImagePath TEXT, Attribute INTEGER,
+                ParentID TEXT, SmartList TEXT, UUID TEXT, rb_data_status INTEGER,
+                rb_local_data_status INTEGER, rb_local_deleted INTEGER, rb_local_synced INTEGER,
+                usn INTEGER, rb_local_usn INTEGER, created_at TEXT, updated_at TEXT
+             );
+             CREATE TABLE djmdSongPlaylist (
+                ID TEXT, PlaylistID TEXT, ContentID TEXT, TrackNo INTEGER, UUID TEXT,
+                rb_data_status INTEGER, rb_local_data_status INTEGER, rb_local_deleted INTEGER,
+                rb_local_synced INTEGER, usn INTEGER, rb_local_usn INTEGER, created_at TEXT, updated_at TEXT
+             );
+             CREATE TABLE djmdContent (ID TEXT, Title TEXT, ArtistID TEXT, rb_local_deleted INTEGER);
+             CREATE TABLE djmdArtist (ID TEXT, Name TEXT);
+             CREATE TABLE agentRegistry (registry_id TEXT, int_1 INTEGER, updated_at TEXT);
+             INSERT INTO agentRegistry VALUES ('localUpdateCount', 10, '');
+             INSERT INTO djmdArtist VALUES ('artist', 'Artist');
+             INSERT INTO djmdContent VALUES ('old','Old','artist',0),
+                 ('a','Track one','artist',0), ('b','Track two','artist',0);
+             INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, UUID, rb_local_deleted)
+                 VALUES ('jack',1,'JACK',1,'root','folder-uuid',0),
+                        ('master',1,'MASTER',0,'jack','master-uuid',0);
+             INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted)
+                 VALUES ('first','master','old',1,0);",
+        )?;
+        let write = |db: &MasterDb, edit: Edit| edit::apply(db, &edit).map(|_| ());
+        let tracks = ["old", "a", "b"].map(String::from).to_vec();
+        append_with(&db, "JACK/MASTER ", tracks.clone(), 2, write)?;
+        append_with(&db, "JACK/MASTER ", tracks, 2, write)?;
+        assert_eq!(playlists::members(&db, "master")?, ["old", "a"]);
+        let (number, latest) = latest(&db, "JACK/MASTER ")?;
+        assert_eq!(number, 2);
+        assert_eq!(latest.name, "MASTER 2");
+        assert_eq!(latest.parent.as_deref(), Some("jack"));
+        assert_eq!(playlists::members(&db, &latest.id)?, ["b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn exact_folder_name_errors_when_no_numbered_series_and_is_ignored_when_series_exists() -> Result<()> {
+        let db = MasterDb {
+            conn: rusqlite::Connection::open_in_memory()?,
+            app_dir: PathBuf::new(),
+        };
+        db.conn.execute_batch(
+            "CREATE TABLE djmdPlaylist(ID TEXT,Name TEXT,ParentID TEXT,Attribute INTEGER,SmartList TEXT,Seq INTEGER,rb_local_deleted INTEGER);
+             INSERT INTO djmdPlaylist VALUES
+                ('f-only','JACK','root',1,'',1,0),
+                ('f-mix','Mix','root',1,'',2,0),
+                ('p-mix1','Mix 1','root',0,'',3,0);")?;
+        let err = series_for(&db, "JACK ")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is a folder"), "{err}");
+        let series = series_for(&db, "Mix ")?;
+        assert_eq!(series.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(series[&1].id, "p-mix1");
+        Ok(())
     }
 
     #[test]

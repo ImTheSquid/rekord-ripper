@@ -354,6 +354,7 @@ fn fill(
 pub struct Worker {
     stop: Arc<AtomicBool>,
     message: Arc<Mutex<String>>,
+    error: Arc<Mutex<Option<String>>>,
     job: Option<thread::JoinHandle<()>>,
     started: u64,
 }
@@ -369,6 +370,9 @@ impl Worker {
         let completed = self.started - u64::from(busy);
         (self.message.lock().unwrap().clone(), busy, completed)
     }
+    pub fn take_error(&self) -> Option<String> {
+        self.error.lock().unwrap().take()
+    }
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
     }
@@ -381,7 +385,9 @@ impl Worker {
         self.stop = Arc::default();
         let stop = self.stop.clone();
         let message = self.message.clone();
+        let error = self.error.clone();
         *message.lock().unwrap() = "Checking Bandcamp sign-in…".into();
+        *error.lock().unwrap() = None;
         self.started += 1;
         self.job = Some(thread::spawn(move || {
             let update = |note| *message.lock().unwrap() = note;
@@ -433,7 +439,14 @@ impl Worker {
                     update,
                 )
             })();
-            update(result.unwrap_or_else(|e| format!("{e:#}")));
+            match result {
+                Ok(msg) => update(msg),
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    *error.lock().unwrap() = Some(msg.clone());
+                    update(msg);
+                }
+            }
         }));
         Ok(())
     }

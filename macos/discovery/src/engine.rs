@@ -257,14 +257,17 @@ struct Engine {
     link_watch: sources::LinkWatch,
     downloads: Downloads,
     status: String,
+    error_seq: u64,
+    error: Option<(u64, String)>,
     library_status: String,
+    library_error: Option<String>,
     cart: cart::Worker,
     inspected: Option<i64>,
     offers: Vec<Choice>,
     plan: Option<Review>,
     review_error: Option<Value>,
     lookup: Option<thread::JoinHandle<Result<String>>>,
-    source_sync: Option<thread::JoinHandle<Result<String>>>,
+    source_sync: Option<thread::JoinHandle<Result<(String, Vec<String>)>>>,
     sync_pending: bool,
     settings_error: String,
     priority: Arc<AtomicI64>,
@@ -320,7 +323,10 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         downloads: Downloads::default(),
         cart: cart::Worker::default(),
         status: String::new(),
+        error_seq: 0,
+        error: None,
         library_status: String::new(),
+        library_error: None,
         inspected: None,
         offers: Vec::new(),
         plan: None,
@@ -337,7 +343,7 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         if catalog::setting(&engine.db, LIVE)?.as_deref() == Some("1")
             && let Err(e) = engine.set_live(true)
         {
-            engine.status = format!("Live paused · {e:#}");
+            engine.record_error(format!("Live paused · {e:#}"));
         }
         engine.start_sync(sources::LikeMode::Recent);
     }
@@ -360,6 +366,7 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
                 }
                 Command::Action(action) => {
                     let saving = matches!(action, Action::SaveSettings { .. });
+                    let enabling_live = matches!(action, Action::SetLive { enabled: true });
                     let review_token = match &action {
                         Action::Batch { token, .. } => Some(token.clone()),
                         Action::Inspect { .. } | Action::Album { .. } => {
@@ -372,19 +379,26 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
                         Ok(note) => {
                             if saving {
                                 engine.settings_error.clear();
+                                engine.error = None;
+                                engine.library_error = None;
+                            }
+                            if enabling_live {
+                                engine.error = None;
+                                engine.library_error = None;
                             }
                             if let Some(note) = note {
                                 engine.status = note;
                             }
                         }
                         Err(e) => {
-                            engine.status = format!("{e:#}");
+                            let message = format!("{e:#}");
+                            engine.record_error(message.clone());
                             if let Some(token) = review_token {
                                 engine.review_error =
-                                    Some(json!({"token":token,"message":engine.status}));
+                                    Some(json!({"token":token,"message":message}));
                             }
                             if saving {
-                                engine.settings_error.clone_from(&engine.status);
+                                engine.settings_error = message;
                             }
                         }
                     }
@@ -405,6 +419,12 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
 }
 
 impl Engine {
+    fn record_error(&mut self, message: String) {
+        self.error_seq += 1;
+        self.status.clone_from(&message);
+        self.error = Some((self.error_seq, message));
+    }
+
     fn set_live(&mut self, enabled: bool) -> Result<()> {
         if enabled == self.live {
             return Ok(());
@@ -455,48 +475,65 @@ impl Engine {
         self.source_sync = Some(thread::spawn(move || {
             let mut db = Inbox::init(Connection::open(db)?)?;
             let mut notes = Vec::new();
+            let mut errors = Vec::new();
             if let Some(profile) = settings.soundcloud {
-                notes.push(match sources::sync_likes(&mut db, &profile, mode) {
+                match sources::sync_likes(&mut db, &profile, mode) {
                     Ok(report) => {
                         let tail = if report.exhausted {
                             " · End of public likes"
                         } else {
                             ""
                         };
-                        format!("Likes · {}{tail}", report.summary())
+                        notes.push(format!("Likes · {}{tail}", report.summary()));
                     }
-                    Err(e) => format!("Likes · {e:#}"),
-                });
+                    Err(e) => {
+                        let msg = format!("Likes · {e:#}");
+                        notes.push(msg.clone());
+                        errors.push(msg);
+                    }
+                }
             }
             if let Some(url) = playlist {
-                notes.push(
-                    sources::sync_playlist(&mut db, &url)
-                        .unwrap_or_else(|e| format!("Playlist · {e:#}")),
-                );
+                match sources::sync_playlist(&mut db, &url) {
+                    Ok(summary) => notes.push(summary),
+                    Err(e) => {
+                        let msg = format!("Playlist · {e:#}");
+                        notes.push(msg.clone());
+                        errors.push(msg);
+                    }
+                }
             }
-            Ok(notes.join(" · "))
+            Ok((notes.join(" · "), errors))
         }));
     }
 
     fn tick(&mut self) {
+        if let Some(err) = self.cart.take_error() {
+            self.record_error(format!("Bandcamp · {err}"));
+        }
         if let Some(result) = take_finished(&mut self.lookup) {
             match result {
                 Ok(note) => {
                     if !note.is_empty() {
                         if let Err(e) = self.merge_offers() {
-                            self.status = format!("{e:#}");
+                            self.record_error(format!("Offers · {e:#}"));
                         }
                     }
                 }
-                Err(e) => self.status = format!("Offers · {e:#}"),
+                Err(e) => self.record_error(format!("Offers · {e:#}")),
             }
             self.next_lookup = Instant::now() + Duration::from_secs(3);
         }
         if let Some(result) = take_finished(&mut self.source_sync) {
-            self.status = match result {
-                Ok(summary) => format!("SoundCloud · {summary}"),
-                Err(e) => format!("SoundCloud · {e:#}"),
-            };
+            match result {
+                Ok((summary, errors)) => {
+                    self.status = format!("SoundCloud · {summary}");
+                    if !errors.is_empty() {
+                        self.record_error(format!("SoundCloud · {}", errors.join(" · ")));
+                    }
+                }
+                Err(e) => self.record_error(format!("SoundCloud · {e:#}")),
+            }
             if std::mem::take(&mut self.sync_pending) {
                 self.start_sync(sources::LikeMode::Recent);
             }
@@ -512,13 +549,21 @@ impl Engine {
                 Ok(session::next_lookup(&db, &priority)?.unwrap_or_default())
             }));
         }
-        if let Some(note) = self.scheduler.tick(&self.db, &self.home) {
+        let (note, error) = self.scheduler.poll(&self.db, &self.home);
+        if let Some(err) = error {
+            self.record_error(err);
+        } else if let Some(note) = note {
             self.status = note;
         }
         if Instant::now() >= self.scan_at {
             self.scan_at = Instant::now() + Duration::from_secs(5);
-            if let Err(e) = self.scan() {
-                self.library_status = format!("{e:#}");
+            match self.scan() {
+                Ok(()) => self.library_error = None,
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    self.library_status.clone_from(&msg);
+                    self.library_error = Some(msg);
+                }
             }
         }
     }
@@ -531,7 +576,7 @@ impl Engine {
         if inbox.as_deref() != Some(shortcuts.as_path())
             && let Err(e) = session::ingest(&mut self.db, &shortcuts)
         {
-            self.status = format!("Shortcuts · {e:#}");
+            self.record_error(format!("Shortcuts · {e:#}"));
         }
         if self.live
             && let Some(dir) = inbox
@@ -542,7 +587,7 @@ impl Engine {
                     self.status = format!("Music URL inbox · {count} new");
                     self.next_lookup = Instant::now();
                 }
-                Err(e) => self.status = format!("Music URL inbox · {e:#}"),
+                Err(e) => self.record_error(format!("Music URL inbox · {e:#}")),
             }
         }
         let writable = self.live && filing_ready();
@@ -588,7 +633,7 @@ impl Engine {
                     albums: albums.trim().into(),
                     downloads: downloads.trim().into(),
                     playlist_prefix: (!playlist.trim().is_empty())
-                        .then(|| playlist.trim_end().to_owned() + " "),
+                        .then(|| format!("{} ", playlist.trim())),
                     ssh_host: None,
                 };
                 self.save_settings(settings)?;
@@ -873,6 +918,11 @@ impl Engine {
 
     fn save_settings(&mut self, settings: Settings) -> Result<()> {
         settings.validate(&self.home)?;
+        if let Some(prefix) = settings.playlist_prefix.as_deref() {
+            let db = rekord_ripper::db::MasterDb::open()
+                .context("opening the Rekordbox library")?;
+            crate::filing::latest(&db, prefix)?;
+        }
         let tx = self.db.writer()?;
         write_setting(&self.db, PREFS, &serde_json::to_string(&settings)?)?;
         tx.commit()?;
@@ -1011,6 +1061,8 @@ impl Engine {
         Ok(json!({
             "configured":self.configured, "live":self.live, "paused":self.scheduler.paused(),
             "status":self.status, "library_status":self.library_status, "settings_error":self.settings_error,
+            "error": self.error.as_ref().map(|(id, message)| json!({"id": id, "message": message})),
+            "library_error": self.library_error,
             "downloads":self.scheduler.summary(), "settings":config::get(),
             "cart_status":cart_status, "cart_busy":cart_busy, "cart_completed":cart_completed,
             "rows":rows, "jobs":jobs, "offers":offers, "inspected":self.inspected, "archives":archives,
@@ -1030,7 +1082,7 @@ fn write_setting(db: &Inbox, key: &str, value: &str) -> Result<()> {
     )?;
     Ok(())
 }
-fn take_finished(job: &mut Option<thread::JoinHandle<Result<String>>>) -> Option<Result<String>> {
+fn take_finished<T>(job: &mut Option<thread::JoinHandle<Result<T>>>) -> Option<Result<T>> {
     if !job.as_ref().is_some_and(thread::JoinHandle::is_finished) {
         return None;
     }
@@ -1240,6 +1292,51 @@ mod tests {
             db.0.query_row("SELECT state FROM batch", [], |r| r.get::<_, String>(0))?,
             "running"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn engine_records_distinct_error_events_in_snapshot() -> Result<()> {
+        let db = Inbox::init(Connection::open_in_memory()?)?;
+        let scheduler = Scheduler::new(&db, true)?;
+        let mut engine = Engine {
+            home: PathBuf::from("/unused"),
+            db,
+            configured: false,
+            live: false,
+            scheduler,
+            legacy_lock: None,
+            watch: Watch::default(),
+            link_watch: sources::LinkWatch::default(),
+            downloads: Downloads::default(),
+            cart: cart::Worker::default(),
+            status: String::new(),
+            error_seq: 0,
+            error: None,
+            library_status: String::new(),
+            library_error: None,
+            inspected: None,
+            offers: Vec::new(),
+            plan: None,
+            review_error: None,
+            lookup: None,
+            source_sync: None,
+            sync_pending: false,
+            settings_error: String::new(),
+            priority: Arc::new(AtomicI64::new(0)),
+            scan_at: Instant::now(),
+            next_lookup: Instant::now(),
+        };
+        assert!(engine.view()?["error"].is_null());
+        let err = engine.handle(Action::SetLive { enabled: true }).unwrap_err();
+        engine.record_error(format!("{err:#}"));
+        let first = engine.view()?;
+        assert_eq!(first["error"]["id"], 1);
+        assert_eq!(first["error"]["message"], "Set up Discovery first.");
+        engine.record_error("Set up Discovery first.".into());
+        let second = engine.view()?;
+        assert_eq!(second["error"]["id"], 2);
+        assert_eq!(second["error"]["message"], "Set up Discovery first.");
         Ok(())
     }
 }

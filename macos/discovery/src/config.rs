@@ -193,7 +193,7 @@ pub(crate) fn playlist_url(input: &str) -> Result<String> {
 fn validate_prefix(s: &str) -> Result<()> {
     ensure!(
         s.split('/').all(|part| !part.trim().is_empty()) && !s.chars().any(char::is_control),
-        "Use a playlist name such as All 1 or a path such as DJ/All 1"
+        "Use a playlist name such as All or a path such as DJ/All"
     );
     Ok(())
 }

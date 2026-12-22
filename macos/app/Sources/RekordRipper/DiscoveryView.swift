@@ -9,6 +9,8 @@ final class DiscoveryModel {
     @ObservationIgnored private var previous = ""
     private(set) var state: DiscoverySnapshot?
     private(set) var error = ""
+    private var dismissedErrorID: UInt64?
+    private var dismissedLibraryError: String?
     struct BatchSelection: Identifiable {
         let id = UUID()
         let ids: [Int64]
@@ -161,17 +163,43 @@ final class DiscoveryModel {
         }
     }
 
+    var activeError: String? {
+        if !error.isEmpty { return error }
+        if let err = state?.error, err.id != dismissedErrorID { return err.message }
+        if let err = state?.library_error, !err.isEmpty, err != dismissedLibraryError { return err }
+        return nil
+    }
+
+    var hasError: Bool {
+        !error.isEmpty || state?.error != nil || (state?.library_error?.isEmpty == false)
+    }
+
+    func dismissActiveError() {
+        if !error.isEmpty {
+            error = ""
+        } else if let err = state?.error, err.id != dismissedErrorID {
+            dismissedErrorID = err.id
+        } else if let err = state?.library_error, !err.isEmpty {
+            dismissedLibraryError = err
+        }
+    }
+
     private func refresh() {
         let text = core.snapshot_json().toString()
         guard text != previous else { return }
         previous = text
         let data = Data(text.utf8)
         do {
-            state = try JSONDecoder().decode(DiscoverySnapshot.self, from: data)
+            let decoded = try JSONDecoder().decode(DiscoverySnapshot.self, from: data)
+            if decoded.library_error == nil { dismissedLibraryError = nil }
+            state = decoded
             error = ""
         } catch {
-            if let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["status"] as? String {
+            if let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["status"] as? String,
+               !message.isEmpty {
                 self.error = message
+            } else {
+                self.error = "Discovery error: \(error.localizedDescription)"
             }
         }
     }
@@ -283,6 +311,12 @@ struct DiscoverySnapshot: Decodable {
     let status: String
     let library_status: String
     let settings_error: String
+    struct DiscoveryError: Decodable, Equatable, Sendable {
+        let id: UInt64
+        let message: String
+    }
+    let error: DiscoveryError?
+    let library_error: String?
     let downloads: String
     let settings: Settings
     let cart_status: String
@@ -310,6 +344,14 @@ struct DiscoveryView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             if let state = model.state {
+                if let message = model.activeError {
+                    DiscoveryErrorBanner(
+                        message: message,
+                        canOpenSettings: !state.live,
+                        openDiscoverySettings: { showSettings() },
+                        dismiss: { model.dismissActiveError() }
+                    )
+                }
                 if state.configured {
                     if model.group == "Filed" {
                         LibraryTable()
@@ -392,6 +434,40 @@ struct DiscoveryView: View {
     private func showSettings() {
         session.settingsTab = .discovery
         openSettings()
+    }
+}
+
+private struct DiscoveryErrorBanner: View {
+    let message: String
+    let canOpenSettings: Bool
+    let openDiscoverySettings: @MainActor () -> Void
+    let dismiss: @MainActor () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.octagon.fill")
+            Text(message)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if canOpenSettings {
+                Button("Discovery Settings…", action: openDiscoverySettings)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss error")
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .foregroundStyle(.white)
+        .background(Color.red)
     }
 }
 
