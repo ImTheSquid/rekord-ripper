@@ -425,14 +425,43 @@ impl Client {
         let url = self.url("transfers/downloads/batches");
         let agent = http::agent(self.budget);
         let body = http::with_retries(3, || {
-            agent
+            let mut resp = agent
                 .post(&url)
+                .config()
+                .http_status_as_error(false)
+                .build()
                 .header("X-API-Key", &self.api_key)
                 .send_json(req)
-                .map_err(|e| http::map_err(ID, &url, e))?
+                .map_err(|e| http::map_err(ID, &url, e))?;
+            let status = resp.status().as_u16();
+            let text = resp
                 .body_mut()
                 .read_to_string()
-                .map_err(|e| http::map_err(ID, &url, e))
+                .map_err(|e| http::map_err(ID, &url, e))?;
+            if (200..300).contains(&status) {
+                return Ok(text);
+            }
+            if status == 404 {
+                // slskd 0.26+ catches UserOfflineException in EnqueueBatchAsync
+                // and returns 404 with a plain-text body like
+                // "User <name> appears to be offline". Preserve that message
+                // instead of hiding it behind a generic HTTP 404 on the route.
+                let detail = text.trim().trim_matches('"').trim();
+                let lower = detail.to_ascii_lowercase();
+                if !detail.is_empty()
+                    && !lower.starts_with("<!doctype")
+                    && !lower.starts_with("<html")
+                    && (lower.contains("offline")
+                        || lower.contains("does not exist")
+                        || lower.contains("not found")
+                        || lower.contains("user "))
+                {
+                    return Err(BackendError::Other(anyhow::anyhow!(
+                        "slskd refused this download: {detail}"
+                    )));
+                }
+            }
+            Err(http::map_err(ID, &url, ureq::Error::StatusCode(status)))
         })?;
         serde_json::from_str(&body)
             .map_err(|e| BackendError::parse(ID, "enqueue response", e.to_string()))

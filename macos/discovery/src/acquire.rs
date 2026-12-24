@@ -221,6 +221,7 @@ fn peer_failed(message: &str) -> bool {
                 "file is no longer shared",
                 "user not found",
                 "user does not exist",
+                "does not exist",
             ]
             .iter()
             .any(|reason| line.contains(reason))
@@ -592,43 +593,59 @@ pub(crate) fn verified_tags(p: &Path, s: &Selection) -> Result<serde_json::Value
     );
     ensure!(
         s.duration <= 0 || (duration - s.duration as f64).abs() <= 4.0,
-        "Duration differs from the selected offer"
+        "Duration differs from selected offer (expected {}, got {})",
+        shop::length(s.duration),
+        shop::length(duration.round() as i64)
     );
     let ext = p
         .extension()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
+    let format_name = data["format"]["format_name"].as_str().unwrap_or("unknown");
     let valid = match s.format.as_str() {
         "FLAC" => ext == "flac" && codec == "flac",
-        "WAV" => {
-            ext == "wav" && data["format"]["format_name"] == "wav" && codec.starts_with("pcm_")
-        }
+        "WAV" => ext == "wav" && format_name == "wav" && codec.starts_with("pcm_"),
         "AIFF" => {
             matches!(ext.as_str(), "aiff" | "aif")
-                && data["format"]["format_name"] == "aiff"
+                && format_name == "aiff"
                 && (codec.starts_with("pcm_s") || codec.starts_with("pcm_f"))
         }
         "MP3-320" => ext == "mp3" && codec == "mp3" && stream["bit_rate"] == "320000",
-        "" => {
-            matches!(
-                ext.as_str(),
-                "flac" | "wav" | "mp3" | "m4a" | "aiff" | "aif" | "aac"
-            ) && matches!(
-                codec,
-                "flac"
-                    | "mp3"
-                    | "aac"
-                    | "alac"
-                    | "pcm_s16le"
-                    | "pcm_s24le"
-                    | "pcm_s16be"
-                    | "pcm_s24be"
-            )
-        }
+        "" => match ext.as_str() {
+            "flac" => codec == "flac",
+            "wav" => {
+                format_name == "wav" && (codec.starts_with("pcm_s") || codec.starts_with("pcm_f"))
+            }
+            "aiff" | "aif" => {
+                format_name == "aiff" && (codec.starts_with("pcm_s") || codec.starts_with("pcm_f"))
+            }
+            "mp3" => codec == "mp3",
+            "m4a" | "aac" => matches!(codec, "aac" | "alac"),
+            _ => false,
+        },
         _ => false,
     };
-    ensure!(valid, "Unexpected audio format or bitrate");
+    if !valid {
+        let expected = if s.format.is_empty() {
+            "supported audio"
+        } else {
+            s.format.as_str()
+        };
+        let ext_label = if ext.is_empty() {
+            "no ext".to_owned()
+        } else {
+            format!(".{ext}")
+        };
+        let bitrate = stream["bit_rate"]
+            .as_str()
+            .and_then(|b| b.parse::<u64>().ok())
+            .map(|b| format!(" {} kbps", b / 1000))
+            .unwrap_or_default();
+        bail!(
+            "Unexpected audio format (expected {expected}, got {ext_label} {codec} in {format_name}{bitrate})"
+        );
+    }
     Ok(data["format"]["tags"].clone())
 }
 
@@ -1099,16 +1116,28 @@ mod tests {
         }
         let fake = tmp.path().join("mislabelled.flac");
         fs::copy(tmp.path().join("128.mp3"), &fake)?;
-        assert!(
-            verify(
-                &fake,
-                &Selection {
-                    format: "FLAC".into(),
-                    ..selection()
-                }
-            )
-            .is_err()
-        );
+        let err = verify(
+            &fake,
+            &Selection {
+                format: "FLAC".into(),
+                ..selection()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("expected FLAC"), "got: {err}");
+        assert!(err.contains(".flac mp3"), "got: {err}");
+        assert!(err.contains("128 kbps"), "got: {err}");
+
+        let float_wav = tmp.path().join("float32.wav");
+        tone(&float_wav, &["-c:a", "pcm_f32le"])?;
+        verify(
+            &float_wav,
+            &Selection {
+                format: String::new(),
+                ..selection()
+            },
+        )?;
         Ok(())
     }
     #[test]

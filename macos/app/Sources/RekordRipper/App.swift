@@ -68,6 +68,7 @@ struct MainView: View {
         @Bindable var model = model
         NavigationSplitView {
             SidebarView()
+                .frame(minHeight: 120, maxHeight: .infinity)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 220)
         } detail: {
             VStack(spacing: 0) {
@@ -133,7 +134,8 @@ struct MainView: View {
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
-        .frame(minWidth: 720, minHeight: 420)
+        .frame(minHeight: 420)
+        .background(WindowMinSize(width: 720, height: 420))
         .onChange(of: model.discovery.state?.cart_completed ?? 0) { previous, completed in
             if completed > previous { model.activityShown = true }
         }
@@ -321,5 +323,52 @@ struct RekordboxBanner: View {
         .padding(.vertical, 6)
         .foregroundStyle(.white)
         .background(model.bypassRekordboxCheck ? Color.red : Color.orange)
+    }
+}
+
+/// Sets `NSWindow.contentMinSize` directly instead of `.frame(minWidth:)` on
+/// `NavigationSplitView`. Putting `minWidth` on `NavigationSplitView` with an
+/// `.inspector` triggers a `SplitViewChildController` Auto Layout constraint
+/// loop crash on macOS 27 when the window opens narrower than ~950pt.
+private struct WindowMinSize: NSViewRepresentable {
+    let width: CGFloat
+    let height: CGFloat
+
+    func makeNSView(context: Context) -> View {
+        View(size: NSSize(width: width, height: height))
+    }
+
+    func updateNSView(_ view: View, context: Context) {
+        view.minSize = NSSize(width: width, height: height)
+        view.apply()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: View, context: Context) -> CGSize? {
+        .zero
+    }
+
+    final class View: NSView {
+        var minSize: NSSize
+
+        init(size: NSSize) {
+            self.minSize = size
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            guard let window, window.contentMinSize != minSize else { return }
+            window.contentMinSize = minSize
+        }
     }
 }

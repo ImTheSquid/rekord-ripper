@@ -2281,6 +2281,69 @@ mod server_tests {
     }
 
     #[test]
+    fn an_offline_peer_404_surfaces_slskds_reason_instead_of_a_bare_404() {
+        let d = Fake::start(|method, path| {
+            if method == "POST" && path.ends_with("/batches") {
+                return Reply {
+                    status: 404,
+                    body: b"User peer appears to be offline".to_vec(),
+                    json: false,
+                };
+            }
+            empty_reply(204)
+        });
+
+        let err = d
+            .backend(|_| {})
+            .fetch(
+                &ItemRef::new(ID, item_key(SIZE, 1006, "peer", TRACK)),
+                &FetchOpts {
+                    dest_dir: std::env::temp_dir().join("rr-slskd-offline"),
+                    format_pref: vec![AudioFormat::Flac],
+                    retention: Retention::Keep,
+                    overwrite: false,
+                    deadline: Instant::now() + Duration::from_secs(60),
+                },
+            )
+            .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("slskd refused this download: User peer appears to be offline"),
+            "got {msg}"
+        );
+    }
+
+    #[test]
+    fn an_empty_404_on_batches_stays_an_http_404() {
+        let d = Fake::start(|method, path| {
+            if method == "POST" && path.ends_with("/batches") {
+                return empty_reply(404);
+            }
+            empty_reply(204)
+        });
+
+        let err = d
+            .backend(|_| {})
+            .fetch(
+                &ItemRef::new(ID, item_key(SIZE, 1006, "peer", TRACK)),
+                &FetchOpts {
+                    dest_dir: std::env::temp_dir().join("rr-slskd-missing-route"),
+                    format_pref: vec![AudioFormat::Flac],
+                    retention: Retention::Keep,
+                    overwrite: false,
+                    deadline: Instant::now() + Duration::from_secs(60),
+                },
+            )
+            .unwrap_err();
+
+        assert!(
+            matches!(err, BackendError::Http { status: 404, .. }),
+            "got {err}"
+        );
+    }
+
+    #[test]
     fn a_short_file_is_refused_and_leaves_nothing_behind() {
         let d = Fake::start(|method, path| {
             if method == "POST" && path.ends_with("/batches") {
