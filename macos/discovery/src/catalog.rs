@@ -305,15 +305,18 @@ impl Watch {
     pub fn run(&mut self, db: &mut Inbox, home: &Path, live: bool) -> Result<String> {
         self.linked = scan(db, home)?;
         let files = inventory(db)?;
-        let excluded: HashSet<_> = if files.iter().any(Entry::automatic) {
-            crate::queue::snapshot(db)?
-                .into_iter()
-                .filter(|r| r.group == crate::queue::Group::Excluded)
-                .filter_map(|r| r.local.map(|v| v.file.path))
-                .collect()
-        } else {
-            HashSet::new()
-        };
+        let mut excluded = HashSet::new();
+        let mut fallbacks = HashMap::new();
+        if files.iter().any(Entry::automatic) {
+            for row in crate::queue::snapshot(db)? {
+                let Some(local) = row.local else { continue };
+                if row.group == crate::queue::Group::Excluded {
+                    excluded.insert(local.file.path);
+                } else if let Some(req) = row.request {
+                    fallbacks.insert(local.file.path, req.fallback_metadata());
+                }
+            }
+        }
         let pending: Vec<_> = files
             .iter()
             .filter(|v| v.automatic() && !excluded.contains(&v.file.path))
@@ -340,7 +343,12 @@ impl Watch {
         ready.sort_by_key(|v| (v.file.path.parent(), v.file.number, &v.file.path));
         let tasks = ready
             .iter()
-            .map(|v| (v.file.path.clone(), v.stamp.clone(), v.file.track.clone()))
+            .map(|v| filing::Task {
+                path: v.file.path.clone(),
+                stamp: v.stamp.clone(),
+                existing: v.file.track.clone(),
+                fallback: fallbacks.remove(&v.file.path).unwrap_or_default(),
+            })
             .collect::<Vec<_>>();
         let failures = filing::apply(home, &tasks)?;
         for (path, why) in &failures {
@@ -357,7 +365,7 @@ impl Watch {
             .collect::<HashSet<_>>();
         let done = tasks
             .iter()
-            .filter(|(path, _, _)| verified.contains(path))
+            .filter(|task| verified.contains(&task.path))
             .count();
         anyhow::ensure!(
             done + failures.len() == tasks.len(),

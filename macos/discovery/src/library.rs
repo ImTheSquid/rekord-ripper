@@ -85,9 +85,13 @@ impl Library {
         } else {
             "Collection".to_owned()
         };
+        let prefix = (target == TARGET)
+            .then(|| crate::config::get().playlist_prefix)
+            .flatten()
+            .map(|p| p.to_lowercase());
         let rows = collection(&db.conn, &names, playlist.as_ref().map(|p| p.id.as_str()))?;
         drop(db);
-        let (files, linked) = classify(files, rows)?;
+        let (files, linked) = classify_with_prefix(files, rows, prefix.as_deref())?;
         Ok(Self {
             target,
             files,
@@ -150,6 +154,7 @@ fn walk(dir: &Path, files: &mut Vec<Audio>) -> Result<()> {
 struct Membership {
     track_priority: (bool, bool),
     track: Option<Track>,
+    path: Option<PathBuf>,
     playlists: BTreeSet<String>,
     in_target: bool,
 }
@@ -275,14 +280,23 @@ pub fn references(conn: &rusqlite::Connection, id: &str, path: &Path) -> Result<
     Ok(false)
 }
 
+#[cfg(test)]
 fn classify(audio: Vec<Audio>, records: Vec<Record>) -> Result<(Vec<File>, LinkedFiles)> {
+    classify_with_prefix(audio, records, None)
+}
+
+fn classify_with_prefix(
+    audio: Vec<Audio>,
+    records: Vec<Record>,
+    lower_prefix: Option<&str>,
+) -> Result<(Vec<File>, LinkedFiles)> {
     // Filesystem identity handles macOS case and Unicode spelling differences.
     let mut active = HashMap::<_, Membership>::new();
     let mut missing = HashMap::new();
     for r in records {
         let current = file_id(&r.path)?;
         let original = file_id(&r.original)?;
-        for (id, direct) in [(current, true), (original, false)] {
+        for (id, direct, src) in [(current, true, &r.path), (original, false, &r.original)] {
             let Some(id) = id else { continue };
             if !direct && current == Some(id) {
                 continue;
@@ -293,6 +307,7 @@ fn classify(audio: Vec<Audio>, records: Vec<Record>) -> Result<(Vec<File>, Linke
             let priority = (direct, r.membership.in_target);
             if entry.track.is_none() || priority > entry.track_priority {
                 entry.track = r.membership.track.clone();
+                entry.path = Some(src.clone());
                 entry.track_priority = priority;
             }
             entry.in_target |= r.membership.in_target;
@@ -314,11 +329,14 @@ fn classify(audio: Vec<Audio>, records: Vec<Record>) -> Result<(Vec<File>, Linke
             *counts.entry(k).or_insert(0usize) += 1;
         }
     }
+    let mut seen_ids = HashSet::with_capacity(audio.len());
     let mut files = Vec::with_capacity(audio.len());
     for Audio { path, meta } in audio {
+        let id = identity(&meta);
+        seen_ids.insert(id);
         let mut old_path = None;
         let mut playlists = BTreeSet::new();
-        let status = if let Some(m) = active.get(&identity(&meta)) {
+        let status = if let Some(m) = active.get(&id) {
             playlists.clone_from(&m.playlists);
             if m.in_target {
                 View::Filed
@@ -339,12 +357,52 @@ fn classify(audio: Vec<Audio>, records: Vec<Record>) -> Result<(Vec<File>, Linke
         };
         let date = meta.created().or_else(|_| meta.modified())?.into();
         files.push(File {
-            track: active.get(&identity(&meta)).and_then(|m| m.track.clone()),
+            track: active.get(&id).and_then(|m| m.track.clone()),
             path,
             date,
             status,
             playlists,
             old_path,
+        });
+    }
+    // Include already-filed tracks from the configured Rekordbox playlist
+    // series (even when their files live outside Singles/Albums) so Discovery
+    // can match and associate against them without re-importing them.
+    for (&id, m) in &active {
+        if seen_ids.contains(&id) {
+            continue;
+        }
+        let in_series = m.in_target
+            || lower_prefix.is_some_and(|prefix| {
+                m.playlists
+                    .iter()
+                    .any(|name| crate::filing::number_in(name, prefix).is_some())
+            });
+        if !in_series {
+            continue;
+        }
+        let Some(raw_path) = m.path.as_deref() else {
+            continue;
+        };
+        let path = match fs::symlink_metadata(raw_path) {
+            Ok(meta) if meta.is_file() => raw_path.to_path_buf(),
+            Ok(meta) if meta.file_type().is_symlink() => match fs::canonicalize(raw_path) {
+                Ok(real) if fs::symlink_metadata(&real).is_ok_and(|rm| rm.is_file()) => real,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let date = meta.created().or_else(|_| meta.modified())?.into();
+        files.push(File {
+            track: m.track.clone(),
+            path,
+            date,
+            status: View::Filed,
+            playlists: m.playlists.clone(),
+            old_path: None,
         });
     }
     files.sort_by(|a, b| b.date.cmp(&a.date).then(a.path.cmp(&b.path)));
@@ -557,6 +615,54 @@ mod tests {
             }
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn configured_playlist_tracks_outside_watched_folders_are_indexed_as_filed() -> Result<()> {
+        let watched = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let db = test_db()?;
+        let names = [
+            ("target".into(), "all 2".into()),
+            ("other".into(), "all 1".into()),
+            ("unrelated".into(), "Random".into()),
+        ]
+        .into();
+        db.execute(
+            "INSERT INTO djmdPlaylist VALUES ('unrelated',0,'',0)",
+            [],
+        )?;
+        db.execute(
+            "INSERT INTO djmdSongPlaylist VALUES ('ext-series','other',0),('ext-target','target',0),('ext-other','unrelated',0)",
+            [],
+        )?;
+        let series_file = outside.path().join("from-all-1.flac");
+        let target_file = outside.path().join("from-all-2.flac");
+        let unrelated_file = outside.path().join("from-random.flac");
+        for p in [&series_file, &target_file, &unrelated_file] {
+            fs::write(p, b"audio")?;
+        }
+        for (id, p) in [
+            ("ext-series", &series_file),
+            ("ext-target", &target_file),
+            ("ext-other", &unrelated_file),
+        ] {
+            db.execute(
+                "INSERT INTO djmdContent(ID,FolderPath,FileSize,FileType,rb_local_deleted,Title)
+                 VALUES(?1,?2,5,5,0,?1)",
+                rusqlite::params![id, p.to_str()],
+            )?;
+        }
+        let mut audio = vec![];
+        walk(watched.path(), &mut audio)?;
+        let records = collection(&db, &names, Some("target"))?;
+        let (files, _) = classify_with_prefix(audio, records, Some("all "))?;
+        let paths: HashSet<_> = files.iter().map(|f| f.path.clone()).collect();
+        assert!(paths.contains(&series_file));
+        assert!(paths.contains(&target_file));
+        assert!(!paths.contains(&unrelated_file));
+        assert!(files.iter().all(|f| f.status == View::Filed));
         Ok(())
     }
 }

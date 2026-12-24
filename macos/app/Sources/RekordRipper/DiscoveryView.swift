@@ -15,6 +15,12 @@ final class DiscoveryModel {
         let id = UUID()
         let ids: [Int64]
     }
+    struct MatchTarget: Identifiable {
+        let id: Int64
+        let title: String
+        let source: String?
+        let currentPath: String?
+    }
 
     var group = "Wanted" { didSet { if group != oldValue { selectedKeys = [] } } }
     var query = ""
@@ -23,6 +29,7 @@ final class DiscoveryModel {
     var cartReview: [DiscoverySnapshot.Job] = []
     var showLiveConfirmation = false
     var batch: BatchSelection?
+    var matchTarget: MatchTarget?
     private var savedSorts: [String: [SavedSort]] = [:]
 
     var activeSortOrder: [KeyPathComparator<DiscoverySnapshot.Row>] {
@@ -93,6 +100,20 @@ final class DiscoveryModel {
         for row in rows where row.has_match {
             send("dismiss_match", ["key": row.key])
         }
+    }
+
+    func acceptMatches(_ rows: [DiscoverySnapshot.Row]) {
+        for row in rows {
+            if let id = row.requestID, let path = row.candidatePath {
+                send("match", ["id": id, "path": path])
+            }
+        }
+    }
+
+    func openMatchPicker(for row: DiscoverySnapshot.Row) {
+        guard let id = row.requestID else { return }
+        matchTarget = MatchTarget(id: id, title: row.title, source: row.source, currentPath: row.path)
+        send("search_local", ["id": id, "query": ""])
     }
 
     func toggleManual(_ rows: [DiscoverySnapshot.Row], toManual: Bool, state: DiscoverySnapshot) {
@@ -223,6 +244,8 @@ struct DiscoverySnapshot: Decodable {
         let requestID: Int64?
         let trackID: String?
         let localTitle: String?
+        let candidatePath: String?
+        let candidateTitle: String?
         let url: String?
         let source: String?
         let group: String
@@ -235,7 +258,26 @@ struct DiscoverySnapshot: Decodable {
             case requestID = "id"
             case trackID = "track_id"
             case localTitle = "local_title"
+            case candidatePath = "candidate_path"
+            case candidateTitle = "candidate_title"
         }
+    }
+    struct LocalMatch: Decodable, Identifiable {
+        var id: String { path }
+        let path: String
+        let label: String
+        let title: String
+        let artist: String
+        let album: String
+        let duration: Int64
+        let filed: Bool
+        let folder: String
+        let suggested: Bool
+    }
+    struct LocalSearch: Decodable {
+        let id: Int64
+        let query: String
+        let matches: [LocalMatch]
     }
     struct CartItem: Decodable {
         let id: Int64
@@ -321,6 +363,7 @@ struct DiscoverySnapshot: Decodable {
     let library_error: String?
     let downloads: String
     let settings: Settings
+    let soundcloud_playlist_title: String?
     let cart_status: String
     let cart_busy: Bool
     let cart_completed: UInt64
@@ -329,12 +372,37 @@ struct DiscoverySnapshot: Decodable {
     let offers: [Offer]
     let archives: [String]
     let inspected: Int64?
+    let local_search: LocalSearch?
     let plan: Batch?
     struct ReviewError: Decodable {
         let token: String
         let message: String
     }
     let review_error: ReviewError?
+
+    var soundcloudPlaylistLabel: String? {
+        if let title = soundcloud_playlist_title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        guard let raw = settings.soundcloud_playlist,
+              let url = URL(string: raw) else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let setsIdx = parts.firstIndex(of: "sets"), parts.indices.contains(setsIdx + 1) else {
+            return nil
+        }
+        let slug = parts[setsIdx + 1].replacingOccurrences(of: "-", with: " ").trimmingCharacters(in: .whitespaces)
+        return slug.isEmpty ? nil : slug
+    }
+
+    var syncSourceLabel: String {
+        switch (settings.soundcloud != nil, soundcloudPlaylistLabel) {
+        case (true, let playlist?): "Likes & “\(playlist)”"
+        case (false, let playlist?): "“\(playlist)”"
+        case (true, nil): "SoundCloud Likes"
+        case (false, nil): "Sources"
+        }
+    }
 }
 
 struct DiscoveryView: View {
@@ -360,7 +428,7 @@ struct DiscoveryView: View {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text(state.syncing
-                                 ? "Syncing SoundCloud sources…"
+                                 ? "Syncing \(state.syncSourceLabel)…"
                                  : "Loading metadata for \(loadingCount) \(loadingCount == 1 ? "track" : "tracks")…")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
@@ -426,6 +494,9 @@ struct DiscoveryView: View {
         }
         .sheet(item: $model.batch) { selection in
             DiscoveryBatch(model: model, ids: selection.ids)
+        }
+        .sheet(item: $model.matchTarget) { target in
+            MatchLocalTrackSheet(model: model, target: target)
         }
         .sheet(isPresented: Binding(get: { !model.cartReview.isEmpty }, set: { if !$0 { model.cartReview = [] } })) {
             VStack(alignment: .leading, spacing: 12) {
@@ -544,11 +615,15 @@ struct DiscoveryToolbar: ToolbarContent {
     }
 
     private func actionsMenu(_ state: DiscoverySnapshot) -> some View {
-        Menu {
+        let hasSources = state.settings.soundcloud != nil || state.settings.soundcloud_playlist != nil
+        return Menu {
             Button("Add Music Links…") { model.showAdd = true }
-            Button("Sync Sources") { model.send("sync", ["older": false]) }
-            Button("Load Older SoundCloud Likes") { model.send("sync", ["older": true]) }.disabled(state.settings.soundcloud == nil)
-            Button("Load All Public SoundCloud Likes") { model.send("sync_all") }.disabled(state.settings.soundcloud == nil)
+            Button("Sync \(state.syncSourceLabel)") { model.send("sync", ["older": false]) }
+                .disabled(!hasSources)
+            if state.settings.soundcloud != nil {
+                Button("Load Older SoundCloud Likes") { model.send("sync", ["older": true]) }
+                Button("Load All Public SoundCloud Likes") { model.send("sync_all") }
+            }
             Divider()
             Button(state.paused ? "Resume Downloads" : "Pause Downloads") { model.send("pause") }
                 .disabled(!state.live)
@@ -624,6 +699,25 @@ struct DiscoveryInspector: View {
                     }
                     if let source = row.source { Text(source).font(.caption).foregroundStyle(.secondary) }
                     if let detail = row.detail { Text(detail).foregroundStyle(.secondary) }
+                    if row.group == "Excluded", let matched = row.localTitle {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Matched in library: \(matched)")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Button("Move to Filed") { model.toggleExclude([row]) }
+                        }
+                    } else if let candidateTitle = row.candidateTitle, row.candidatePath != nil {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Candidate: \(candidateTitle)")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Button("Confirm Match") { model.acceptMatches([row]) }
+                                Button("Dismiss") { model.dismissMatches([row]) }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
                     DiscoveryRowActions(model: model, rows: rows, state: state)
                     if let track = filedTrack {
                         BetterCopiesSection(track: track)
@@ -694,6 +788,7 @@ struct DiscoveryReviewMenuContent: View {
     var body: some View {
         let ids = rows.compactMap(\.requestID)
         let matchRows = rows.filter(\.has_match)
+        let acceptRows = rows.filter { $0.requestID != nil && $0.candidatePath != nil }
         let jobsByID = Dictionary(uniqueKeysWithValues: state.jobs.map { ($0.id, $0) })
         let pickRows = rows.filter { $0.requestID.flatMap { jobsByID[$0]?.state } == "pick" }
         let nonPickRows = rows.filter {
@@ -734,9 +829,12 @@ struct DiscoveryReviewMenuContent: View {
                 }
             }
             Button("Match Local File…") {
-                promptDiscoveryField(title: "Match Local File", placeholder: "Unique part of the file path", initial: "") {
-                    model.send("match", ["id": id, "path": $0])
-                }
+                model.openMatchPicker(for: row)
+            }
+        }
+        if !acceptRows.isEmpty {
+            Button(acceptRows.count == 1 ? "Confirm Match" : "Confirm \(acceptRows.count) Matches") {
+                model.acceptMatches(acceptRows)
             }
         }
         if !matchRows.isEmpty {
@@ -785,6 +883,104 @@ func promptDiscoveryField(title: String, placeholder: String, initial: String, s
     alert.addButton(withTitle: "Cancel")
     if alert.runModal() == .alertFirstButtonReturn {
         save(field.stringValue)
+    }
+}
+
+private struct MatchLocalTrackSheet: View {
+    let model: DiscoveryModel
+    let target: DiscoveryModel.MatchTarget
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var selectedPath: String?
+
+    private var matches: [DiscoverySnapshot.LocalMatch] {
+        guard let search = model.state?.local_search, search.id == target.id else { return [] }
+        return search.matches
+    }
+
+    private func formatDuration(_ secs: Int64) -> String {
+        guard secs > 0 else { return "" }
+        return String(format: "%d:%02d", secs / 60, secs % 60)
+    }
+
+    private func bind(_ path: String) {
+        model.send("match", ["id": target.id, "path": path])
+        model.send("search_local", [:])
+        dismiss()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Match Local Track").font(.title2.bold())
+                Text(target.title).foregroundStyle(.secondary).lineLimit(2)
+            }
+            TextField("Search title, artist, album, or filename…", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .onChange(of: query) { _, value in
+                    model.send("search_local", ["id": target.id, "query": value])
+                }
+            if matches.isEmpty {
+                ContentUnavailableView(
+                    query.isEmpty ? "No Local Tracks Found" : "No Matching Tracks",
+                    systemImage: "magnifyingglass",
+                    description: Text("Tracks in your configured Rekordbox playlist and watched folders appear here.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(matches, selection: $selectedPath) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(item.label).lineLimit(1)
+                                if item.suggested {
+                                    Text("Suggested")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                }
+                                if item.filed {
+                                    Text("Filed")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Text(URL(fileURLWithPath: item.path).lastPathComponent)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Text(formatDuration(item.duration))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag(item.path)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { bind(item.path) }
+                }
+                .listStyle(.inset(alternatesRowBackgrounds: true))
+            }
+            HStack {
+                if target.currentPath != nil {
+                    Button("Clear Match", role: .destructive) { bind("") }
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    model.send("search_local", [:])
+                    dismiss()
+                }
+                Button("Associate") {
+                    if let path = selectedPath { bind(path) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(selectedPath == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 580, height: 420)
+        .onDisappear { model.send("search_local", [:]) }
     }
 }
 

@@ -557,6 +557,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
         ) {
             let ids = rows.compactMap(\.requestID)
             let matchRows = rows.filter(\.has_match)
+            let acceptRows = rows.filter { $0.requestID != nil && $0.candidatePath != nil }
             let jobsByID = Dictionary(uniqueKeysWithValues: state.jobs.map { ($0.id, $0) })
             let pickRows = rows.filter { $0.requestID.flatMap { jobsByID[$0]?.state } == "pick" }
             let nonPickRows = rows.filter {
@@ -579,9 +580,15 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                     }
                 })
                 menu.addItem(ClosureMenuItem(title: "Match Local File…") {
-                    promptDiscoveryField(title: "Match Local File", placeholder: "Unique part of the file path", initial: "") {
-                        discovery.send("match", ["id": id, "path": $0])
-                    }
+                    discovery.openMatchPicker(for: row)
+                })
+                addedPrior = true
+            }
+            if !acceptRows.isEmpty {
+                menu.addItem(ClosureMenuItem(
+                    title: acceptRows.count == 1 ? "Confirm Match" : "Confirm \(acceptRows.count) Matches"
+                ) {
+                    discovery.acceptMatches(acceptRows)
                 })
                 addedPrior = true
             }

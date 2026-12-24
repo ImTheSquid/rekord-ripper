@@ -664,10 +664,11 @@ impl super::AcquisitionBackend for SoundCloud {
         let (artist, title) = (meta.artist, meta.title);
         let final_path = super::fs::place(&produced, &opts.dest_dir, opts.overwrite)?;
 
-        // A soundcloud stream carries no cover, so the rip has to be given one.
-        // After `place`, so a sidecar for a container that cannot embed lands
-        // beside the finished file rather than in the staging directory.
+        // A soundcloud stream carries no cover or tags, so give the rip both
+        // before recording its final size. After `place`, so any WAV cover
+        // sidecar lands beside the finished file rather than in staging.
         super::ensure_cover(&final_path, meta.artwork_url.as_deref(), opts.deadline);
+        super::ensure_tags(&final_path, title.as_deref(), artist.as_deref());
         // Re-read: embedding rewrites the file, and this is what rekordbox
         // stores as FileSize and what the pending queue guards the entry with.
         let bytes = std::fs::metadata(&final_path)?.len();
@@ -716,17 +717,31 @@ fn parse_download_metadata(stdout: &str) -> DownloadMetadata {
             continue;
         }
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            let raw_artist = ["artist", "uploader", "creator"]
+                .iter()
+                .find_map(|k| v[*k].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            // `track` is the bare title where soundcloud has it; `title` often
+            // carries an "Artist - Title" credit or promo hashtags instead.
+            let (title, artist) = if let Some(track) = v["track"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                (Some(track.to_string()), raw_artist.map(str::to_string))
+            } else if let Some(raw_title) = v["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                crate::audio::parse_unstructured_metadata(raw_artist, raw_title)
+            } else {
+                (None, raw_artist.map(str::to_string))
+            };
             return DownloadMetadata {
-                artist: ["artist", "uploader", "creator"]
-                    .iter()
-                    .find_map(|k| v[*k].as_str())
-                    .map(str::to_string),
-                // `track` is the bare title where soundcloud has it; `title`
-                // often carries an "Artist - Title" prefix instead.
-                title: ["track", "title"]
-                    .iter()
-                    .find_map(|k| v[*k].as_str())
-                    .map(str::to_string),
+                artist,
+                title,
                 duration_secs: v["duration"].as_f64(),
                 artwork_url: best_thumbnail(&v),
             };
@@ -1033,6 +1048,21 @@ mod tests {
             parse_download_metadata("not json"),
             DownloadMetadata::default()
         );
+    }
+
+    #[test]
+    fn soundcloud_download_metadata_splits_artist_title_and_strips_hashtags() {
+        let bootleg = parse_download_metadata(
+            r#"{"uploader":"dudda","title":"playboi carti - overly (dudda bootleg)","duration":150}"#,
+        );
+        assert_eq!(bootleg.artist.as_deref(), Some("playboi carti"));
+        assert_eq!(bootleg.title.as_deref(), Some("overly (dudda bootleg)"));
+
+        let promo = parse_download_metadata(
+            r#"{"uploader":"deskrat","title":"\" pillow fight \" x @des #jerseyclub","duration":120}"#,
+        );
+        assert_eq!(promo.artist.as_deref(), Some("deskrat"));
+        assert_eq!(promo.title.as_deref(), Some(r#"" pillow fight " x @des"#));
     }
 
     #[test]

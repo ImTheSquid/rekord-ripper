@@ -98,6 +98,57 @@ impl Request {
             && self.offer.is_none()
             && (!self.item.liked || !self.item.url.contains("soundcloud.com/"))
     }
+    /// Cleaned `(title, artist)` fallback for importing an untagged file that
+    /// matched this discovery request.
+    pub fn fallback_metadata(&self) -> crate::filing::Fallback {
+        let non_empty = |s: &str| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        if let Some(m) = &self.meta {
+            let artist = non_empty(&m.artist).or_else(|| non_empty(&m.uploader));
+            if m.count > 0 {
+                // Album request: `m.title` is the album name, not a track title.
+                return crate::filing::Fallback {
+                    title: None,
+                    artist,
+                };
+            }
+            if is_unstructured_url(&self.item.url) {
+                let (title, artist) = rekord_ripper::audio::parse_unstructured_metadata(
+                    artist.as_deref(),
+                    &m.title,
+                );
+                return crate::filing::Fallback { title, artist };
+            }
+            return crate::filing::Fallback {
+                title: non_empty(&m.title),
+                artist,
+            };
+        }
+
+        let raw = self.custom.as_deref().unwrap_or(&self.item.title).trim();
+        if raw.is_empty()
+            || raw.starts_with("SoundCloud track ")
+            || raw.starts_with("SoundCloud set ")
+        {
+            return crate::filing::Fallback::default();
+        }
+        let (title, artist) = rekord_ripper::audio::parse_unstructured_metadata(None, raw);
+        crate::filing::Fallback { title, artist }
+    }
+}
+
+fn is_unstructured_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    ["soundcloud.com", "youtube.com", "youtu.be"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 pub fn requests(db: &Inbox) -> Result<Vec<Request>> {
@@ -178,6 +229,12 @@ pub fn bind(db: &Inbox, id: i64, hit: Option<&Entry>) -> Result<()> {
     db.0.execute("INSERT INTO details(id,manual_path) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET manual_path=excluded.manual_path",params![id,path])?;
     if let Some(f) = hit {
         save_match(db, id, f, true)?;
+        // Associating a track explicitly un-excludes it (including >15 min items)
+        // so it moves immediately into Filed or Downloaded.
+        db.0.execute(
+            "INSERT OR REPLACE INTO exclusions(key,excluded) VALUES(?1,0)",
+            [format!("id:{id}")],
+        )?;
     }
     tx.commit()?;
     Ok(())
@@ -546,6 +603,12 @@ impl Row {
     }
     pub fn status(&self) -> &'static str {
         if self.group == Group::Excluded {
+            if self.local.as_ref().is_some_and(|f| f.file.filed) {
+                return "In Library";
+            }
+            if let Some(h) = &self.hint {
+                return h.reason;
+            }
             return if self.duration() > MAX_SECONDS {
                 ">15 min"
             } else {
@@ -805,12 +868,158 @@ fn resolve(db: &Inbox, persist: bool) -> Result<Vec<Row>> {
                     .as_ref()
                     .and_then(|f| decisions.get(f.file.path.to_str()?).copied())
             })
-            .unwrap_or_else(|| row.duration() > MAX_SECONDS);
+            .unwrap_or_else(|| {
+                row.duration() > MAX_SECONDS
+                    && !row.local.as_ref().is_some_and(|f| f.file.filed)
+            });
         if excluded {
             row.group = Group::Excluded;
         }
     }
     Ok(rows)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LocalMatch {
+    pub path: String,
+    pub label: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: i64,
+    pub filed: bool,
+    pub folder: String,
+    pub suggested: bool,
+}
+
+fn tokens(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Rank local inventory files for manually associating a discovery request.
+pub fn search_local(
+    db: &Inbox,
+    id: i64,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<LocalMatch>> {
+    let files = catalog::inventory(db)?;
+    let row = snapshot(db)?
+        .into_iter()
+        .find(|r| r.request.as_ref().is_some_and(|req| req.item.id == id));
+    let req = row.as_ref().and_then(|r| r.request.as_ref());
+    let candidate_path = row
+        .as_ref()
+        .and_then(|r| r.hint.as_ref())
+        .and_then(|h| h.candidate.as_ref())
+        .map(|f| f.file.path.clone());
+    let matcher = req.map(Query::new);
+    let req_tokens: HashSet<String> = req
+        .map(|r| {
+            let mut set = HashSet::new();
+            set.extend(tokens(&r.title()));
+            if let Some(m) = &r.meta {
+                set.extend(tokens(&m.artist));
+                set.extend(tokens(&m.uploader));
+            }
+            set
+        })
+        .unwrap_or_default();
+    let req_seconds = row.as_ref().map(Row::duration).unwrap_or_default();
+    let q_terms: Vec<String> = query
+        .split_whitespace()
+        .map(|s| s.to_lowercase())
+        .collect();
+
+    let mut ranked = Vec::new();
+    for entry in files {
+        if entry.file.moved {
+            continue;
+        }
+        let Some(path_str) = entry.file.path.to_str() else {
+            continue;
+        };
+        let label = entry.file.label();
+        if !q_terms.is_empty() {
+            let hay = format!(
+                "{} {} {} {}",
+                entry.file.title, entry.file.artist, entry.file.album, path_str
+            )
+            .to_lowercase();
+            if !q_terms.iter().all(|term| hay.contains(term)) {
+                continue;
+            }
+        }
+        let mut score: i64 = 0;
+        let is_candidate = candidate_path.as_ref() == Some(&entry.file.path);
+        if is_candidate {
+            score += 1000;
+        }
+        let key = Key::new(&entry.file);
+        if let Some(q) = &matcher {
+            if q.matches(&key) {
+                score += 500;
+            } else if q.likely(&key) {
+                score += 250;
+            }
+        }
+        if !req_tokens.is_empty() {
+            let mut file_tokens = HashSet::new();
+            file_tokens.extend(tokens(&entry.file.title));
+            file_tokens.extend(tokens(&entry.file.artist));
+            file_tokens.extend(tokens(&entry.file.stem()));
+            let overlap = req_tokens.intersection(&file_tokens).count() as i64;
+            score += overlap * 35;
+        }
+        if req_seconds > 0 && entry.file.seconds > 0 {
+            let diff = req_seconds.abs_diff(entry.file.seconds);
+            if diff <= 2 {
+                score += 80;
+            } else if diff <= 5 {
+                score += 40;
+            } else if diff <= 15 {
+                score += 15;
+            }
+        }
+        if entry.file.filed {
+            score += 20;
+        }
+        let folder = entry
+            .file
+            .path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let suggested = is_candidate || score >= 140;
+        ranked.push((
+            score,
+            entry.file.filed,
+            label.to_lowercase(),
+            LocalMatch {
+                path: path_str.to_owned(),
+                label,
+                title: entry.file.title,
+                artist: entry.file.artist,
+                album: entry.file.album,
+                duration: entry.file.seconds,
+                filed: entry.file.filed,
+                folder,
+                suggested,
+            },
+        ));
+    }
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.path.cmp(&b.3.path))
+    });
+    Ok(ranked.into_iter().take(limit).map(|(_, _, _, m)| m).collect())
 }
 
 #[cfg(test)]
@@ -1070,6 +1279,42 @@ mod tests {
         assert_eq!(row.status(), "Possible");
         assert_eq!(row.group, Group::Need);
         assert!(crate::batch::entries(&db)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn manual_match_unexcludes_and_local_search_ranks_candidates_first() -> Result<()> {
+        let db = discovery_db()?;
+        let id = requests(&db)?[0].item.id;
+        // Manually exclude the item first.
+        snapshot(&db)?[0].toggle_excluded(&db)?;
+        assert_eq!(snapshot(&db)?[0].group, Group::Excluded);
+
+        let f_candidate = tempfile::NamedTempFile::new()?;
+        let f_other = tempfile::NamedTempFile::new()?;
+        add_file(&db, f_candidate.path(), "Illegal Girl Anthem (VIP)")?;
+        add_file(&db, f_other.path(), "Completely Different Track")?;
+
+        // Excluded row still surfaces the Possible candidate status.
+        let row = snapshot(&db)?.remove(0);
+        assert_eq!(row.group, Group::Excluded);
+        assert_eq!(row.status(), "Possible");
+
+        // Local search ranks the candidate ahead of unrelated tracks and supports filtering.
+        let ranked = search_local(&db, id, "", 10)?;
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].title, "Illegal Girl Anthem (VIP)");
+        assert!(ranked[0].suggested);
+        let filtered = search_local(&db, id, "different", 10)?;
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].title, "Completely Different Track");
+
+        // Binding the candidate clears the exclusion and moves it into Filed.
+        let candidate = row.hint.unwrap().candidate.unwrap();
+        bind(&db, id, Some(&candidate))?;
+        let after = snapshot(&db)?.remove(0);
+        assert_eq!(after.group, Group::Filed);
+        assert_eq!(after.local.as_ref().unwrap().file.path, f_candidate.path());
         Ok(())
     }
 }

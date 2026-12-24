@@ -194,10 +194,57 @@ pub fn stamp(path: &Path) -> Result<String> {
     ))
 }
 
-pub fn apply(
-    home: &Path,
-    files: &[(PathBuf, String, Option<String>)],
-) -> Result<Vec<(PathBuf, String)>> {
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Fallback {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub path: PathBuf,
+    pub stamp: String,
+    pub existing: Option<String>,
+    pub fallback: Fallback,
+}
+
+/// Resolve `(title, artist)` overrides for `import::plan_insert`.
+///
+/// Embedded file tags always win. Discovery request metadata fills any missing
+/// field, and if a file has neither embedded tags nor a matched request we
+/// parse `"Artist - Title"` (or `"Uploader - Artist - Title"`) from its stem.
+pub(crate) fn resolve_tags(
+    path: &Path,
+    tags: &audio::Tags,
+    fallback: &Fallback,
+) -> (Option<String>, Option<String>) {
+    let has_title = tags.title.is_some();
+    let has_artist = tags.artist.is_some() || tags.album_artist.is_some();
+    if has_title && has_artist {
+        return (None, None);
+    }
+
+    let mut title = (!has_title).then(|| fallback.title.clone()).flatten();
+    let mut artist = (!has_artist).then(|| fallback.artist.clone()).flatten();
+
+    if !has_title && title.is_none() {
+        let (parsed_title, parsed_artist) = audio::parse_filename_metadata(path);
+        if !has_artist && artist.is_none() {
+            title = parsed_title;
+            artist = parsed_artist;
+        } else if let (Some(pt), Some(pa)) = (parsed_title, parsed_artist)
+            && artist
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&pa))
+        {
+            title = Some(pt);
+        }
+    }
+
+    (title, artist)
+}
+
+pub fn apply(home: &Path, files: &[Task]) -> Result<Vec<(PathBuf, String)>> {
     if files.is_empty() {
         return Ok(vec![]);
     }
@@ -214,7 +261,13 @@ pub fn apply(
     let mut backup = None;
     // Re-plan each entry against previous inserts, including partially completed
     // batches. Never trust IDs parsed from a CLI transcript.
-    for (path, expected, existing) in files {
+    for Task {
+        path,
+        stamp: expected,
+        existing,
+        fallback,
+    } in files
+    {
         let result = (|| -> Result<String> {
             let canonical = fs::canonicalize(path)?;
             ensure!(
@@ -264,7 +317,9 @@ pub fn apply(
             if let Some(id) = import::existing_row_for_path(&db, &canonical)? {
                 return Ok(id);
             }
-            let row = import::plan_insert(&db, path, &info, None, None)?;
+            let (title, artist) = resolve_tags(path, &info.tags, fallback);
+            let row =
+                import::plan_insert(&db, path, &info, title.as_deref(), artist.as_deref())?;
             import::check_schema(&db, &row)?;
             if backup.is_none() {
                 guard()?;
@@ -293,6 +348,151 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resolve_tags_prefers_file_tags_then_request_then_filename() {
+        let path = Path::new("/music/dudda - playboi carti - overly (dudda bootleg).wav");
+        let fallback = Fallback {
+            title: Some("overly (dudda bootleg)".into()),
+            artist: Some("playboi carti".into()),
+        };
+
+        // Embedded tags always win.
+        let tagged = audio::Tags {
+            title: Some("Embedded Title".into()),
+            artist: Some("Embedded Artist".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_tags(path, &tagged, &fallback), (None, None));
+
+        // Missing tags fall back to the matched Discovery request.
+        assert_eq!(
+            resolve_tags(path, &audio::Tags::default(), &fallback),
+            (
+                Some("overly (dudda bootleg)".into()),
+                Some("playboi carti".into())
+            )
+        );
+
+        // Partial tags only fill what is missing.
+        let title_only = audio::Tags {
+            title: Some("Original Title".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_tags(path, &title_only, &fallback),
+            (None, Some("playboi carti".into()))
+        );
+
+        // Unmatched untagged file parses cleanly from its filename stem.
+        assert_eq!(
+            resolve_tags(path, &audio::Tags::default(), &Fallback::default()),
+            (
+                Some("overly (dudda bootleg)".into()),
+                Some("playboi carti".into())
+            )
+        );
+
+        // Album fallback supplies artist without clobbering track title; strips
+        // redundant leading artist from the filename stem when it matches.
+        let album_fallback = Fallback {
+            title: None,
+            artist: Some("Burial".into()),
+        };
+        assert_eq!(
+            resolve_tags(
+                Path::new("/music/01 - Burial - Archangel.wav"),
+                &audio::Tags::default(),
+                &album_fallback
+            ),
+            (Some("Archangel".into()), Some("Burial".into()))
+        );
+        assert_eq!(
+            resolve_tags(
+                Path::new("/music/01 - Archangel.wav"),
+                &audio::Tags::default(),
+                &album_fallback
+            ),
+            (None, Some("Burial".into()))
+        );
+    }
+
+    #[test]
+    fn request_fallback_handles_soundcloud_structured_and_album_sources() {
+        use crate::{discovery::Meta, inbox::Item, queue::Request};
+
+        let make_req = |url: &str, meta: Option<Meta>, custom: Option<&str>| Request {
+            item: Item {
+                id: 1,
+                url: url.into(),
+                title: "raw".into(),
+                liked: false,
+                shared: false,
+                playlist: false,
+            },
+            meta,
+            offer: None,
+            checked: 0,
+            custom: custom.map(str::to_owned),
+            manual: None,
+        };
+
+        // SoundCloud edit with "Artist - Title" in title and uploader in artist.
+        let sc = make_req(
+            "https://soundcloud.com/dudda/overly",
+            Some(Meta {
+                title: "playboi carti - overly (dudda bootleg) [FREE DL]".into(),
+                artist: "dudda".into(),
+                uploader: "dudda".into(),
+                ..Default::default()
+            }),
+            None,
+        );
+        assert_eq!(
+            sc.fallback_metadata(),
+            Fallback {
+                title: Some("overly (dudda bootleg)".into()),
+                artist: Some("playboi carti".into()),
+            }
+        );
+
+        // Structured source (Apple Music) keeps hyphenated title intact.
+        let apple = make_req(
+            "https://music.apple.com/us/album/example/1?i=2",
+            Some(Meta {
+                title: "One - Two".into(),
+                artist: "Real Artist".into(),
+                ..Default::default()
+            }),
+            None,
+        );
+        assert_eq!(
+            apple.fallback_metadata(),
+            Fallback {
+                title: Some("One - Two".into()),
+                artist: Some("Real Artist".into()),
+            }
+        );
+
+        // Album request only provides artist, never the album name as track title.
+        let album = make_req(
+            "https://burial.bandcamp.com/album/untrue",
+            Some(Meta {
+                title: "Untrue".into(),
+                artist: "Burial".into(),
+                count: 13,
+                ..Default::default()
+            }),
+            None,
+        );
+        assert_eq!(
+            album.fallback_metadata(),
+            Fallback {
+                title: None,
+                artist: Some("Burial".into()),
+            }
+        );
+    }
+
     #[test]
     fn precise_names() {
         let prefix = "all ";

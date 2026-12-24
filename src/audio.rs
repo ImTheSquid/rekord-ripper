@@ -4,7 +4,7 @@
 //! hand-created row needs them from somewhere. ffprobe is already a dependency of
 //! the fingerprint path, so this adds no new requirement.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -207,6 +207,377 @@ fn build_tags(raw: &[(String, String)]) -> Tags {
     }
 }
 
+/// Write `title` and/or `artist` into `path` when the file is missing those
+/// tags. Existing embedded tags are preserved, audio streams and cover art are
+/// copied untouched, and FLAC seek tables stay intact.
+///
+/// Returns `Ok(true)` if the file was updated, `Ok(false)` if it already had
+/// the requested tags or uses a container we do not rewrite.
+pub fn write_missing_tags(
+    path: &Path,
+    title: Option<&str>,
+    artist: Option<&str>,
+) -> Result<bool> {
+    let title = title.map(str::trim).filter(|s| !s.is_empty());
+    let artist = artist.map(str::trim).filter(|s| !s.is_empty());
+    if title.is_none() && artist.is_none() {
+        return Ok(false);
+    }
+
+    let info = probe(path)?;
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if info.tags.title.is_none()
+        && let Some(t) = title
+    {
+        pairs.push(("title", t));
+    }
+    if info.tags.artist.is_none()
+        && info.tags.album_artist.is_none()
+        && let Some(a) = artist
+    {
+        pairs.push(("artist", a));
+    }
+    if pairs.is_empty() {
+        return Ok(false);
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext == "flac" {
+        crate::flac::set_tags(path, &pairs)?;
+        return Ok(true);
+    }
+    if !matches!(
+        ext.as_str(),
+        "mp3" | "m4a" | "mp4" | "aiff" | "aif" | "aiffc" | "wav" | "wave"
+    ) {
+        return Ok(false);
+    }
+
+    let staged = staged_tag_sibling(path, &ext)?;
+    let mut cmd = proc::capture("ffmpeg");
+    cmd.args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(path)
+        .args(["-map", "0:a", "-map", "0:v?", "-c", "copy"]);
+    match ext.as_str() {
+        "mp3" => {
+            cmd.args(["-id3v2_version", "3"]);
+        }
+        "aiff" | "aif" | "aiffc" => {
+            cmd.args(["-write_id3v2", "1"]);
+        }
+        _ => {}
+    }
+    for (k, v) in &pairs {
+        cmd.arg("-metadata").arg(format!("{k}={v}"));
+    }
+    cmd.arg(&staged);
+
+    let out = proc::run_with_deadline(cmd, Instant::now() + PROBE_TIMEOUT).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staged);
+    })?;
+    if !out.status.success() || std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0) == 0 {
+        let _ = std::fs::remove_file(&staged);
+        bail!(
+            "writing tags to {}: {}",
+            path.display(),
+            proc::stderr_tail(&out.stderr)
+        );
+    }
+    std::fs::rename(&staged, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staged);
+    })?;
+    Ok(true)
+}
+
+fn staged_tag_sibling(audio: &Path, ext: &str) -> Result<PathBuf> {
+    let stem = audio
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("{} has no filename", audio.display()))?;
+    let parent = audio.parent().unwrap_or(Path::new("."));
+    let stem: String = stem.chars().take(120).collect();
+    Ok(parent.join(format!(".rr-tag-{stem}.{ext}")))
+}
+
+/// Clean promotional tails and split `"Artist - Title"` from unstructured
+/// sources like SoundCloud or YouTube. Returns `(title, artist)`.
+///
+/// Only splits when the left side looks like an artist (not a date or track
+/// number) and the right side is not a bare version/mix suffix like
+/// `"Extended Mix"` or `"Dudda Bootleg"`.
+pub fn parse_unstructured_metadata(
+    artist: Option<&str>,
+    raw_title: &str,
+) -> (Option<String>, Option<String>) {
+    let cleaned = strip_promo_tail(raw_title);
+    let fallback_artist = artist
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if cleaned.is_empty() {
+        return (None, fallback_artist);
+    }
+
+    if let Some((left, right)) = split_artist_title(&cleaned) {
+        return (Some(right.to_string()), Some(left.to_string()));
+    }
+    (Some(cleaned), fallback_artist)
+}
+
+/// Best-effort `(title, artist)` parsed from an untagged file's stem.
+///
+/// Handles both `"Artist - Title"` and yt-dlp's `"Uploader - Artist - Title"`
+/// shape (when the SoundCloud title already carried an `"Artist - Title"`
+/// credit) without splitting bare `"Title - Extended Mix"` suffixes or track
+/// number prefixes like `"01 - Intro"`.
+pub fn parse_filename_metadata(path: &Path) -> (Option<String>, Option<String>) {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return (None, None);
+    };
+    let cleaned = strip_promo_tail(stem);
+    if cleaned.is_empty() {
+        return (None, None);
+    }
+
+    if let Some((first, rest)) = first_dash_split(&cleaned) {
+        // Track number prefix (`01 - Artist - Title`) or yt-dlp's
+        // `Uploader - Artist - Title`: if the remainder itself is a clean
+        // `Artist - Title` pair, take that inner pair.
+        if let Some((mid, tail)) = split_artist_title(rest) {
+            return (Some(tail.to_string()), Some(mid.to_string()));
+        }
+        if !is_non_artist_prefix(first) && !is_version_suffix(rest) {
+            return (Some(rest.to_string()), Some(first.to_string()));
+        }
+    }
+    (Some(cleaned), None)
+}
+
+fn first_dash_split(s: &str) -> Option<(&str, &str)> {
+    const SEPS: [&str; 3] = [" - ", " – ", " — "];
+    SEPS.iter()
+        .filter_map(|sep| s.find(sep).map(|idx| (idx, *sep)))
+        .min_by_key(|(idx, _)| *idx)
+        .and_then(|(idx, sep)| {
+            let left = s[..idx].trim();
+            let right = s[idx + sep.len()..].trim();
+            (!left.is_empty() && !right.is_empty()).then_some((left, right))
+        })
+}
+
+fn split_artist_title(s: &str) -> Option<(&str, &str)> {
+    let (left, right) = first_dash_split(s)?;
+    if is_non_artist_prefix(left) || is_version_suffix(right) {
+        return None;
+    }
+    Some((left, right))
+}
+
+fn is_non_artist_prefix(left: &str) -> bool {
+    let s = left.trim();
+    if s.is_empty() {
+        return true;
+    }
+    // Bare track numbers ("01", "2", "01.") or dates ("2024.05.12", "2024-05-12").
+    s.bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'/' | b' '))
+}
+
+fn is_version_suffix(right: &str) -> bool {
+    let r = right.trim();
+    if r.is_empty() {
+        return true;
+    }
+    // An inner separator means `"Title - Version"` (e.g. `"Overly - Dudda Bootleg"`),
+    // and parentheses/brackets mean `"Title (Remix)"` — both are real titles, not
+    // bare version suffixes.
+    if first_dash_split(r).is_some() || r.contains(['(', ')', '[', ']']) {
+        return false;
+    }
+    let words: Vec<String> = r
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() || words.len() > 4 {
+        return false;
+    }
+    const VERSION_WORDS: &[&str] = &[
+        "mix",
+        "remix",
+        "edit",
+        "bootleg",
+        "flip",
+        "rework",
+        "dub",
+        "vip",
+        "version",
+        "instrumental",
+        "acapella",
+        "accapella",
+        "remaster",
+        "remastered",
+        "live",
+        "demo",
+        "extended",
+        "slowed",
+        "reverb",
+        "spedup",
+        "acoustic",
+        "single",
+        "ep",
+        "lp",
+        "preview",
+        "teaser",
+        "clip",
+        "cut",
+        "master",
+        "unmastered",
+        "clean",
+        "dirty",
+        "explicit",
+        "intro",
+        "outro",
+    ];
+    let last = words.last().unwrap().as_str();
+    if VERSION_WORDS.contains(&last) {
+        return true;
+    }
+    if words.len() >= 2 {
+        let pair = (words[words.len() - 2].as_str(), last);
+        if matches!(
+            pair,
+            ("sped", "up")
+                | ("free", "dl")
+                | ("free", "download")
+                | ("out", "now")
+                | ("radio", "edit")
+                | ("club", "mix")
+                | ("extended", "mix")
+                | ("original", "mix")
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Remove trailing promotional `#hashtags` and `[FREE DL]` / `(OUT NOW...)`
+/// markers without touching version tags like `#ClubRemix` or `(Edit)`.
+fn strip_promo_tail(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let before = s;
+        s = strip_trailing_promo_hashtags(s);
+        s = strip_trailing_promo_bracket(s);
+        s = strip_trailing_promo_dash(s);
+        if s == before {
+            break;
+        }
+    }
+    s.to_string()
+}
+
+fn strip_trailing_promo_hashtags(mut s: &str) -> &str {
+    const KEEP_VERSION: &[&str] = &[
+        "mix",
+        "remix",
+        "edit",
+        "bootleg",
+        "flip",
+        "version",
+        "dub",
+        "vip",
+        "instrumental",
+        "live",
+        "remaster",
+        "acapella",
+        "spedup",
+        "slowed",
+        "rework",
+        "extended",
+        "demo",
+    ];
+    while let Some((prefix, word)) = s.rsplit_once(char::is_whitespace) {
+        let Some(tag) = word.strip_prefix('#') else {
+            break;
+        };
+        let norm: String = tag
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        if tag.is_empty()
+            || !tag.chars().all(|c| c.is_alphanumeric() || c == '_')
+            || KEEP_VERSION.iter().any(|v| norm.contains(v))
+        {
+            break;
+        }
+        let next = prefix.trim_end();
+        if next.is_empty() {
+            break;
+        }
+        s = next;
+    }
+    s
+}
+
+fn strip_trailing_promo_bracket(s: &str) -> &str {
+    let Some((open, close)) = [('(', ')'), ('[', ']'), ('*', '*')]
+        .into_iter()
+        .find(|(_, c)| s.ends_with(*c))
+    else {
+        return s;
+    };
+    let inner_end = s.len() - close.len_utf8();
+    let Some(open_idx) = s[..inner_end].rfind(open) else {
+        return s;
+    };
+    let inner = s[open_idx + open.len_utf8()..inner_end]
+        .trim()
+        .to_ascii_lowercase();
+    let is_promo = matches!(
+        inner.as_str(),
+        "free dl"
+            | "free download"
+            | "freedl"
+            | "dl in bio"
+            | "free dl in bio"
+            | "link in bio"
+            | "out now"
+    ) || inner.starts_with("out now ")
+        || inner.starts_with("free dl ")
+        || inner.starts_with("free download ");
+    if !is_promo {
+        return s;
+    }
+    let next = s[..open_idx].trim_end();
+    if next.is_empty() { s } else { next }
+}
+
+fn strip_trailing_promo_dash(s: &str) -> &str {
+    for sep in [" - ", " – ", " — "] {
+        if let Some((prefix, suffix)) = s.rsplit_once(sep) {
+            let lower = suffix.trim().to_ascii_lowercase();
+            let is_promo = matches!(
+                lower.as_str(),
+                "free dl" | "free download" | "freedl" | "out now"
+            ) || lower.starts_with("out now ");
+            if is_promo && !prefix.trim().is_empty() {
+                return prefix.trim_end();
+            }
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +680,170 @@ bit_rate=128000
     #[test]
     fn probing_a_missing_file_errors_rather_than_panicking() {
         assert!(probe(Path::new("/nonexistent/x.flac")).is_err());
+    }
+
+    #[test]
+    fn unstructured_metadata_splits_artist_title_and_cleans_promo_tails() {
+        assert_eq!(
+            parse_unstructured_metadata(Some("dudda"), "playboi carti - overly (dudda bootleg)"),
+            (
+                Some("overly (dudda bootleg)".into()),
+                Some("playboi carti".into())
+            )
+        );
+        assert_eq!(
+            parse_unstructured_metadata(
+                Some("fortheinternet"),
+                "leroy - snare of a lifetime (fortheinternet edit)"
+            ),
+            (
+                Some("snare of a lifetime (fortheinternet edit)".into()),
+                Some("leroy".into())
+            )
+        );
+        assert_eq!(
+            parse_unstructured_metadata(Some("DJ COOLBOY"), "guide me"),
+            (Some("guide me".into()), Some("DJ COOLBOY".into()))
+        );
+        assert_eq!(
+            parse_unstructured_metadata(
+                Some("deskrat"),
+                r#"" pillow fight " x @des #jerseyclub #club"#
+            ),
+            (
+                Some(r#"" pillow fight " x @des"#.into()),
+                Some("deskrat".into())
+            )
+        );
+        assert_eq!(
+            parse_unstructured_metadata(
+                Some("Ghosty"),
+                "Loski - Money And Beef (Ghosty Edit) [FREE DL]"
+            ),
+            (
+                Some("Money And Beef (Ghosty Edit)".into()),
+                Some("Loski".into())
+            )
+        );
+        // Version hashtag stays put; version suffix after a dash is not split as title.
+        assert_eq!(
+            parse_unstructured_metadata(Some("DJ"), "Track Name #ClubRemix"),
+            (Some("Track Name #ClubRemix".into()), Some("DJ".into()))
+        );
+        assert_eq!(
+            parse_unstructured_metadata(Some("DJ COOLBOY"), "Guide Me - Extended Mix"),
+            (
+                Some("Guide Me - Extended Mix".into()),
+                Some("DJ COOLBOY".into())
+            )
+        );
+        assert_eq!(
+            parse_unstructured_metadata(Some("dudda"), "Overly - Dudda Bootleg"),
+            (Some("Overly - Dudda Bootleg".into()), Some("dudda".into()))
+        );
+        // Three-part "Artist - Title - Version" still splits artist from "Title - Version".
+        assert_eq!(
+            parse_unstructured_metadata(Some("dudda"), "Playboi Carti - Overly - Dudda Bootleg"),
+            (
+                Some("Overly - Dudda Bootleg".into()),
+                Some("Playboi Carti".into())
+            )
+        );
+        // Date prefix is not treated as an artist.
+        assert_eq!(
+            parse_unstructured_metadata(Some("DJ"), "2024.05.12 - Untitled"),
+            (Some("2024.05.12 - Untitled".into()), Some("DJ".into()))
+        );
+    }
+
+    #[test]
+    fn filename_metadata_handles_artist_title_and_uploader_artist_title() {
+        assert_eq!(
+            parse_filename_metadata(Path::new(
+                "/music/dudda - playboi carti - overly (dudda bootleg).mp3"
+            )),
+            (
+                Some("overly (dudda bootleg)".into()),
+                Some("playboi carti".into())
+            )
+        );
+        assert_eq!(
+            parse_filename_metadata(Path::new("/music/DJ COOLBOY - guide me.wav")),
+            (Some("guide me".into()), Some("DJ COOLBOY".into()))
+        );
+        assert_eq!(
+            parse_filename_metadata(Path::new("/music/01 - Burial - Archangel.flac")),
+            (Some("Archangel".into()), Some("Burial".into()))
+        );
+        assert_eq!(
+            parse_filename_metadata(Path::new("/music/01 - Intro.wav")),
+            (Some("01 - Intro".into()), None)
+        );
+        assert_eq!(
+            parse_filename_metadata(Path::new("/music/Guide Me - Extended Mix.wav")),
+            (Some("Guide Me - Extended Mix".into()), None)
+        );
+        assert_eq!(
+            parse_filename_metadata(Path::new(
+                "/music/Playboi Carti - Overly - Dudda Bootleg.wav"
+            )),
+            (
+                Some("Overly - Dudda Bootleg".into()),
+                Some("Playboi Carti".into())
+            )
+        );
+    }
+
+    #[test]
+    fn write_missing_tags_fills_gaps_without_overwriting_existing_tags_or_cover() {
+        let dir = std::env::temp_dir().join(format!("rr-tags-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, extra: &[&str]| -> Option<PathBuf> {
+            let out = dir.join(name);
+            let mut cmd = proc::capture("ffmpeg");
+            cmd.args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
+                .args(extra)
+                .arg(&out);
+            proc::run_with_deadline(cmd, Instant::now() + PROBE_TIMEOUT)
+                .is_ok_and(|o| o.status.success())
+                .then_some(out)
+        };
+
+        for name in ["a.mp3", "a.m4a", "a.aiff", "a.wav", "a.flac"] {
+            let Some(p) = make(name, &[]) else {
+                let _ = std::fs::remove_dir_all(&dir);
+                return; // no ffmpeg here
+            };
+            assert!(
+                write_missing_tags(&p, Some("overly (dudda bootleg)"), Some("playboi carti"))
+                    .unwrap()
+            );
+            let info = probe(&p).unwrap();
+            assert_eq!(
+                info.tags.title.as_deref(),
+                Some("overly (dudda bootleg)"),
+                "{name}"
+            );
+            assert_eq!(info.tags.artist.as_deref(), Some("playboi carti"), "{name}");
+
+            // Calling again with different values leaves existing tags alone.
+            assert!(!write_missing_tags(&p, Some("Other"), Some("Other")).unwrap());
+            let after = probe(&p).unwrap();
+            assert_eq!(after.tags.title.as_deref(), Some("overly (dudda bootleg)"));
+            assert_eq!(after.tags.artist.as_deref(), Some("playboi carti"));
+        }
+
+        // Partial tags: keep the file's title and fill only the missing artist.
+        if let Some(partial) = make("partial.mp3", &["-metadata", "title=Original Title"]) {
+            assert!(
+                write_missing_tags(&partial, Some("Fallback Title"), Some("Fallback Artist"))
+                    .unwrap()
+            );
+            let info = probe(&partial).unwrap();
+            assert_eq!(info.tags.title.as_deref(), Some("Original Title"));
+            assert_eq!(info.tags.artist.as_deref(), Some("Fallback Artist"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

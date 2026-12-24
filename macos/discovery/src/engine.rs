@@ -109,6 +109,11 @@ enum Action {
         id: i64,
         path: String,
     },
+    SearchLocal {
+        id: Option<i64>,
+        #[serde(default)]
+        query: String,
+    },
     Edit {
         id: i64,
         title: String,
@@ -264,6 +269,7 @@ struct Engine {
     cart: cart::Worker,
     inspected: Option<i64>,
     offers: Vec<Choice>,
+    local_search: Option<(i64, String, Vec<queue::LocalMatch>)>,
     plan: Option<Review>,
     review_error: Option<Value>,
     lookup: Option<thread::JoinHandle<Result<String>>>,
@@ -329,6 +335,7 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         library_error: None,
         inspected: None,
         offers: Vec::new(),
+        local_search: None,
         plan: None,
         review_error: None,
         lookup: None,
@@ -792,13 +799,18 @@ impl Engine {
             }
             Action::Match { id, path } => {
                 let files = catalog::inventory(&self.db)?;
-                let matched: Vec<_> = files
-                    .iter()
-                    .filter(|f| f.file.path.to_string_lossy().contains(&path))
-                    .collect();
                 let selected = if path.trim().is_empty() {
                     None
+                } else if let Some(exact) = files
+                    .iter()
+                    .find(|f| f.file.path.to_str() == Some(path.as_str()))
+                {
+                    Some(exact)
                 } else {
+                    let matched: Vec<_> = files
+                        .iter()
+                        .filter(|f| f.file.path.to_string_lossy().contains(&path))
+                        .collect();
                     ensure!(
                         matched.len() == 1,
                         "Enter a unique part of a local file path."
@@ -806,6 +818,13 @@ impl Engine {
                     Some(matched[0])
                 };
                 queue::bind(&self.db, id, selected)?;
+                self.local_search = None;
+            }
+            Action::SearchLocal { id, query } => {
+                self.local_search = match id {
+                    Some(id) => Some((id, query.clone(), queue::search_local(&self.db, id, &query, 60)?)),
+                    None => None,
+                };
             }
             Action::Edit { id, title } => queue::edit(&self.db, id, title.trim())?,
             Action::DismissMatch { key } => queue::dismiss(&self.db, &self.row(&key)?)?,
@@ -925,8 +944,13 @@ impl Engine {
         }
         let tx = self.db.writer()?;
         write_setting(&self.db, PREFS, &serde_json::to_string(&settings)?)?;
-        tx.commit()?;
         let previous = config::get();
+        if previous.soundcloud_playlist != settings.soundcloud_playlist {
+            self.db
+                .0
+                .execute("DELETE FROM settings WHERE key='soundcloud_playlist_title'", [])?;
+        }
+        tx.commit()?;
         let sources_changed = previous.soundcloud != settings.soundcloud
             || previous.soundcloud_playlist != settings.soundcloud_playlist;
         config::set(settings);
@@ -1042,6 +1066,8 @@ impl Engine {
             "path": r.local.as_ref().map(|f| &f.file.path),
             "track_id": r.local.as_ref().and_then(|f| f.file.track.as_deref()),
             "local_title": r.local.as_ref().map(|f| f.file.label()),
+            "candidate_path": r.hint.as_ref().and_then(|h| h.candidate.as_ref()).map(|f| &f.file.path),
+            "candidate_title": r.hint.as_ref().and_then(|h| h.candidate.as_ref()).map(|f| f.file.label()),
             "has_match": r.hint.is_some(),
             "loading": r.request.as_ref().is_some_and(queue::Request::loading_metadata),
         })).collect::<Vec<_>>();
@@ -1066,8 +1092,12 @@ impl Engine {
             "error": self.error.as_ref().map(|(id, message)| json!({"id": id, "message": message})),
             "library_error": self.library_error,
             "downloads":self.scheduler.summary(), "settings":config::get(),
+            "soundcloud_playlist_title": catalog::setting(&self.db, "soundcloud_playlist_title")?,
             "cart_status":cart_status, "cart_busy":cart_busy, "cart_completed":cart_completed,
             "rows":rows, "jobs":jobs, "offers":offers, "inspected":self.inspected, "archives":archives,
+            "local_search": self.local_search.as_ref().map(|(id, query, matches)| json!({
+                "id": id, "query": query, "matches": matches
+            })),
             "plan":self.plan.as_ref().map(|r| r.snapshot(bandcamp::Rates::for_display)), "review_error":self.review_error,
         }))
     }
@@ -1319,6 +1349,7 @@ mod tests {
             library_error: None,
             inspected: None,
             offers: Vec::new(),
+            local_search: None,
             plan: None,
             review_error: None,
             lookup: None,

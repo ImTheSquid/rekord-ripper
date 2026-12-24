@@ -110,6 +110,33 @@ pub fn attach_pages(dir: &Path, links: &mut [Link]) -> Result<()> {
     Ok(())
 }
 
+/// Extract the SoundCloud playlist title from the `api-v2.soundcloud.com`
+/// response yt-dlp already dumped while reading the playlist.
+pub fn playlist_title(dir: &Path) -> Option<String> {
+    for entry in fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if !path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .contains("api-v2.soundcloud.com")
+        {
+            continue;
+        }
+        let Ok(v) = serde_json::from_reader::<_, Value>(fs::File::open(path).ok()?) else {
+            continue;
+        };
+        if v["tracks"].is_array() {
+            let title = field(&v, "title");
+            if !title.is_empty() {
+                return Some(title);
+            }
+        }
+    }
+    None
+}
+
 fn client_id_from_pages(dir: &Path) -> Option<String> {
     for entry in fs::read_dir(dir).ok()? {
         let Ok(entry) = entry else { continue };
@@ -451,6 +478,12 @@ mod tests {
         let meta = links[0].meta.as_ref().unwrap();
         assert_eq!(meta.artist, "Jump Up Supplier");
         assert_eq!(meta.seconds, 180);
+
+        fs::write(
+            dir.path().join("set_https_-_api-v2.soundcloud.com_playlists_1.dump"),
+            r#"{"title":"Late Night Finds","tracks":[]}"#,
+        )?;
+        assert_eq!(playlist_title(dir.path()).as_deref(), Some("Late Night Finds"));
         Ok(())
     }
 }

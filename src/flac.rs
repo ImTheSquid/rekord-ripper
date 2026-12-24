@@ -16,6 +16,7 @@ const MAGIC: &[u8; 4] = b"fLaC";
 const STREAMINFO: u8 = 0;
 const PADDING: u8 = 1;
 const SEEKTABLE: u8 = 3;
+const VORBIS_COMMENT: u8 = 4;
 const PICTURE: u8 = 6;
 /// Longest body a block header's 24-bit length can describe.
 const MAX_BLOCK: usize = (1 << 24) - 1;
@@ -609,6 +610,102 @@ pub fn add_seek_table(path: &Path, table: &Block, stamp: &Stamp) -> Result<()> {
     Ok(())
 }
 
+/// Replace or add Vorbis comment entries in `path`, keeping every other tag,
+/// picture, and seek table intact. Keys are matched ASCII case-insensitively
+/// and written in uppercase per the Vorbis comment convention.
+pub fn set_tags(path: &Path, tags: &[(&str, &str)]) -> Result<Rewrite> {
+    let clean: Vec<(String, &str)> = tags
+        .iter()
+        .map(|(k, v)| (k.trim().to_ascii_uppercase(), v.trim()))
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .collect();
+    if clean.is_empty() {
+        return Ok(Rewrite::SameSize);
+    }
+
+    let meta = read(path)?;
+    let existing = meta.blocks.iter().find(|b| b.kind == VORBIS_COMMENT);
+    let (vendor, mut comments) = match existing {
+        Some(b) => parse_vorbis_comment(&b.data)?,
+        None => ("rekord-ripper".to_string(), Vec::new()),
+    };
+
+    comments.retain(|entry| {
+        let key = entry.split_once('=').map(|(k, _)| k).unwrap_or("");
+        !clean.iter().any(|(k, _)| key.eq_ignore_ascii_case(k))
+    });
+    for (k, v) in &clean {
+        comments.push(format!("{k}={v}"));
+    }
+    let updated = encode_vorbis_comment(&vendor, &comments)?;
+
+    let mut blocks = Vec::with_capacity(meta.blocks.len() + 1);
+    let mut inserted = false;
+    for b in &meta.blocks {
+        if b.kind == VORBIS_COMMENT {
+            if !inserted {
+                blocks.push(updated.clone());
+                inserted = true;
+            }
+        } else {
+            blocks.push(b.clone());
+        }
+    }
+    if !inserted {
+        blocks.insert(1.min(blocks.len()), updated);
+    }
+    rewrite(path, &meta, &blocks, false)
+}
+
+fn parse_vorbis_comment(data: &[u8]) -> Result<(String, Vec<String>)> {
+    let mut i = 0;
+    let take_u32 = |i: &mut usize| -> Result<usize> {
+        let bytes: [u8; 4] = data
+            .get(*i..*i + 4)
+            .ok_or_else(|| anyhow!("truncated VORBIS_COMMENT header"))?
+            .try_into()
+            .unwrap();
+        *i += 4;
+        Ok(u32::from_le_bytes(bytes) as usize)
+    };
+    let take_str = |i: &mut usize, len: usize| -> Result<String> {
+        let slice = data
+            .get(*i..*i + len)
+            .ok_or_else(|| anyhow!("truncated VORBIS_COMMENT string"))?;
+        *i += len;
+        Ok(String::from_utf8_lossy(slice).into_owned())
+    };
+
+    let vendor_len = take_u32(&mut i)?;
+    let vendor = take_str(&mut i, vendor_len)?;
+    let count = take_u32(&mut i)?;
+    let mut comments = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let len = take_u32(&mut i)?;
+        comments.push(take_str(&mut i, len)?);
+    }
+    Ok((vendor, comments))
+}
+
+fn encode_vorbis_comment(vendor: &str, comments: &[String]) -> Result<Block> {
+    let vendor_len =
+        u32::try_from(vendor.len()).map_err(|_| anyhow!("vorbis vendor string too long"))?;
+    let count = u32::try_from(comments.len()).map_err(|_| anyhow!("too many vorbis comments"))?;
+    let mut data = Vec::with_capacity(8 + vendor.len() + comments.iter().map(|c| 4 + c.len()).sum::<usize>());
+    data.extend_from_slice(&vendor_len.to_le_bytes());
+    data.extend_from_slice(vendor.as_bytes());
+    data.extend_from_slice(&count.to_le_bytes());
+    for c in comments {
+        let len = u32::try_from(c.len()).map_err(|_| anyhow!("vorbis comment too long"))?;
+        data.extend_from_slice(&len.to_le_bytes());
+        data.extend_from_slice(c.as_bytes());
+    }
+    Ok(Block {
+        kind: VORBIS_COMMENT,
+        data,
+    })
+}
+
 /// Make `jpeg` the file's only picture, as its front cover. Everything else in
 /// the metadata is kept. Written through a sibling, so an interrupted write
 /// never leaves a damaged file under the real name.
@@ -855,6 +952,34 @@ mod tests {
         assert!(meta.has_seek_points());
         assert_eq!(pcm_md5(&p), before_md5);
         assert!(matches!(frames(&p, &meta).unwrap(), Frames::Clean(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vorbis_tags_update_in_place_and_preserve_seek_table_picture_and_other_tags() {
+        let dir = tmp("tags");
+        let Some(p) = encoded(&dir, 15) else {
+            return;
+        };
+        let ins = inspect(&p).unwrap();
+        let SeekPlan::Add(table, stamp) = ins.seek else {
+            panic!("planned");
+        };
+        add_seek_table(&p, &table, &stamp).unwrap();
+        set_cover(&p, b"\xFF\xD8\xFFcover", 1, 1).unwrap();
+        let before_md5 = pcm_md5(&p);
+
+        set_tags(&p, &[("album", "Keep Me"), ("artist", "Old Artist")]).unwrap();
+        set_tags(&p, &[("artist", "playboi carti"), ("title", "overly (dudda bootleg)")]).unwrap();
+
+        let meta = read(&p).unwrap();
+        assert!(meta.has_seek_points());
+        assert!(meta.blocks.iter().any(|b| b.kind == PICTURE));
+        assert_eq!(pcm_md5(&p), before_md5);
+        let probed = crate::audio::probe(&p).unwrap();
+        assert_eq!(probed.tags.album.as_deref(), Some("Keep Me"));
+        assert_eq!(probed.tags.artist.as_deref(), Some("playboi carti"));
+        assert_eq!(probed.tags.title.as_deref(), Some("overly (dudda bootleg)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

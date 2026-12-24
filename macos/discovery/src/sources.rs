@@ -95,7 +95,7 @@ fn fetch(
     url: &str,
     end: Option<usize>,
     parse: fn(&[u8]) -> Result<Vec<Link>>,
-) -> Result<Vec<Link>> {
+) -> Result<(Vec<Link>, Option<String>)> {
     let pages = tempfile::tempdir()?;
     let (sc, oauth) = soundcloud_client()?;
     let mut cmd = sc.command([
@@ -130,15 +130,23 @@ fn fetch(
         )
     );
     let mut links = parse(&out.stdout)?;
+    let title = crate::discovery::playlist_title(pages.path());
     crate::discovery::attach_pages(pages.path(), &mut links)?;
     crate::discovery::hydrate_tracks(pages.path(), &mut links, oauth.as_deref())?;
-    Ok(links)
+    Ok((links, title))
 }
 
 pub fn sync_playlist(db: &mut Inbox, url: &str) -> Result<String> {
-    let links = fetch(&crate::config::playlist_url(url)?, None, parse_playlist)?;
+    let (links, title) = fetch(&crate::config::playlist_url(url)?, None, parse_playlist)?;
+    if let Some(title) = &title {
+        db.0.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('soundcloud_playlist_title',?1)",
+            [title],
+        )?;
+    }
     let added = db.save_playlist(&links)?;
-    Ok(format!("Playlist · {} checked · {added} new", links.len()))
+    let label = title.as_deref().unwrap_or("Playlist");
+    Ok(format!("{label} · {} checked · {added} new", links.len()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,8 +185,9 @@ pub fn sync_likes(db: &mut Inbox, profile: &str, mode: LikeMode) -> Result<LikeR
         )?;
     let minimum = if needs_meta { known.len() } else { 0 };
     let url = format!("https://soundcloud.com/{profile}/likes");
-    let (links, exhausted) =
-        collect_likes(&known, mode, minimum, |end| fetch(&url, end, parse_likes))?;
+    let (links, exhausted) = collect_likes(&known, mode, minimum, |end| {
+        fetch(&url, end, parse_likes).map(|(links, _)| links)
+    })?;
     db.save(&links)?;
     let saved = db.known_likes()?.len();
     Ok(LikeReport {

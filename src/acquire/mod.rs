@@ -189,6 +189,18 @@ pub fn ensure_cover(file: &std::path::Path, url: Option<&str>, deadline: std::ti
     }
 }
 
+/// Write `title` and `artist` into a freshly downloaded `file` when it carries
+/// none, so rekordbox (and any player) gets real tags instead of falling back
+/// to the filename stem. Existing embedded tags are kept untouched.
+///
+/// Called at fetch time beside [`ensure_cover`], before `FileSize` or pending
+/// stamps are recorded. Never fails the download.
+pub fn ensure_tags(file: &std::path::Path, title: Option<&str>, artist: Option<&str>) {
+    if let Err(e) = crate::audio::write_missing_tags(file, title, artist) {
+        note!("warning: could not tag {}: {e}", file.display());
+    }
+}
+
 /// Download a cover to `dest`, refusing anything that is not an image.
 pub fn download_cover(
     url: &str,
