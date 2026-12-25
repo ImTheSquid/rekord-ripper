@@ -8,7 +8,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <item>
       <title>Version 2.5.0</title>
-      <pubDate>Fri, 25 Dec 2026 00:48:31 GMT</pubDate>
+      <pubDate>Fri, 25 Dec 2026 00:52:35 GMT</pubDate>
       <sparkle:version>2.5.0</sparkle:version>
       <sparkle:shortVersionString>2.5.0</sparkle:shortVersionString>
       <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
@@ -19,10 +19,10 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 &lt;li&gt;Added &lt;strong&gt;Rekord Ripper → Check for Updates…&lt;/strong&gt; in the application menu and an &lt;strong&gt;Updates&lt;/strong&gt; section in &lt;strong&gt;Settings → General&lt;/strong&gt;.&lt;/li&gt;
 &lt;li&gt;Updated macOS build and release scripts to embed &lt;code&gt;Sparkle.framework&lt;/code&gt;, sign nested XPC/helper binaries inside-out for notarization, and automatically sign and update &lt;code&gt;updates/appcast.xml&lt;/code&gt;.&lt;/li&gt;
 &lt;/ul&gt;</description>
-      <enclosure url="https://github.com/ImTheSquid/rekord-ripper/releases/download/v2.5.0/RekordRipper.zip" length="16779717" type="application/octet-stream" sparkle:edSignature="IcZXi3wtKZVOmZuamNxuXjmWHiTCAjMw4wlKp3PfX2r41WGyM6+0D3+szISqMtQRK0y2cRJVLsGHkvCXj3kcBA=="></enclosure>
+      <enclosure url="https://github.com/ImTheSquid/rekord-ripper/releases/download/v2.5.0/RekordRipper.zip" length="16779717" type="application/octet-stream" sparkle:edSignature="1mksIKaIFSD6p+oVZ3vL9bwtQG8QgCHIP8WuHSVan62n6IexhIlzcFnf20N2XBMVZoRsGGzJ+tmowgrH97OQCw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 4LbNuCeBh616a+/yRXlvriojb4Sn56i0AN3tA3bV02QzKKnEbTVHvgsLvy4nGEHjt39hmdP6Zi6VFj2rJu2NBg==
+edSignature: rS68F0Zcks+GyQ/3JaN2/ekOPFcs2Lf2AgFMXorKjHc1pszAWbRPnY6igJ/6WqAEfcBnDqMP/Ugnm36rOQmbBQ==
 length: 2221
 -->

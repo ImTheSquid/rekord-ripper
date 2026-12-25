@@ -54,7 +54,8 @@ ensure_sign_update() {
 echo "==> Building"
 "$root/scripts/build-macos-app.sh"
 # The build falls back to ad hoc signing, which notarization rejects.
-if ! codesign -dv "$app" 2>&1 | grep -q "TeamIdentifier=$TEAM_ID"; then
+sig_info="$(codesign -dv "$app" 2>&1)"
+if ! grep -q "TeamIdentifier=$TEAM_ID" <<<"$sig_info"; then
   echo "error: $app is not signed by team $TEAM_ID" >&2
   exit 1
 fi

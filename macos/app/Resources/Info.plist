@@ -30,6 +30,8 @@
     <true/>
     <key>SURequireFeedBundleIdentifier</key>
     <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
