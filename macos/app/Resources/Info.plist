@@ -26,6 +26,8 @@
     <string>https://rr.alluja.com/appcast.xml</string>
     <key>SUPublicEDKey</key>
     <string>hb/eShxiJljFYrfxwcASnQHCvKQur/XPLex4npH77iw=</string>
+    <key>SURequireSignedFeed</key>
+    <true/>
     <key>SURequireFeedBundleIdentifier</key>
     <true/>
     <key>LSMinimumSystemVersion</key>

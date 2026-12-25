@@ -188,7 +188,16 @@ def main() -> int:
             1,
         )
     args.appcast.write_text('<?xml version="1.0" encoding="utf-8"?>\n' + xml_body + "\n", encoding="utf-8")
-    print(f"updated {args.appcast} for v{short_version} ({length} bytes)")
+    if not (args.ed_signature and args.length is not None):
+        subprocess.run(
+            [args.sign_update, "--account", args.account, str(args.appcast)],
+            check=True,
+        )
+        subprocess.run(
+            [args.sign_update, "--account", args.account, "--verify", str(args.appcast)],
+            check=True,
+        )
+    print(f"updated and signed {args.appcast} for v{short_version} ({length} bytes)")
     return 0
 
 
