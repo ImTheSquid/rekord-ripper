@@ -31,15 +31,23 @@ digest="$(shasum -a 256 "$app_pkg/.rust/librekord_ripper_macos.a" | cut -c1-24)"
 sdk_version="$(xcrun --show-sdk-version)"
 swift_flags=(--package-path "$app_pkg" --scratch-path "$root/target/swift-xcode"
   --manifest-cache local --disable-sandbox -c release -Xswiftc "-DRustArchive_$digest"
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks
   -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$sdk_version")
 xcrun swift build "${swift_flags[@]}" --product RekordRipper
 bin="$(xcrun swift build "${swift_flags[@]}" --show-bin-path)/RekordRipper"
 
+sparkle_fw="$(find "$root/target/swift-xcode/artifacts" -path '*/Sparkle.xcframework/macos-*/Sparkle.framework' -type d | head -n 1)"
+if [[ -z "$sparkle_fw" || ! -d "$sparkle_fw" ]]; then
+  echo "error: Sparkle.framework not found under $root/target/swift-xcode/artifacts" >&2
+  exit 1
+fi
+
 staging="$(mktemp -d "$root/target/macos-build.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 bundle="$staging/Rekord Ripper.app"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks" "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
 cp "$bin" "$bundle/Contents/MacOS/RekordRipper"
+ditto "$sparkle_fw" "$bundle/Contents/Frameworks/Sparkle.framework"
 cp "$rust_target/release/rekord-ripper" "$bundle/Contents/Helpers/rekord-ripper"
 cp "$app_pkg/Resources/Info.plist" "$bundle/Contents/Info.plist"
 cp "$app_pkg/Resources/AppIcon.icns" "$bundle/Contents/Resources/"
@@ -55,16 +63,36 @@ fi
 cp "$app_pkg/Resources/Credits.html" "$bundle/Contents/Resources/"
 
 # Alluja LLC's Developer ID when it is in the keychain, otherwise ad hoc.
+# Sign Sparkle's nested binaries inside-out without --deep so Hardened Runtime
+# and Downloader.xpc's embedded entitlements survive notarization.
 identity="${CODESIGN_IDENTITY:-Developer ID Application: Alluja LLC (Z74U5327X4)}"
+sparkle_dest="$bundle/Contents/Frameworks/Sparkle.framework"
+sign_sparkle() {
+  local extra=("$@")
+  for xpc in "$sparkle_dest/Versions/B/XPCServices/"*.xpc; do
+    [[ -d "$xpc" ]] || continue
+    if [[ "$(basename "$xpc")" == "Downloader.xpc" ]]; then
+      codesign --force "${extra[@]}" --preserve-metadata=entitlements "$xpc"
+    else
+      codesign --force "${extra[@]}" "$xpc"
+    fi
+  done
+  codesign --force "${extra[@]}" "$sparkle_dest/Versions/B/Autoupdate"
+  codesign --force "${extra[@]}" "$sparkle_dest/Versions/B/Updater.app"
+  codesign --force "${extra[@]}" "$sparkle_dest"
+}
+
 if security find-identity -v -p codesigning | grep -qF "$identity"; then
+  sign_sparkle --options runtime --timestamp --sign "$identity"
   codesign --force --options runtime --timestamp --sign "$identity" "$bundle/Contents/Helpers/rekord-ripper"
   codesign --force --options runtime --timestamp --sign "$identity" "$bundle"
 else
+  sign_sparkle --sign -
   codesign --force --sign - "$bundle/Contents/Helpers/rekord-ripper"
   codesign --force --sign - "$bundle"
 fi
 
-codesign --verify --strict "$bundle"
+codesign --verify --deep --strict "$bundle"
 mkdir -p "$(dirname "$out")"
 rm -rf "$out"
 mv "$bundle" "$out"

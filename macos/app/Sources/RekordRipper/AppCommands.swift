@@ -3,8 +3,14 @@ import SwiftUI
 
 struct AppCommands: Commands {
     let model: SessionModel
+    let updater: UpdaterController
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { updater.checkForUpdates() }
+                .disabled(!updater.canCheckForUpdates)
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("New Playlist…") { promptNewPlaylist(model, in: nil) }
                 .keyboardShortcut("n", modifiers: .command)

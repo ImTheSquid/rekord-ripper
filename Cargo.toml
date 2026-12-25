@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 authors = ["Jack Hogan <jackhogan11@gmail.com>"]
 description = "Rekordbox analysis utilities"
 repository = "https://github.com/ImTheSquid/rekord-ripper"
-exclude = ["macos", "scripts"]
+exclude = ["macos", "scripts", "updates"]
 
 [dependencies]
 anyhow = "1.0.102"

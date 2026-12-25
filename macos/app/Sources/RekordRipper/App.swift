@@ -5,6 +5,7 @@ import SwiftUI
 struct RekordRipperApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = SessionModel()
+    @State private var updater = UpdaterController()
 
     var body: some Scene {
         Window("Rekord Ripper", id: "main") {
@@ -13,10 +14,12 @@ struct RekordRipperApp: App {
                 .onAppear { delegate.model = model }
         }
         .defaultSize(width: 1380, height: 820)
-        .commands { AppCommands(model: model) }
+        .commands { AppCommands(model: model, updater: updater) }
 
         Settings {
-            SettingsView().environment(model)
+            SettingsView()
+                .environment(model)
+                .environment(updater)
         }
     }
 }

@@ -44,8 +44,10 @@ struct SettingsView: View {
 
 private struct GeneralSettings: View {
     @Environment(SessionModel.self) private var model
+    @Environment(UpdaterController.self) private var updater
 
     var body: some View {
+        @Bindable var updater = updater
         Form {
             Section("Copying Analysis") {
                 Toggle("Replace existing cues", isOn: Binding(
@@ -70,6 +72,14 @@ private struct GeneralSettings: View {
             } footer: {
                 Text("Leave empty to search PATH, Homebrew, and Nix.")
                     .foregroundStyle(.secondary)
+            }
+            Section("Updates") {
+                Toggle("Automatically check for updates", isOn: $updater.automaticallyChecksForUpdates)
+                    .disabled(!updater.isAvailable)
+                LabeledContent("Version \(updater.currentVersion)") {
+                    Button("Check for Updates…") { updater.checkForUpdates() }
+                        .disabled(!updater.canCheckForUpdates)
+                }
             }
             Section {
                 LabeledContent("Config file") {

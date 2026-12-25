@@ -8,6 +8,9 @@ let rustLib = URL(fileURLWithPath: #filePath).deletingLastPathComponent().append
 let package = Package(
     name: "RekordRipper",
     platforms: [.macOS(.v14)],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0"),
+    ],
     targets: [
         .systemLibrary(name: "RekordRipperFFI"),
         .target(
@@ -26,7 +29,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "RekordRipper",
-            dependencies: ["RekordRipperBridge"],
+            dependencies: [
+                "RekordRipperBridge",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
     ],

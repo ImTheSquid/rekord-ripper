@@ -22,6 +22,12 @@
     <string>2.4.0</string>
     <key>CFBundleVersion</key>
     <string>2.4.0</string>
+    <key>SUFeedURL</key>
+    <string>https://rr.alluja.com/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>hb/eShxiJljFYrfxwcASnQHCvKQur/XPLex4npH77iw=</string>
+    <key>SURequireFeedBundleIdentifier</key>
+    <true/>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

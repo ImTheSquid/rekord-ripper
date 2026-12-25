@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Rekord Ripper</title>
+    <link>https://github.com/ImTheSquid/rekord-ripper</link>
+    <description>Most recent releases of Rekord Ripper.</description>
+    <language>en</language>
+  </channel>
+</rss>
