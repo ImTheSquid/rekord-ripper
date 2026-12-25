@@ -5,5 +5,20 @@
     <link>https://github.com/ImTheSquid/rekord-ripper</link>
     <description>Most recent releases of Rekord Ripper.</description>
     <language>en</language>
+    <item>
+      <title>Version 2.5.0</title>
+      <pubDate>Fri, 25 Dec 2026 00:41:27 GMT</pubDate>
+      <sparkle:version>2.5.0</sparkle:version>
+      <sparkle:shortVersionString>2.5.0</sparkle:shortVersionString>
+      <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/ImTheSquid/rekord-ripper/releases/tag/v2.5.0</sparkle:releaseNotesLink>
+      <description>&lt;ul&gt;
+&lt;li&gt;Added automatic updates via &lt;strong&gt;Sparkle 2&lt;/strong&gt; (&lt;code&gt;2.11.1&lt;/code&gt;), checking &lt;code&gt;https://rr.alluja.com/appcast.xml&lt;/code&gt; with EdDSA signature and bundle identifier verification.&lt;/li&gt;
+&lt;li&gt;Added &lt;strong&gt;Rekord Ripper → Check for Updates…&lt;/strong&gt; in the application menu and an &lt;strong&gt;Updates&lt;/strong&gt; section in &lt;strong&gt;Settings → General&lt;/strong&gt;.&lt;/li&gt;
+&lt;li&gt;Updated macOS build and release scripts to embed &lt;code&gt;Sparkle.framework&lt;/code&gt;, sign nested XPC/helper binaries inside-out for notarization, and automatically sign and update &lt;code&gt;updates/appcast.xml&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/ImTheSquid/rekord-ripper/releases/download/v2.5.0/RekordRipper.zip" length="16779690" type="application/octet-stream" sparkle:edSignature="7m3eGYM3j/QRuS/73X+4e5IpSASQdobKNaQ3hVlAzQ/ZpJkPEaCfTORt4jGcbc3xSQsEbi6rPYwUTg4vEuDrAg==" />
+    </item>
   </channel>
 </rss>
