@@ -92,8 +92,8 @@ def build_item(
     ET.SubElement(item, "pubDate").text = pub_date
     ET.SubElement(item, sp("version")).text = bundle_version
     ET.SubElement(item, sp("shortVersionString")).text = short_version
-    ET.SubElement(item, sp("bundleIdentifier")).text = bundle_id
     ET.SubElement(item, sp("minimumSystemVersion")).text = min_os
+    ET.SubElement(item, sp("hardwareRequirements")).text = "arm64"
     ET.SubElement(item, sp("releaseNotesLink")).text = (
         f"https://github.com/{repo}/releases/tag/v{short_version}"
     )
@@ -145,6 +145,18 @@ def main() -> int:
         notes_html = markdown_notes_to_html(args.notes_file.read_text(encoding="utf-8"))
 
     tree, channel = load_or_create_feed(args.appcast, args.repo)
+
+    # Sparkle 2.11+ expects <sparkle:bundleIdentifier> on <channel>.
+    bundle_el = channel.find(sp("bundleIdentifier"))
+    if bundle_el is None:
+        bundle_el = ET.Element(sp("bundleIdentifier"))
+        insert_bundle_at = 0
+        for idx, child in enumerate(channel):
+            if child.tag == "item":
+                break
+            insert_bundle_at = idx + 1
+        channel.insert(insert_bundle_at, bundle_el)
+    bundle_el.text = bundle_id
 
     # Remove any existing entry for this version so re-running is idempotent.
     for existing in list(channel.findall("item")):
