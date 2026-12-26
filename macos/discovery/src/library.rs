@@ -63,7 +63,8 @@ impl Library {
         }
         let db = MasterDb::open().context("opening the Rekordbox library")?;
         db.conn.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
-        let playlist = if target == TARGET {
+        let is_latest = target == TARGET;
+        let playlist = if is_latest {
             crate::config::get()
                 .playlist_prefix
                 .as_deref()
@@ -85,7 +86,7 @@ impl Library {
         } else {
             "Collection".to_owned()
         };
-        let prefix = (target == TARGET)
+        let prefix = is_latest
             .then(|| crate::config::get().playlist_prefix)
             .flatten()
             .map(|p| p.to_lowercase());

@@ -259,20 +259,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
         }
 
         private func rebuildRows(savedSorts: [SavedSort]) {
-            let visible = model.visibleTracks
-            var numbered = [TableTrack]()
-            numbered.reserveCapacity(visible.count)
-            for (i, t) in visible.enumerated() {
-                numbered.append(TableTrack(position: i + 1, track: t))
-            }
-            if savedSorts.isEmpty || savedSorts == [SavedSort(column: "position", order: .forward)] {
-                rows = numbered
-            } else if savedSorts == [SavedSort(column: "position", order: .reverse)] {
-                rows = Array(numbered.reversed())
-            } else {
-                let comparators = savedSorts.compactMap(\.trackComparator)
-                rows = comparators.isEmpty ? numbered : numbered.sorted(using: comparators)
-            }
+            rows = model.sortedTableTracks(savedSorts: savedSorts)
             var indices: [Track.ID: [Int]] = [:]
             indices.reserveCapacity(rows.count)
             for (i, r) in rows.enumerated() {

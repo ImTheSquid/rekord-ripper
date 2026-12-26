@@ -2,11 +2,42 @@ import AppKit
 import RekordRipperBridge
 import SwiftUI
 
+/// Given items in visual order, the current selection, and items being removed
+/// (plus any already pending removal), returns the next selection: keeps any
+/// surviving selected items, or else selects the next remaining item at/after
+/// the first removed selected item (falling back to the previous item at the end).
+func nextSelectionAfterRemoving<ID: Hashable>(
+    ordered: [ID],
+    selection: Set<ID>,
+    removing: Set<ID>,
+    pendingRemoved: Set<ID> = []
+) -> Set<ID> {
+    let affected = selection.intersection(removing)
+    guard !affected.isEmpty else { return selection }
+    let unavailable = removing.union(pendingRemoved)
+    let surviving = selection.subtracting(unavailable)
+    if !surviving.isEmpty { return surviving }
+    guard let anchor = ordered.firstIndex(where: affected.contains) else {
+        return []
+    }
+    if let next = ordered[anchor...].first(where: { !unavailable.contains($0) }) {
+        return [next]
+    }
+    if let prev = ordered[..<anchor].last(where: { !unavailable.contains($0) }) {
+        return [prev]
+    }
+    return []
+}
+
 @MainActor @Observable
 final class DiscoveryModel {
     @ObservationIgnored private let core = DiscoveryCore.start()
     @ObservationIgnored private var poller: Task<Void, Never>?
+    @ObservationIgnored private var quickRefresh: Task<Void, Never>?
     @ObservationIgnored private var previous = ""
+    @ObservationIgnored private var pendingRemoved: Set<String> = []
+    /// Provides visual row order for the `Filed` tab, which is sorted by `LibraryTable`.
+    @ObservationIgnored var filedOrderedKeys: (() -> [String]?)?
     private(set) var state: DiscoverySnapshot?
     private(set) var error = ""
     private var dismissedErrorID: UInt64?
@@ -22,7 +53,14 @@ final class DiscoveryModel {
         let currentPath: String?
     }
 
-    var group = "Wanted" { didSet { if group != oldValue { selectedKeys = [] } } }
+    var group = "Wanted" {
+        didSet {
+            if group != oldValue {
+                selectedKeys = []
+                pendingRemoved = []
+            }
+        }
+    }
     var query = ""
     var selectedKeys: Set<String> = []
     var showAdd = false
@@ -81,9 +119,28 @@ final class DiscoveryModel {
         batch = BatchSelection(ids: ids)
     }
 
+    private func currentOrderedKeys() -> [String] {
+        if group == "Filed", let filed = filedOrderedKeys?() {
+            return filed
+        }
+        return sortedRows.map(\.key)
+    }
+
+    private func advanceSelection(removing: Set<String>) {
+        guard !removing.isEmpty else { return }
+        let ordered = currentOrderedKeys()
+        selectedKeys = nextSelectionAfterRemoving(
+            ordered: ordered,
+            selection: selectedKeys,
+            removing: removing,
+            pendingRemoved: pendingRemoved
+        )
+        pendingRemoved.formUnion(removing)
+    }
+
     func toggleExclude(_ rows: [DiscoverySnapshot.Row]) {
         guard !rows.isEmpty else { return }
-        selectedKeys.subtract(rows.map(\.key))
+        advanceSelection(removing: Set(rows.map(\.key)))
         for row in rows {
             send("exclude", ["key": row.key])
         }
@@ -103,11 +160,24 @@ final class DiscoveryModel {
     }
 
     func acceptMatches(_ rows: [DiscoverySnapshot.Row]) {
-        for row in rows {
+        let eligible = rows.filter { $0.requestID != nil && $0.candidatePath != nil }
+        guard !eligible.isEmpty else { return }
+        advanceSelection(removing: Set(eligible.map(\.key)))
+        for row in eligible {
             if let id = row.requestID, let path = row.candidatePath {
                 send("match", ["id": id, "path": path])
             }
         }
+    }
+
+    func bindMatch(id: Int64, path: String) {
+        let leavesGroup = (path.isEmpty && (group == "Filed" || group == "Downloaded"))
+            || (!path.isEmpty && (group == "Wanted" || group == "Excluded"))
+        if leavesGroup {
+            advanceSelection(removing: ["id:\(id)"])
+        }
+        send("match", ["id": id, "path": path])
+        send("search_local", [:])
     }
 
     func openMatchPicker(for row: DiscoverySnapshot.Row) {
@@ -129,7 +199,10 @@ final class DiscoveryModel {
     }
 
     func approveFiling(_ rows: [DiscoverySnapshot.Row]) {
-        for row in rows where row.group == "Downloaded" {
+        let eligible = rows.filter { $0.group == "Downloaded" }
+        guard !eligible.isEmpty else { return }
+        advanceSelection(removing: Set(eligible.map(\.key)))
+        for row in eligible {
             send("review_file", ["key": row.key])
         }
     }
@@ -139,9 +212,15 @@ final class DiscoveryModel {
     }
 
     var visibleRows: [DiscoverySnapshot.Row] {
-        (state?.rows ?? []).filter {
-            $0.group == group && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-                || $0.localTitle?.localizedCaseInsensitiveContains(query) == true)
+        let rows = (state?.rows ?? []).filter { $0.group == group }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return rows }
+        let folded = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let tokens = folded.split { !$0.isLetter && !$0.isNumber }
+        return rows.filter { row in
+            let haystack = row.searchableText
+            if tokens.isEmpty { return haystack.contains(folded) }
+            return tokens.allSatisfy { haystack.contains($0) }
         }
     }
 
@@ -158,10 +237,14 @@ final class DiscoveryModel {
         }
     }
 
-    deinit { poller?.cancel() }
+    deinit {
+        poller?.cancel()
+        quickRefresh?.cancel()
+    }
 
     func stop() {
         poller?.cancel()
+        quickRefresh?.cancel()
         core.stop()
     }
 
@@ -171,6 +254,18 @@ final class DiscoveryModel {
 
     func send(_ action: String, _ arguments: [String: Any] = [:]) {
         error = enqueue(action, arguments)
+        if error.isEmpty {
+            scheduleRefresh()
+        }
+    }
+
+    private func scheduleRefresh() {
+        quickRefresh?.cancel()
+        quickRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
+            self?.refresh()
+        }
     }
 
     func enqueue(_ action: String, _ arguments: [String: Any]) -> String {
@@ -212,9 +307,24 @@ final class DiscoveryModel {
         let data = Data(text.utf8)
         do {
             let decoded = try JSONDecoder().decode(DiscoverySnapshot.self, from: data)
+            let previousOrdered = currentOrderedKeys()
+            let previousSelection = selectedKeys
             if decoded.library_error == nil { dismissedLibraryError = nil }
             state = decoded
             error = ""
+            let currentKeys = Set(visibleRows.map(\.key))
+            pendingRemoved.formIntersection(currentKeys)
+            if !previousOrdered.isEmpty, !previousSelection.isEmpty {
+                let disappeared = Set(previousOrdered).subtracting(currentKeys)
+                let visibleSelection = previousSelection.intersection(previousOrdered)
+                if !visibleSelection.isDisjoint(with: disappeared) {
+                    selectedKeys = nextSelectionAfterRemoving(
+                        ordered: previousOrdered,
+                        selection: previousSelection,
+                        removing: disappeared
+                    )
+                }
+            }
         } catch {
             if let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["status"] as? String,
                !message.isEmpty {
@@ -253,6 +363,23 @@ struct DiscoverySnapshot: Decodable {
         let path: String?
         let has_match: Bool
         let loading: Bool
+        var searchableText: String {
+            [title, localTitle, candidateTitle, url, source, status]
+                .compactMap { $0 }
+                .joined(separator: " ")
+                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        }
+
+        var showsSeparateDiscoveryTitle: Bool {
+            guard requestID != nil, !title.isEmpty else { return false }
+            guard let localTitle else { return true }
+            let normalize: (String) -> String = {
+                $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                    .filter { $0.isLetter || $0.isNumber }
+            }
+            return normalize(title) != normalize(localTitle)
+        }
+
         enum CodingKeys: String, CodingKey {
             case key, title, status, group, detail, url, path, has_match, source, loading
             case requestID = "id"
@@ -694,6 +821,12 @@ struct DiscoveryInspector: View {
                     let filedTrack = row.group == "Filed" ? session.track(row.trackID) : nil
                     if let track = filedTrack {
                         TrackHeader(track: track)
+                        if row.showsSeparateDiscoveryTitle {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Discovery item").font(.caption).foregroundStyle(.secondary)
+                                Text(row.title).font(.callout).textSelection(.enabled)
+                            }
+                        }
                     } else {
                         Text(row.title).font(.headline).textSelection(.enabled)
                     }
@@ -904,8 +1037,7 @@ private struct MatchLocalTrackSheet: View {
     }
 
     private func bind(_ path: String) {
-        model.send("match", ["id": target.id, "path": path])
-        model.send("search_local", [:])
+        model.bindMatch(id: target.id, path: path)
         dismiss()
     }
 

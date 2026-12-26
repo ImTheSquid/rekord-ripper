@@ -235,6 +235,9 @@ pub fn bind(db: &Inbox, id: i64, hit: Option<&Entry>) -> Result<()> {
             "INSERT OR REPLACE INTO exclusions(key,excluded) VALUES(?1,0)",
             [format!("id:{id}")],
         )?;
+    } else {
+        // Let an obsolete saved download be proposed again after clearing its match.
+        db.0.execute("DELETE FROM batch WHERE id=?1 AND state='saved'", [id])?;
     }
     tx.commit()?;
     Ok(())
@@ -1315,6 +1318,20 @@ mod tests {
         let after = snapshot(&db)?.remove(0);
         assert_eq!(after.group, Group::Filed);
         assert_eq!(after.local.as_ref().unwrap().file.path, f_candidate.path());
+
+        // Clearing a match also clears any stale 'saved' batch row so the track can be re-acquired.
+        db.0.execute(
+            "INSERT INTO batch(id,signature,pick,state) VALUES(?1,'sig','{}','saved')",
+            [id],
+        )?;
+        bind(&db, id, None)?;
+        let cleared = snapshot(&db)?.remove(0);
+        assert_eq!(cleared.group, Group::Need);
+        assert!(cleared.local.is_none());
+        let saved_rows: i64 = db
+            .0
+            .query_row("SELECT count(*) FROM batch WHERE id=?1", [id], |r| r.get(0))?;
+        assert_eq!(saved_rows, 0);
         Ok(())
     }
 }

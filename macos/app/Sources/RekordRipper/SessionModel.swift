@@ -25,6 +25,8 @@ final class SessionModel {
     /// Bumped when per-row upgrade badges change.
     private(set) var upgradeRevision: UInt64 = 0
     @ObservationIgnored private var visibleCache: [VisibleCacheKey: [Int]] = [:]
+    @ObservationIgnored private var lastAppliedVisibleKey: VisibleCacheKey?
+    @ObservationIgnored private var pendingRemovedTrackIDs: Set<Track.ID> = []
 
     private struct VisibleCacheKey: Hashable {
         let scope: Scope
@@ -167,6 +169,14 @@ final class SessionModel {
             if let kind { self?.present(kind) }
         }
         Notifier.shared.start()
+        discovery.filedOrderedKeys = { [weak self] in
+            guard let self, self.scope == .discovery, self.discovery.group == "Filed" else { return nil }
+            let keysByTrackID = Dictionary(
+                self.discovery.visibleRows.compactMap { row in row.trackID.map { ($0, row.key) } },
+                uniquingKeysWith: { first, _ in first }
+            )
+            return self.sortedTableTracks(savedSorts: self.activeSavedSorts).compactMap { keysByTrackID[$0.id] }
+        }
         loop = Task { [weak self] in
             guard let core = self?.core else { return }
             let path = await core.run { $0.config_path().toString() }
@@ -202,13 +212,16 @@ final class SessionModel {
     }
 
     private func apply(_ s: Snapshot) {
+        let currentKey = VisibleCacheKey(scope: scope, query: query, filter: defaultFilter)
+        let sameVisibleList = scope != .discovery && lastAppliedVisibleKey == currentKey
+        let previousDisplayed = sameVisibleList ? displayedTrackIDs : []
+        let previousSelection = librarySelection
+        var libraryListUpdated = false
+
         if let t = s.tracks {
             tracks = t
             trackIndex = Dictionary(uniqueKeysWithValues: t.enumerated().map { ($1.id, $0) })
             visibleCache.removeAll()
-            let ids = Set(trackIndex.keys)
-            if !librarySelection.isSubset(of: ids) { librarySelection.formIntersection(ids) }
-            if scope == .discovery, !selection.isSubset(of: ids) { selection.formIntersection(ids) }
         }
         if let p = s.playlists {
             visibleCache.removeAll()
@@ -224,12 +237,35 @@ final class SessionModel {
                 if v != visibleIndices || s.tracks != nil {
                     visibleIndices = v
                     libraryTracks = v.compactMap { $0 < tracks.count ? tracks[$0] : nil }
+                    lastAppliedVisibleKey = key
                     visibleRevision &+= 1
+                    libraryListUpdated = true
                 }
             }
         } else if s.tracks != nil {
             libraryTracks = visibleIndices.compactMap { $0 < tracks.count ? tracks[$0] : nil }
             visibleRevision &+= 1
+            libraryListUpdated = true
+        }
+        if libraryListUpdated {
+            let newVisible = Set(libraryTracks.map(\.id))
+            pendingRemovedTrackIDs.formIntersection(newVisible)
+            if sameVisibleList, !previousDisplayed.isEmpty, !previousSelection.isEmpty {
+                let disappeared = Set(previousDisplayed).subtracting(newVisible)
+                let visibleSelection = previousSelection.intersection(previousDisplayed)
+                if !visibleSelection.isDisjoint(with: disappeared) {
+                    librarySelection = nextSelectionAfterRemoving(
+                        ordered: previousDisplayed,
+                        selection: previousSelection,
+                        removing: disappeared
+                    )
+                }
+            }
+        }
+        if s.tracks != nil {
+            let ids = Set(trackIndex.keys)
+            if !librarySelection.isSubset(of: ids) { librarySelection.formIntersection(ids) }
+            if scope == .discovery, !selection.isSubset(of: ids) { selection.formIntersection(ids) }
         }
         if case let .some(i) = s.inspection, i != inspection { inspection = i }
 
@@ -410,13 +446,47 @@ final class SessionModel {
 
     private func applyCachedVisible() {
         guard scope != .discovery else { return }
+        pendingRemovedTrackIDs = []
         let key = VisibleCacheKey(scope: scope, query: query, filter: defaultFilter)
         guard let cached = visibleCache[key] else { return }
-        if cached != visibleIndices {
+        if cached != visibleIndices || lastAppliedVisibleKey != key {
             visibleIndices = cached
             libraryTracks = cached.compactMap { $0 < tracks.count ? tracks[$0] : nil }
+            lastAppliedVisibleKey = key
             visibleRevision &+= 1
         }
+    }
+
+    func sortedTableTracks(savedSorts: [SavedSort]) -> [TableTrack] {
+        let visible = visibleTracks
+        var numbered = [TableTrack]()
+        numbered.reserveCapacity(visible.count)
+        for (i, t) in visible.enumerated() {
+            numbered.append(TableTrack(position: i + 1, track: t))
+        }
+        if savedSorts.isEmpty || savedSorts == [SavedSort(column: "position", order: .forward)] {
+            return numbered
+        } else if savedSorts == [SavedSort(column: "position", order: .reverse)] {
+            return Array(numbered.reversed())
+        } else {
+            let comparators = savedSorts.compactMap(\.trackComparator)
+            return comparators.isEmpty ? numbered : numbered.sorted(using: comparators)
+        }
+    }
+
+    private var displayedTrackIDs: [Track.ID] {
+        sortedTableTracks(savedSorts: activeSavedSorts).map(\.id)
+    }
+
+    private func advanceTrackSelection(removing: Set<Track.ID>) {
+        guard !removing.isEmpty else { return }
+        selection = nextSelectionAfterRemoving(
+            ordered: displayedTrackIDs,
+            selection: selection,
+            removing: removing,
+            pendingRemoved: pendingRemovedTrackIDs
+        )
+        pendingRemovedTrackIDs.formUnion(removing)
     }
 
     var activeSavedSorts: [SavedSort] {
@@ -501,6 +571,7 @@ final class SessionModel {
 
     func deleteTracks(_ tracks: [Track], withAudio: Bool) {
         guard !tracks.isEmpty else { return }
+        advanceTrackSelection(removing: Set(tracks.map(\.id)))
         let keys = tracks.map { "\($0.id):\($0.uuid)" }.joined(separator: ",")
         send { core in
             let paths = core.delete_tracks(keys, withAudio)
@@ -720,7 +791,7 @@ final class SessionModel {
     func removeFromPlaylist(_ ids: Set<Track.ID>) {
         guard let playlist = editablePlaylist?.id, !ids.isEmpty else { return }
         let csv = ordered(ids).joined(separator: ",")
-        selection.subtract(ids)
+        advanceTrackSelection(removing: ids)
         send { _ = $0.remove_from_playlist(playlist, csv) }
     }
 
