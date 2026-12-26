@@ -8,6 +8,22 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 2.5.1</title>
+      <pubDate>Sat, 26 Dec 2026 21:13:52 GMT</pubDate>
+      <sparkle:version>2.5.1</sparkle:version>
+      <sparkle:shortVersionString>2.5.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <sparkle:releaseNotesLink>https://github.com/ImTheSquid/rekord-ripper/releases/tag/v2.5.1</sparkle:releaseNotesLink>
+      <description>&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Next-row selection after actions:&lt;/strong&gt; Actions that move or remove a selected song in &lt;strong&gt;Discovery&lt;/strong&gt; (Exclude, Restore, Confirm Match, Associate/Clear Match, Approve Filing) and &lt;strong&gt;Library / Playlists&lt;/strong&gt; (Remove from Playlist, Delete from Library) now advance selection to the next item in the list instead of deselecting.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Discovery search &amp;amp; Filed inspector:&lt;/strong&gt; Made Discovery search token- and punctuation-insensitive (matching queries like &lt;code&gt;artist-title&lt;/code&gt;, diacritics, local titles, and URLs), and display the bound &lt;strong&gt;Discovery item&lt;/strong&gt; title in the &lt;strong&gt;Filed&lt;/strong&gt; inspector when it differs from the local track.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Clear Match unlocks re-acquisition:&lt;/strong&gt; Clearing a local file match now also clears any stale &lt;code&gt;saved&lt;/code&gt; acquisition state so the track can be re-acquired cleanly.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Numbered playlist indexing:&lt;/strong&gt; Fixed a bug in Discovery&amp;#x27;s library scan where earlier playlists in a numbered Rekordbox series were skipped when indexing tracks outside watched folders.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/ImTheSquid/rekord-ripper/releases/download/v2.5.1/RekordRipper.zip" length="16796691" type="application/octet-stream" sparkle:edSignature="8P1xBNB1Ss72NyywWE48j3Talvm7BT1epaaTevNbC7OZYKfKSANnKU939IFR3nq3AHfIFOXdJEjm4W1p4f+fDg=="></enclosure>
+    </item>
+    <item>
       <title>Version 2.5.0</title>
       <pubDate>Fri, 25 Dec 2026 00:56:15 GMT</pubDate>
       <sparkle:version>2.5.0</sparkle:version>
@@ -24,6 +40,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: qZt2e3lRq6+XGgLQM7XhwsooUS1tBkSI5wd+l09v4l2GVRRsNoV8V0rPgUspVlK7sr9CIYCzLIe0qnlQ6vyxDg==
-length: 2292
+edSignature: VYh6ADI1rFxYgA3m1TAA9lJRIROVBx4VKuwywWnBmth6UhG6flXg2KANr+u/9zy4g5Afcf2/Xc4CLeOlHDXWAw==
+length: 4426
 -->
