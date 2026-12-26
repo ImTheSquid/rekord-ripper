@@ -94,9 +94,8 @@ def build_item(
     ET.SubElement(item, sp("shortVersionString")).text = short_version
     ET.SubElement(item, sp("minimumSystemVersion")).text = min_os
     ET.SubElement(item, sp("hardwareRequirements")).text = "arm64"
-    ET.SubElement(item, sp("releaseNotesLink")).text = (
-        f"https://github.com/{repo}/releases/tag/v{short_version}"
-    )
+    # Release notes are embedded inline in <description> because SURequireSignedFeed
+    # requires external sparkle:releaseNotesLink pages to carry an EdDSA signature.
     if notes_html:
         ET.SubElement(item, "description").text = notes_html
     ET.SubElement(

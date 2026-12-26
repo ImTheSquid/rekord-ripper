@@ -14,7 +14,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <sparkle:shortVersionString>2.5.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-      <sparkle:releaseNotesLink>https://github.com/ImTheSquid/rekord-ripper/releases/tag/v2.5.1</sparkle:releaseNotesLink>
       <description>&lt;ul&gt;
 &lt;li&gt;&lt;strong&gt;Next-row selection after actions:&lt;/strong&gt; Actions that move or remove a selected song in &lt;strong&gt;Discovery&lt;/strong&gt; (Exclude, Restore, Confirm Match, Associate/Clear Match, Approve Filing) and &lt;strong&gt;Library / Playlists&lt;/strong&gt; (Remove from Playlist, Delete from Library) now advance selection to the next item in the list instead of deselecting.&lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;Discovery search &amp;amp; Filed inspector:&lt;/strong&gt; Made Discovery search token- and punctuation-insensitive (matching queries like &lt;code&gt;artist-title&lt;/code&gt;, diacritics, local titles, and URLs), and display the bound &lt;strong&gt;Discovery item&lt;/strong&gt; title in the &lt;strong&gt;Filed&lt;/strong&gt; inspector when it differs from the local track.&lt;/li&gt;
@@ -30,7 +29,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <sparkle:shortVersionString>2.5.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-      <sparkle:releaseNotesLink>https://github.com/ImTheSquid/rekord-ripper/releases/tag/v2.5.0</sparkle:releaseNotesLink>
       <description>&lt;ul&gt;
 &lt;li&gt;Added automatic updates via &lt;strong&gt;Sparkle 2&lt;/strong&gt; (&lt;code&gt;2.11.1&lt;/code&gt;), checking &lt;code&gt;https://rr.alluja.com/appcast.xml&lt;/code&gt; with EdDSA signature and bundle identifier verification.&lt;/li&gt;
 &lt;li&gt;Added &lt;strong&gt;Rekord Ripper → Check for Updates…&lt;/strong&gt; in the application menu and an &lt;strong&gt;Updates&lt;/strong&gt; section in &lt;strong&gt;Settings → General&lt;/strong&gt;.&lt;/li&gt;
@@ -40,6 +38,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: VYh6ADI1rFxYgA3m1TAA9lJRIROVBx4VKuwywWnBmth6UhG6flXg2KANr+u/9zy4g5Afcf2/Xc4CLeOlHDXWAw==
-length: 4426
+edSignature: oWxwp+IuC5s7zbGaFHAWvZk7d5BW3hkm4PjgXmxQ2ncwq6GpEgJI0pGW6gfzF8bvzxDl6h9WINT7NdEK7jGlCw==
+length: 4180
 -->
