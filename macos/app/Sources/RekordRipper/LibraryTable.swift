@@ -47,17 +47,18 @@ struct LibraryTable: View {
     var body: some View {
         let isEmpty = model.visibleTracks.isEmpty
         let discoveryKey = model.scope == .discovery ? model.discovery.visibleRows.map(\.key) : []
-        TrackTableViewRepresentable(
-            model: model,
-            scope: model.scope,
-            visibleRevision: model.visibleRevision,
-            discoveryKeys: discoveryKey,
-            upgradeRevision: model.upgradeRevision,
-            savedSorts: model.activeSavedSorts,
-            selection: model.selection
-        )
-        .frame(minWidth: 200, maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
-        .overlay {
+        ZStack {
+            TrackTableViewRepresentable(
+                model: model,
+                scope: model.scope,
+                visibleRevision: model.visibleRevision,
+                discoveryKeys: discoveryKey,
+                upgradeRevision: model.upgradeRevision,
+                savedSorts: model.activeSavedSorts,
+                selection: model.selection
+            )
+            .frame(minWidth: 200, maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+            .ignoresSafeArea(.container, edges: .top)
             if isEmpty, !model.tracks.isEmpty {
                 let query = model.scope == .discovery ? model.discovery.query : model.query
                 if !query.isEmpty {

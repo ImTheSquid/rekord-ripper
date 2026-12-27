@@ -330,9 +330,19 @@ struct RekordboxBanner: View {
 }
 
 /// Sets `NSWindow.contentMinSize` directly instead of `.frame(minWidth:)` on
-/// `NavigationSplitView`. Putting `minWidth` on `NavigationSplitView` with an
-/// `.inspector` triggers a `SplitViewChildController` Auto Layout constraint
-/// loop crash on macOS 27 when the window opens narrower than ~950pt.
+/// `NavigationSplitView`, and works around a macOS 26/27 AppKit bug where
+/// `.inspector` inside `NavigationSplitView` leaves its titlebar sections
+/// unregistered at launch until a divider is dragged.
+///
+/// Putting `minWidth` on `NavigationSplitView` with an `.inspector` triggers a
+/// `SplitViewChildController` Auto Layout constraint loop crash on macOS 27
+/// when the window opens narrower than ~950pt.
+///
+/// Separately, on Retina displays the inspector's 0.5pt divider places
+/// `NSWindowSectionController`'s trailing partition 0.5pt ahead of the split
+/// wrappers' `splitFrame`, so the detail and inspector wrappers stay stranded
+/// in `_pendingSplitViewItemRegistrationQueue` and the top toolbar glass bar
+/// (`NSTitlebarBackgroundView`) stays blank until the user resizes a divider.
 private struct WindowMinSize: NSViewRepresentable {
     let width: CGFloat
     let height: CGFloat
@@ -352,6 +362,8 @@ private struct WindowMinSize: NSViewRepresentable {
 
     final class View: NSView {
         var minSize: NSSize
+        private var observers: [NSObjectProtocol] = []
+        private var repairScheduled = false
 
         init(size: NSSize) {
             self.minSize = size
@@ -364,14 +376,156 @@ private struct WindowMinSize: NSViewRepresentable {
             NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
         }
 
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                removeObservers()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             apply()
+            installTitlebarRepairIfNeeded()
         }
 
         func apply() {
             guard let window, window.contentMinSize != minSize else { return }
             window.contentMinSize = minSize
+        }
+
+        private func removeObservers() {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+        }
+
+        private func installTitlebarRepairIfNeeded() {
+            guard #available(macOS 26.0, *), let window else { return }
+            removeObservers()
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(
+                forName: NSSplitView.didResizeSubviewsNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.scheduleTitlebarRepair()
+                }
+            })
+            observers.append(nc.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.scheduleTitlebarRepair()
+                }
+            })
+            scheduleTitlebarRepair()
+        }
+
+        private func scheduleTitlebarRepair() {
+            guard !repairScheduled else { return }
+            repairScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.repairScheduled = false
+                    guard let window = self.window else { return }
+                    Self.repairTitlebarSplitRegistrations(in: window)
+                }
+            }
+        }
+
+        private static func safeValue(_ object: NSObject, forKey key: String) -> Any? {
+            if object.responds(to: Selector((key)))
+                || class_getInstanceVariable(type(of: object), key) != nil
+            {
+                return object.value(forKey: key)
+            }
+            return nil
+        }
+
+        private static func findTitlebarContainer(in root: NSView) -> NSView? {
+            if String(describing: type(of: root)) == "NSTitlebarContainerView" {
+                return root
+            }
+            for subview in root.subviews {
+                if let match = findTitlebarContainer(in: subview) {
+                    return match
+                }
+            }
+            return nil
+        }
+
+        private static func repairTitlebarSplitRegistrations(in window: NSWindow) {
+            guard let root = window.contentView?.superview,
+                  let tbc = findTitlebarContainer(in: root),
+                  let sc = safeValue(tbc, forKey: "_windowSectionController") as? NSObject,
+                  let controllers = safeValue(sc, forKey: "contentControllers") as? [NSObject],
+                  controllers.count >= 3
+            else { return }
+
+            let setSplitAdapter = Selector(("setSplitViewItemTrackingAdapter:"))
+            let setScrollAdapter = Selector(("setScrollViewTrackingAdapter:"))
+            let removePending = Selector(("_removePendingSplitViewItemRegistration:"))
+            let updateAdjacency = Selector(("_updateControllersAdjacencyState"))
+            let updateSection = Selector(("updateSectionStateIfNeeded"))
+            let updateState = Selector(("updateStateIfNeeded"))
+
+            let pending = (safeValue(sc, forKey: "_pendingSplitViewItemRegistrationQueue") as? NSSet)?
+                .allObjects as? [NSView] ?? []
+
+            var changed = false
+            if !pending.isEmpty {
+                for cc in controllers {
+                    guard safeValue(cc, forKey: "splitViewItemTrackingAdapter") == nil,
+                          cc.responds(to: setSplitAdapter),
+                          let leadItem = safeValue(cc, forKey: "leadingItem") as? NSObject,
+                          let trailItem = safeValue(cc, forKey: "trailingItem") as? NSObject,
+                          let lead = safeValue(leadItem, forKey: "_visualPartitionPosition") as? CGFloat,
+                          let trail = safeValue(trailItem, forKey: "_visualPartitionPosition") as? CGFloat,
+                          trail - lead > 1
+                    else { continue }
+
+                    if let match = pending.first(where: { view in
+                        guard let frame = (safeValue(view, forKey: "splitFrame") as? NSValue)?.rectValue else {
+                            return false
+                        }
+                        return abs(frame.minX - lead) <= 1.0 && abs(frame.maxX - trail) <= 1.0
+                    }) {
+                        cc.setValue(match, forKey: "splitViewItemTrackingAdapter")
+                        if sc.responds(to: removePending) {
+                            sc.perform(removePending, with: match)
+                        }
+                        changed = true
+                    }
+                }
+            }
+
+            // When the inspector closes and reopens, the detail section can keep a stale
+            // scrollViewTrackingAdapter from when it spanned full width, suppressing the
+            // extended titlebar background pocket across detail + inspector.
+            let detailController = controllers[1]
+            if let trailingWidth = safeValue(detailController, forKey: "trailingNeighborInspectorWidth") as? CGFloat,
+               trailingWidth > 0,
+               safeValue(detailController, forKey: "scrollViewTrackingAdapter") != nil,
+               detailController.responds(to: setScrollAdapter)
+            {
+                detailController.setValue(nil, forKey: "scrollViewTrackingAdapter")
+                changed = true
+            }
+
+            guard changed else { return }
+            if sc.responds(to: updateAdjacency) { sc.perform(updateAdjacency) }
+            for cc in controllers where cc.responds(to: updateSection) {
+                cc.perform(updateSection)
+            }
+            if sc.responds(to: updateState) { sc.perform(updateState) }
+            tbc.needsLayout = true
+            tbc.layoutSubtreeIfNeeded()
         }
     }
 }
