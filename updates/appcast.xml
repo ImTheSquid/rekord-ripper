@@ -8,6 +8,19 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 2.5.2</title>
+      <pubDate>Sun, 27 Dec 2026 01:05:32 GMT</pubDate>
+      <sparkle:version>2.5.2</sparkle:version>
+      <sparkle:shortVersionString>2.5.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Top toolbar glass blur on launch:&lt;/strong&gt; Fixed a macOS 26/27 issue where the frosted glass toolbar bar across Library and Discovery did not appear until resizing the sidebar or inspector, and kept it intact when closing and reopening the inspector.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Library table toolbar blur:&lt;/strong&gt; Extended the Library track table under the top toolbar safe area so its scroll-edge blur matches Discovery even when the inspector is closed.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/ImTheSquid/rekord-ripper/releases/download/v2.5.2/RekordRipper.zip" length="16802572" type="application/octet-stream" sparkle:edSignature="kZlOV7OGUHqFZUDAAa1hYjmTXmnFG2N3HhLqjCGfEuwTmcM3FkowQHYS8vthQURoIQZqd3q8SyrIDKUXTnoGAg=="></enclosure>
+    </item>
+    <item>
       <title>Version 2.5.1</title>
       <pubDate>Sat, 26 Dec 2026 21:13:52 GMT</pubDate>
       <sparkle:version>2.5.1</sparkle:version>
@@ -38,6 +51,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: oWxwp+IuC5s7zbGaFHAWvZk7d5BW3hkm4PjgXmxQ2ncwq6GpEgJI0pGW6gfzF8bvzxDl6h9WINT7NdEK7jGlCw==
-length: 4180
+edSignature: rejUqRrSldc/N5v+LS/qPDxF217lt1yrqfD1zH5Sbhy7KQF+RSWBYCkIZlpkbHXzAPaWcVxlC/nFASlg2veYAQ==
+length: 5405
 -->
