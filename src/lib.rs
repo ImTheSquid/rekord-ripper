@@ -1,5 +1,6 @@
 pub mod acquire;
 pub mod analysis;
+pub mod anlz;
 pub mod artwork;
 pub mod audio;
 pub mod cancel;
@@ -15,6 +16,7 @@ pub mod import;
 pub mod library;
 pub mod paths;
 pub mod pending;
+pub mod phaseit;
 pub mod playlist_edit;
 pub mod playlist_xml;
 pub mod playlists;

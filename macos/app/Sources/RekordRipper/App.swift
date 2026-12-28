@@ -37,13 +37,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
-        guard let warning = model?.quitWarning else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Quit Rekord Ripper?"
-        alert.informativeText = "\(warning.prefix(1).uppercased())\(warning.dropFirst())."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Quit")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        if let warning = model?.quitWarning {
+            let alert = NSAlert()
+            alert.messageText = "Quit Rekord Ripper?"
+            alert.informativeText = "\(warning.prefix(1).uppercased())\(warning.dropFirst())."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
+        if let model, model.hasPendingDeckSaves && model.deckCanWrite {
+            Task { @MainActor in
+                await model.flushAllPendingDeckAutosaves()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+        return .terminateNow
     }
 }
 
@@ -81,6 +90,10 @@ struct MainView: View {
                 if model.scope == .discovery {
                     DiscoveryView(model: model.discovery)
                 } else {
+                    if model.deckShown {
+                        GridDeckView()
+                        Divider()
+                    }
                     LibraryTable()
                 }
             }
@@ -124,6 +137,14 @@ struct MainView: View {
                     }
                     ToolbarItem {
                         Button {
+                            model.toggleDeck()
+                        } label: {
+                            Label("Beat Grid Deck", systemImage: "waveform.path.ecg")
+                        }
+                        .help(model.deckShown ? "Hide Beat Grid Deck (⌘E)" : "Show Beat Grid Deck (⌘E)")
+                    }
+                    ToolbarItem {
+                        Button {
                             confirmDeleteTracks(model, model.selection)
                         } label: {
                             Label("Delete Tracks from Library", systemImage: "trash")
@@ -159,6 +180,12 @@ struct MainView: View {
         }
         .sheet(item: Binding(get: { model.presentedConfirmation }, set: { if $0 == nil { model.presented = nil } })) {
             ReviewSheet(confirmation: $0)
+        }
+        .sheet(isPresented: $model.coverReviewPresented) {
+            if let review = model.coverReview {
+                CoverReviewSheet(review: review)
+                    .environment(model)
+            }
         }
     }
 
@@ -256,10 +283,7 @@ struct SidebarView: View {
                     .tag(Scope.discovery)
             }
             Section {
-                OutlineGroup(model.playlists, children: \.children) { node in
-                    PlaylistRow(node: node)
-                        .tag(Scope.playlist(node.id))
-                }
+                PlaylistBranch(nodes: model.playlists, parentId: nil)
             } header: {
                 // Beside the title, clear of the Show/Hide control the
                 // sidebar adds at the trailing edge on hover.
@@ -280,32 +304,93 @@ struct SidebarView: View {
     }
 }
 
-/// A sidebar playlist. One that holds tracks takes tracks dropped on it.
+/// Recursive `ForEach` + `.onMove` playlist tree so macOS `List(.sidebar)` uses
+/// the native blue insertion bar for drag-to-reorder among siblings (including
+/// inside folders) while still accepting tracks dropped from `LibraryTable`.
+private struct PlaylistBranch: View {
+    @Environment(SessionModel.self) private var model
+    let nodes: [PlaylistNode]
+    let parentId: String?
+
+    var body: some View {
+        ForEach(nodes) { node in
+            if node.folder {
+                DisclosureGroup {
+                    PlaylistBranch(nodes: node.children ?? [], parentId: node.id)
+                } label: {
+                    PlaylistRow(node: node)
+                }
+                .tag(Scope.playlist(node.id))
+            } else {
+                PlaylistRow(node: node)
+                    .tag(Scope.playlist(node.id))
+            }
+        }
+        .onMove { source, destination in
+            model.reorderPlaylists(parent: parentId, from: source, to: destination)
+        }
+    }
+}
+
+/// A sidebar playlist or folder. Editable playlists accept tracks dropped from
+/// `LibraryTable`; reordering uses `ForEach.onMove` on the enclosing branch.
 private struct PlaylistRow: View {
     @Environment(SessionModel.self) private var model
     let node: PlaylistNode
     @State private var targeted = false
 
     var body: some View {
-        let label = Label(node.name, systemImage: node.folder ? "folder" : node.smart ? "gearshape" : "music.note.list")
+        let sibs = model.playlistSiblings(of: node)
+        let idx = sibs.firstIndex(where: { $0.id == node.id })
+        let canMoveUp = (idx ?? 0) > 0
+        let canMoveDown = idx.map { $0 + 1 < sibs.count } ?? false
+        let folders = model.targetFolders(for: node)
+
+        let row = Label(node.name, systemImage: node.folder ? "folder" : node.smart ? "gearshape" : "music.note.list")
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+            .contextMenu {
+                if node.folder {
+                    Button("New Playlist in “\(node.name)”…") { promptNewPlaylist(model, in: node) }
+                    Divider()
+                }
+                Button("Move Up") { model.movePlaylist(node, direction: .up) }
+                    .disabled(!canMoveUp)
+                Button("Move Down") { model.movePlaylist(node, direction: .down) }
+                    .disabled(!canMoveDown)
+                Button("Move to Top") { model.movePlaylist(node, direction: .top) }
+                    .disabled(!canMoveUp)
+                Button("Move to Bottom") { model.movePlaylist(node, direction: .bottom) }
+                    .disabled(!canMoveDown)
+                if node.parent != nil || !folders.isEmpty {
+                    Divider()
+                    if node.parent != nil {
+                        Button("Move to Top Level") { model.movePlaylist(node.id, parent: nil, before: nil) }
+                    }
+                    if !folders.isEmpty {
+                        Menu("Move to Folder") {
+                            ForEach(folders, id: \.id) { folder in
+                                Button(folder.path) {
+                                    model.movePlaylist(node.id, parent: folder.id, before: nil)
+                                }
+                            }
+                        }
+                    }
+                }
+                if node.editable {
+                    Divider()
+                    Button("Delete Playlist…") { confirmDeletePlaylist(model, node) }
+                }
+            }
+
         if node.editable {
-            label
+            row
                 .dropDestination(for: TrackDrop.self) { items, _ in
                     model.dropOnPlaylist(items, node.id)
                 } isTargeted: { targeted = $0 }
                 .background(targeted ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 4))
-                .contextMenu {
-                    Button("Delete Playlist…") { confirmDeletePlaylist(model, node) }
-                }
-        } else if node.folder {
-            label
-                .contextMenu {
-                    Button("New Playlist in “\(node.name)”…") { promptNewPlaylist(model, in: node) }
-                }
         } else {
-            label
+            row
         }
     }
 }

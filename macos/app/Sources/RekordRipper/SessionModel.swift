@@ -84,6 +84,7 @@ final class SessionModel {
             } else {
                 librarySelection = newValue
             }
+            syncDeckToSelection()
             kick()
         }
     }
@@ -123,6 +124,7 @@ final class SessionModel {
     private(set) var undone = Set<UInt64>()
     private(set) var toast: Notice?
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
+    @ObservationIgnored private var toastHovered = false
     @ObservationIgnored private var polledOnce = false
     @ObservationIgnored private var localNotices: UInt64 = 0
 
@@ -137,6 +139,107 @@ final class SessionModel {
     var settingsTab = SettingsTab.general
     var activityShown = false
     var inspectorShown = true
+    var deckShown = false {
+        didSet {
+            if deckShown && !oldValue {
+                syncDeckToSelection()
+            }
+        }
+    }
+
+    // PhaseIt batch analysis & interactive Beat Grid Deck.
+    let audioDeck = AudioDeckController()
+    private(set) var analyze = AnalyzeStatus()
+    private(set) var phaseItModel = PhaseItModelStatus()
+    private(set) var deck = DeckSnapshot()
+
+    // Interactive Cover Art Fetch & Visual Review.
+    private(set) var coverStatus = CoverStatus()
+    private(set) var coverReview: CoverReviewPayload?
+    var coverReviewPresented = false
+    /// Track whose cover art was copied via Copy Cover Art for pasting onto other tracks.
+    private(set) var copiedArtworkTrackId: Track.ID?
+    private(set) var coverCopyBusy = false
+
+    enum DeckCompareMode: String, CaseIterable, Identifiable {
+        case original
+        case edited
+        var id: String { rawValue }
+    }
+
+    private struct DeckGridState: Equatable {
+        var beats: [DecodedBeat]
+        var anchorsSec: [Double]
+        var dominantMeter: UInt16
+        var regime: String
+        var cues: [EditableCue]
+    }
+
+    enum DeckSaveStatus: Equatable {
+        case idle
+        case saving
+        case saved
+        case pendingRekordbox
+        case failed
+    }
+
+    private struct DeckTrackHistory {
+        var baselineBeats: [DecodedBeat]
+        var workingBeats: [DecodedBeat]
+        var workingAnchors: [Double]
+        var workingCues: [EditableCue]
+        var dominantMeter: UInt16
+        var regime: String
+        var hasPhaseItResult: Bool
+        var undoStack: [DeckGridState]
+        var redoStack: [DeckGridState]
+        var gridEditSeq: UInt64
+        var gridSavedSeq: UInt64
+        var cuesEditSeq: UInt64
+        var cuesSavedSeq: UInt64
+
+        var hasPendingSave: Bool {
+            gridEditSeq != gridSavedSeq || cuesEditSeq != cuesSavedSeq
+        }
+    }
+
+    var deckCompareMode = DeckCompareMode.edited {
+        didSet { syncAudioDeckBeats() }
+    }
+    var deckEditScope = GridEditScope.wholeTrack
+    /// Constant time-density zoom (points per second) so resizing the window
+    /// reveals more/less waveform instead of stretching or squishing zoom.
+    var deckPointsPerSec: Double = 95.0
+    /// Rekordbox-style red `Q` Quantize toggle: snaps new Hot/Memory cues to the nearest beat.
+    var deckQuantize = true
+    private(set) var deckBaselineBeats: [DecodedBeat] = []
+    private(set) var deckWorkingBeats: [DecodedBeat] = []
+    private(set) var deckWorkingAnchors: [Double] = []
+    private(set) var deckWorkingCues: [EditableCue] = []
+    private(set) var deckDominantMeter: UInt16 = 4
+    private(set) var deckRegime: String = ""
+    private(set) var deckHasAudio = false
+    private(set) var deckPhaseItBusy = false
+    private(set) var deckHasPhaseItResult = false
+    private(set) var deckSaveStatus: DeckSaveStatus = .idle
+    private(set) var deckCanUndo = false
+    private(set) var deckCanRedo = false
+    @ObservationIgnored private var deckGridEditSeq: UInt64 = 0
+    @ObservationIgnored private var deckGridSavedSeq: UInt64 = 0
+    @ObservationIgnored private var deckCuesEditSeq: UInt64 = 0
+    @ObservationIgnored private var deckCuesSavedSeq: UInt64 = 0
+    @ObservationIgnored private var deckUndoStack: [DeckGridState] = []
+    @ObservationIgnored private var deckRedoStack: [DeckGridState] = []
+    @ObservationIgnored private var deckHistory: [Track.ID: DeckTrackHistory] = [:]
+    @ObservationIgnored private var deckAutosaveTask: Task<Void, Never>?
+    @ObservationIgnored private var deckFlushingTracks: Set<Track.ID> = []
+    @ObservationIgnored private var deckPositions: [Track.ID: (playhead: Double, cue: Double)] = [:]
+    @ObservationIgnored private var deckPositionRestoredGeneration: UInt64 = 0
+    @ObservationIgnored private var deckRequestedTrackId: Track.ID?
+    @ObservationIgnored private var deckAutoPlayOnLoad = false
+    @ObservationIgnored private var lastDeckGeneration: UInt64 = 0
+    @ObservationIgnored private var lastStagedGrid: DecodedGridPayload?
+
     private(set) var autoAdvance = true
     private(set) var settings: [Setting] = []
     private(set) var credentials: [CredentialSetting] = []
@@ -230,6 +333,24 @@ final class SessionModel {
         if let c = s.collections, c != collections { collections = c }
         if let st = s.settings { settings = st }
         if let c = s.credentials { credentials = c }
+        if let m = s.phaseItModel { phaseItModel = m }
+        assign(\.analyze, s.analyze)
+        if let d = s.deck { applyDeckSnapshot(d) }
+        let wasApplyingCovers = coverStatus.kind == "applying"
+        assign(\.coverStatus, s.coverStatus)
+        if wasApplyingCovers && s.coverStatus.kind == "idle" {
+            Artwork.invalidateAll()
+        }
+        if let cr = s.coverReview {
+            let previousRev = coverReview?.revision
+            coverReview = cr
+            if let cr, cr.revision != previousRev {
+                coverReviewPresented = true
+                activityShown = false
+            } else if cr == nil {
+                coverReviewPresented = false
+            }
+        }
         if let v = s.visible, let vs = s.visibleScope {
             let key = VisibleCacheKey(scope: vs, query: s.visibleQuery, filter: s.visibleFilter)
             visibleCache[key] = v
@@ -267,11 +388,18 @@ final class SessionModel {
             if !librarySelection.isSubset(of: ids) { librarySelection.formIntersection(ids) }
             if scope == .discovery, !selection.isSubset(of: ids) { selection.formIntersection(ids) }
         }
+        syncDeckToSelection()
         if case let .some(i) = s.inspection, i != inspection { inspection = i }
 
+        let couldWriteBefore = deckCanWrite
         assign(\.status, s.status)
         assign(\.rekordboxRunning, s.rekordboxRunning)
         assign(\.bypassRekordboxCheck, s.bypassRekordboxCheck)
+        if !couldWriteBefore && deckCanWrite && hasPendingDeckSaves {
+            Task { await self.flushAllPendingDeckAutosaves() }
+        } else if !deckCanWrite && !deck.trackId.isEmpty && (deckGridEditSeq != deckGridSavedSeq || deckCuesEditSeq != deckCuesSavedSeq) {
+            deckSaveStatus = .pendingRekordbox
+        }
         assign(\.copyReplace, s.copyReplace)
         assign(\.copyLock, s.copyLock)
         assign(\.shop, s.shop)
@@ -325,14 +453,46 @@ final class SessionModel {
         }
         notices = Array(merged.suffix(50))
         // What was said before the window opened is history, not news.
-        guard polledOnce, let latest = new.last else { return }
-        toast = latest
-        toastTimer?.cancel()
-        toastTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(latest.step.title == nil ? 4 : 8))
-            guard !Task.isCancelled else { return }
-            if self?.toast?.id == latest.id { self?.toast = nil }
+        // Only surface warnings, errors, and actionable notices (Undo/Review/etc.)
+        // as floating toasts; routine confirmations stay quietly in Activity.
+        guard polledOnce else { return }
+        if let important = new.last(where: { $0.level == .error || $0.level == .warn || $0.step.title != nil }) {
+            showToastNotice(important, seconds: important.step.title == nil ? 6 : 8)
         }
+    }
+
+    private func showToastNotice(_ notice: Notice, seconds: Int) {
+        toast = notice
+        scheduleToastDismiss(id: notice.id, seconds: seconds)
+    }
+
+    private func scheduleToastDismiss(id: UInt64, seconds: Int) {
+        toastTimer?.cancel()
+        toastTimer = nil
+        guard !toastHovered else { return }
+        toastTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, !self.toastHovered else { return }
+            if self.toast?.id == id { self.toast = nil }
+        }
+    }
+
+    func setToastHovered(_ hovered: Bool) {
+        toastHovered = hovered
+        if hovered {
+            toastTimer?.cancel()
+            toastTimer = nil
+        } else if let current = toast {
+            let seconds = (current.level == .error || current.step.title != nil) ? 4 : 2
+            scheduleToastDismiss(id: current.id, seconds: seconds)
+        }
+    }
+
+    func dismissToast() {
+        toastHovered = false
+        toastTimer?.cancel()
+        toastTimer = nil
+        toast = nil
     }
 
     private func receive(_ open: [Confirmation]) {
@@ -364,18 +524,13 @@ final class SessionModel {
     }
 
     /// A notice from the app itself rather than the session.
-    private func say(_ text: String, _ level: StatusMessage.Level, showToast: Bool = true) {
+    private func say(_ text: String, _ level: StatusMessage.Level, showToast: Bool? = nil) {
         localNotices += 1
         let notice = Notice(id: .max - localNotices, level: level, text: text, step: .none)
         notices = Array((notices + [notice]).suffix(50))
-        guard showToast else { return }
-        toast = notice
-        toastTimer?.cancel()
-        toastTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(level == .error ? 8 : 4))
-            guard !Task.isCancelled else { return }
-            if self?.toast?.id == notice.id { self?.toast = nil }
-        }
+        let shouldToast = showToast ?? (level == .error || level == .warn)
+        guard shouldToast else { return }
+        showToastNotice(notice, seconds: level == .error ? 8 : 5)
     }
 
     func recordDiscoveryError(_ message: String, showToast: Bool) {
@@ -519,7 +674,718 @@ final class SessionModel {
     }
 
     var busy: Bool {
-        shop.busy || !downloads.isEmpty || entries.contains(where: \.inFlight) || discovery.state?.cart_busy == true
+        shop.busy || analyze.busy || coverStatus.busy || !downloads.isEmpty || entries.contains(where: \.inFlight) || discovery.state?.cart_busy == true
+    }
+
+    // MARK: PhaseIt & Beat Grid Deck
+
+    var deckTrack: Track? {
+        deck.trackId.isEmpty ? nil : track(deck.trackId)
+    }
+
+    var deckCues: [CueMark] {
+        guard !deck.trackId.isEmpty else { return [] }
+        return deckWorkingCues.map(\.asCueMark)
+    }
+
+    var deckCanWrite: Bool {
+        !rekordboxRunning || bypassRekordboxCheck
+    }
+
+    var hasPendingDeckSaves: Bool {
+        if !deck.trackId.isEmpty && (deckGridEditSeq != deckGridSavedSeq || deckCuesEditSeq != deckCuesSavedSeq) {
+            return true
+        }
+        return deckHistory.values.contains { $0.hasPendingSave }
+    }
+
+    /// Beats currently displayed on the waveform & fed to the metronome.
+    var activeDeckBeats: [DecodedBeat] {
+        if deckHasComparison && deckCompareMode == .original {
+            return deckBaselineBeats
+        }
+        return deckWorkingBeats
+    }
+
+    var activeDeckAnchors: [Double] {
+        if deckHasComparison && deckCompareMode == .original {
+            return []
+        }
+        return deckWorkingAnchors
+    }
+
+    var deckHasComparison: Bool {
+        !deckBaselineBeats.isEmpty && deckWorkingBeats != deckBaselineBeats
+    }
+
+    /// Instantaneous BPM at the current playhead (follows dynamic/piecewise grids).
+    var deckLiveBpm: Double? {
+        let beats = activeDeckBeats
+        guard !beats.isEmpty else { return deckTrack?.bpm.map { Double($0) / 100.0 } }
+        let t = audioDeck.playheadSec
+        var lo = 0
+        var hi = beats.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if beats[mid].timeSec <= t { lo = mid } else { hi = mid - 1 }
+        }
+        return beats[lo].bpm
+    }
+
+    private func applyDeckSnapshot(_ snap: DeckSnapshot) {
+        let newTrack = snap.generation != lastDeckGeneration
+        deck = snap
+        assign(\.deckHasAudio, !snap.audioPath.isEmpty)
+        assign(\.deckPhaseItBusy, snap.phaseItBusy)
+
+        if newTrack {
+            lastDeckGeneration = snap.generation
+            lastStagedGrid = snap.stagedGrid
+            if let history = deckHistory[snap.trackId] {
+                deckBaselineBeats = history.baselineBeats
+                deckWorkingBeats = history.workingBeats
+                deckWorkingAnchors = history.workingAnchors
+                deckWorkingCues = history.workingCues
+                deckDominantMeter = history.dominantMeter
+                deckRegime = history.regime
+                deckHasPhaseItResult = history.hasPhaseItResult
+                deckUndoStack = history.undoStack
+                deckRedoStack = history.redoStack
+                deckGridEditSeq = history.gridEditSeq
+                deckGridSavedSeq = history.gridSavedSeq
+                deckCuesEditSeq = history.cuesEditSeq
+                deckCuesSavedSeq = history.cuesSavedSeq
+                deckCanUndo = !deckUndoStack.isEmpty
+                deckCanRedo = !deckRedoStack.isEmpty
+                if history.hasPendingSave {
+                    deckSaveStatus = deckCanWrite ? .saving : .pendingRekordbox
+                    if deckCanWrite {
+                        let tid = snap.trackId
+                        Task { await self.flushDeckAutosave(for: tid) }
+                    }
+                } else if history.gridSavedSeq > 0 || history.cuesSavedSeq > 0 {
+                    deckSaveStatus = .saved
+                } else {
+                    deckSaveStatus = .idle
+                }
+            } else {
+                deckBaselineBeats = snap.existingBeats
+                deckWorkingBeats = snap.existingBeats
+                deckWorkingAnchors = []
+                deckWorkingCues = snap.existingCues
+                deckDominantMeter = 4
+                deckRegime = snap.existingBeats.isEmpty ? "" : inferRegime(snap.existingBeats)
+                deckHasPhaseItResult = false
+                deckGridEditSeq = 0
+                deckGridSavedSeq = 0
+                deckCuesEditSeq = 0
+                deckCuesSavedSeq = 0
+                deckUndoStack.removeAll()
+                deckRedoStack.removeAll()
+                deckCanUndo = false
+                deckCanRedo = false
+                deckSaveStatus = .idle
+            }
+            deckCompareMode = .edited
+            audioDeck.load(path: snap.audioPath.isEmpty ? nil : snap.audioPath, durationHint: snap.durationSec)
+            restoreDeckPositionIfReady(for: snap)
+            syncAudioDeckBeats()
+            maybeResumeDeckPlayback(for: snap)
+            return
+        }
+
+        // Waveform & existing PQTZ finished loading for current generation
+        if !snap.loading && deckBaselineBeats.isEmpty && !snap.existingBeats.isEmpty {
+            deckBaselineBeats = snap.existingBeats
+            if deckWorkingBeats.isEmpty && deckGridEditSeq == 0 && snap.stagedGrid == nil {
+                deckWorkingBeats = snap.existingBeats
+                deckRegime = inferRegime(snap.existingBeats)
+            }
+            audioDeck.load(path: snap.audioPath.isEmpty ? nil : snap.audioPath, durationHint: snap.durationSec)
+            restoreDeckPositionIfReady(for: snap)
+            syncAudioDeckBeats()
+            maybeResumeDeckPlayback(for: snap)
+        } else if !snap.loading && !snap.audioPath.isEmpty && audioDeck.loadedPath != snap.audioPath {
+            audioDeck.load(path: snap.audioPath, durationHint: snap.durationSec)
+            restoreDeckPositionIfReady(for: snap)
+            syncAudioDeckBeats()
+            maybeResumeDeckPlayback(for: snap)
+        } else if !snap.loading && snap.audioPath.isEmpty && snap.trackId == deckRequestedTrackId {
+            deckAutoPlayOnLoad = false
+        }
+
+        // Fresh PhaseIt analysis arrived for the deck — apply & auto-save while keeping undo!
+        if snap.stagedGrid == nil {
+            lastStagedGrid = nil
+        } else if let staged = snap.stagedGrid, staged != lastStagedGrid {
+            lastStagedGrid = staged
+            pushDeckUndo()
+            deckWorkingBeats = staged.beats
+            deckWorkingAnchors = staged.anchorsSec
+            deckDominantMeter = staged.dominantMeter
+            deckRegime = staged.regime
+            deckHasPhaseItResult = true
+            deckCompareMode = .edited
+            syncAudioDeckBeats()
+            markDeckEdited(grid: true, cues: false)
+        }
+    }
+
+    private func inferRegime(_ beats: [DecodedBeat]) -> String {
+        guard beats.count >= 2 else { return "" }
+        let first = beats[0].tempoX100
+        let constant = beats.allSatisfy { abs(Int($0.tempoX100) - Int(first)) <= 5 }
+        return constant ? "constant" : "elastic"
+    }
+
+    private func currentDeckGridState() -> DeckGridState {
+        DeckGridState(
+            beats: deckWorkingBeats,
+            anchorsSec: deckWorkingAnchors,
+            dominantMeter: deckDominantMeter,
+            regime: deckRegime,
+            cues: deckWorkingCues
+        )
+    }
+
+    private func pushDeckUndo() {
+        deckUndoStack.append(currentDeckGridState())
+        if deckUndoStack.count > 60 { deckUndoStack.removeFirst() }
+        deckRedoStack.removeAll()
+        deckCanUndo = !deckUndoStack.isEmpty
+        deckCanRedo = false
+    }
+
+    private func syncAudioDeckBeats() {
+        audioDeck.updateBeats(activeDeckBeats)
+    }
+
+    private func stashCurrentDeckHistory() {
+        guard !deck.trackId.isEmpty else { return }
+        let tid = deck.trackId
+        // Retain each track's playhead & CDJ cue point when switching tracks.
+        if !deck.audioPath.isEmpty, audioDeck.loadedPath == deck.audioPath {
+            let pos = audioDeck.interpolatedPlayheadSec()
+            deckPositions[tid] = (playhead: pos, cue: audioDeck.cueSec)
+        }
+        let hasHistory = !deckUndoStack.isEmpty || !deckRedoStack.isEmpty
+            || deckGridEditSeq > 0 || deckCuesEditSeq > 0 || deckHasPhaseItResult
+        let pending = deckGridEditSeq != deckGridSavedSeq || deckCuesEditSeq != deckCuesSavedSeq
+        if hasHistory {
+            deckHistory[tid] = DeckTrackHistory(
+                baselineBeats: deckBaselineBeats,
+                workingBeats: deckWorkingBeats,
+                workingAnchors: deckWorkingAnchors,
+                workingCues: deckWorkingCues,
+                dominantMeter: deckDominantMeter,
+                regime: deckRegime,
+                hasPhaseItResult: deckHasPhaseItResult,
+                undoStack: deckUndoStack,
+                redoStack: deckRedoStack,
+                gridEditSeq: deckGridEditSeq,
+                gridSavedSeq: deckGridSavedSeq,
+                cuesEditSeq: deckCuesEditSeq,
+                cuesSavedSeq: deckCuesSavedSeq
+            )
+        } else {
+            deckHistory.removeValue(forKey: tid)
+        }
+        deckAutosaveTask?.cancel()
+        deckAutosaveTask = nil
+        if pending && deckCanWrite {
+            Task { await self.flushDeckAutosave(for: tid) }
+        }
+    }
+
+    private func restoreDeckPositionIfReady(for snap: DeckSnapshot) {
+        guard deckPositionRestoredGeneration != snap.generation,
+              !snap.audioPath.isEmpty,
+              audioDeck.loadedPath == snap.audioPath
+        else { return }
+        deckPositionRestoredGeneration = snap.generation
+        if let saved = deckPositions[snap.trackId] {
+            audioDeck.setCue(at: saved.cue)
+            audioDeck.seek(to: saved.playhead)
+        }
+    }
+
+    private func maybeResumeDeckPlayback(for snap: DeckSnapshot) {
+        guard deckAutoPlayOnLoad,
+              deckShown,
+              snap.trackId == deckRequestedTrackId,
+              !snap.audioPath.isEmpty,
+              audioDeck.loadedPath == snap.audioPath
+        else { return }
+        deckAutoPlayOnLoad = false
+        audioDeck.play()
+    }
+
+    private func loadTrackInDeck(_ id: Track.ID) {
+        if deckRequestedTrackId == id && (deck.trackId == id || deck.loading) { return }
+        stashCurrentDeckHistory()
+        // Keep playing across track switches (including rapid arrow-key stepping).
+        deckAutoPlayOnLoad = audioDeck.isPlaying || deckAutoPlayOnLoad
+        deckRequestedTrackId = id
+        audioDeck.stop()
+        send { $0.deck_load(id) }
+    }
+
+    private func syncDeckToSelection() {
+        guard deckShown, scope != .discovery else { return }
+        guard librarySelection.count == 1, let id = librarySelection.first else { return }
+        loadTrackInDeck(id)
+    }
+
+    func openInDeck(_ id: Track.ID) {
+        if selection != [id] { selection = [id] }
+        deckShown = true
+        loadTrackInDeck(id)
+    }
+
+    func toggleDeck() {
+        if deckShown {
+            closeDeck()
+        } else {
+            deckShown = true
+            if let first = selection.first ?? visibleTracks.first?.id {
+                loadTrackInDeck(first)
+            }
+        }
+    }
+
+    func closeDeck() {
+        stashCurrentDeckHistory()
+        deckAutoPlayOnLoad = false
+        audioDeck.pause()
+        deckShown = false
+    }
+
+    func toggleDeckTrackLock() {
+        guard let track = deckTrack else { return }
+        setTracksLocked([track.id], locked: !track.locked)
+    }
+
+    func analyzeInDeck(mode: PhaseItMode? = nil) {
+        guard !deck.trackId.isEmpty else { return }
+        let id = deck.trackId
+        let code = mode?.rawValue ?? 255
+        send { _ = $0.deck_analyze(id, code) }
+    }
+
+    func applyDeckEdit(_ op: [String: Any]) {
+        guard let core, !deckWorkingBeats.isEmpty else { return }
+        let targetTrackId = deck.trackId
+        let encoder = JSONEncoder()
+        guard let beatsData = try? encoder.encode(deckWorkingBeats),
+              let beatsJson = String(data: beatsData, encoding: .utf8),
+              let anchorsData = try? encoder.encode(deckWorkingAnchors),
+              let anchorsJson = String(data: anchorsData, encoding: .utf8),
+              let opData = try? JSONSerialization.data(withJSONObject: op),
+              let opJson = String(data: opData, encoding: .utf8)
+        else { return }
+
+        struct EditOut: Decodable {
+            let beats: [DecodedBeat]
+            let anchors: [Double]
+        }
+
+        Task {
+            let result = await core.run { $0.deck_apply_edit(beatsJson, anchorsJson, opJson).toString() }
+            guard deck.trackId == targetTrackId,
+                  !result.isEmpty,
+                  let data = result.data(using: .utf8),
+                  let parsed = try? JSONDecoder().decode(EditOut.self, from: data)
+            else { return }
+            pushDeckUndo()
+            deckWorkingBeats = parsed.beats
+            deckWorkingAnchors = parsed.anchors
+            deckRegime = inferRegime(parsed.beats)
+            deckCompareMode = .edited
+            syncAudioDeckBeats()
+            markDeckEdited(grid: true, cues: false)
+        }
+    }
+
+    // MARK: - Cue Point Editing (Hot Cues A–H & Memory Cues)
+
+    func quantizedPlayheadMs() -> Int64 {
+        let rawSec = audioDeck.interpolatedPlayheadSec()
+        if deckQuantize, !activeDeckBeats.isEmpty {
+            let nearest = activeDeckBeats.min { abs($0.timeSec - rawSec) < abs($1.timeSec - rawSec) }
+            if let nearest {
+                return max(0, Int64((nearest.timeSec * 1000.0).rounded()))
+            }
+        }
+        return max(0, Int64((rawSec * 1000.0).rounded()))
+    }
+
+    func hotCue(slot: Int64) -> EditableCue? {
+        deckWorkingCues.first { $0.kind == slot }
+    }
+
+    var memoryCues: [EditableCue] {
+        deckWorkingCues.filter { $0.kind == 0 }.sorted { $0.inMsec < $1.inMsec }
+    }
+
+    /// Pioneer CDJ Hot Cue pad press: jumps & plays if set, or stores a new Hot Cue here if empty.
+    func pressHotCue(slot: Int64) {
+        if let existing = hotCue(slot: slot) {
+            audioDeck.jumpAndPlay(to: existing.timeSec)
+        } else {
+            setHotCue(slot: slot)
+        }
+    }
+
+    func setHotCue(slot: Int64, atMs: Int64? = nil) {
+        guard !deck.trackId.isEmpty, slot >= 1 && slot <= 8 else { return }
+        let ms = atMs ?? quantizedPlayheadMs()
+        pushDeckUndo()
+        deckWorkingCues.removeAll { $0.kind == slot }
+        deckWorkingCues.append(EditableCue(kind: slot, inMsec: ms, outMsec: nil, color: nil, comment: nil))
+        deckWorkingCues.sort { ($0.inMsec, $0.kind) < ($1.inMsec, $1.kind) }
+        markDeckEdited(grid: false, cues: true)
+    }
+
+    func deleteHotCue(slot: Int64) {
+        guard deckWorkingCues.contains(where: { $0.kind == slot }) else { return }
+        pushDeckUndo()
+        deckWorkingCues.removeAll { $0.kind == slot }
+        markDeckEdited(grid: false, cues: true)
+    }
+
+    func addMemoryCue(atMs: Int64? = nil) {
+        guard !deck.trackId.isEmpty else { return }
+        let ms = atMs ?? quantizedPlayheadMs()
+        if deckWorkingCues.contains(where: { $0.kind == 0 && abs($0.inMsec - ms) < 15 }) {
+            say("A memory cue is already set here.", .info)
+            return
+        }
+        pushDeckUndo()
+        deckWorkingCues.append(EditableCue(kind: 0, inMsec: ms, outMsec: nil, color: nil, comment: nil))
+        deckWorkingCues.sort { ($0.inMsec, $0.kind) < ($1.inMsec, $1.kind) }
+        markDeckEdited(grid: false, cues: true)
+    }
+
+    func deleteCue(_ cue: EditableCue) {
+        guard let idx = deckWorkingCues.firstIndex(of: cue) else { return }
+        pushDeckUndo()
+        deckWorkingCues.remove(at: idx)
+        markDeckEdited(grid: false, cues: true)
+    }
+
+    func deleteMemoryCueNearPlayhead() {
+        let curMs = Int64((audioDeck.interpolatedPlayheadSec() * 1000.0).rounded())
+        guard let nearest = memoryCues.min(by: { abs($0.inMsec - curMs) < abs($1.inMsec - curMs) }),
+              abs(nearest.inMsec - curMs) <= 250
+        else { return }
+        deleteCue(nearest)
+    }
+
+    var hasMemoryCueNearPlayhead: Bool {
+        let curMs = Int64((audioDeck.playheadSec * 1000.0).rounded())
+        return memoryCues.contains { abs($0.inMsec - curMs) <= 250 }
+    }
+
+    /// Pioneer CDJ `MEMORY CALL ◀ / ▶`: jump to previous or next Memory Cue.
+    func callMemoryCue(direction: Int) {
+        let mems = memoryCues
+        guard !mems.isEmpty else { return }
+        let curMs = Int64((audioDeck.interpolatedPlayheadSec() * 1000.0).rounded())
+        let target: EditableCue?
+        if direction < 0 {
+            target = mems.last { $0.inMsec < curMs - 60 } ?? mems.first
+        } else {
+            target = mems.first { $0.inMsec > curMs + 60 } ?? mems.last
+        }
+        if let target {
+            audioDeck.seek(to: target.timeSec)
+            audioDeck.setCue(at: target.timeSec)
+        }
+    }
+
+    func jumpToCueInDeck(trackId: Track.ID, sec: Double, play: Bool = false) {
+        if !deckShown || deck.trackId != trackId {
+            deckPositions[trackId] = (playhead: sec, cue: sec)
+            openInDeck(trackId)
+        } else {
+            if play {
+                audioDeck.jumpAndPlay(to: sec)
+            } else {
+                audioDeck.seek(to: sec)
+                audioDeck.setCue(at: sec)
+            }
+        }
+    }
+
+    func undoDeckEdit() {
+        guard let prev = deckUndoStack.popLast() else { return }
+        let beatsChanged = prev.beats != deckWorkingBeats
+        let cuesChanged = prev.cues != deckWorkingCues
+        deckRedoStack.append(currentDeckGridState())
+        deckWorkingBeats = prev.beats
+        deckWorkingAnchors = prev.anchorsSec
+        deckWorkingCues = prev.cues
+        deckDominantMeter = prev.dominantMeter
+        deckRegime = prev.regime
+        deckCompareMode = .edited
+        deckCanUndo = !deckUndoStack.isEmpty
+        deckCanRedo = !deckRedoStack.isEmpty
+        syncAudioDeckBeats()
+        if beatsChanged || cuesChanged {
+            markDeckEdited(grid: beatsChanged, cues: cuesChanged)
+        }
+    }
+
+    func redoDeckEdit() {
+        guard let next = deckRedoStack.popLast() else { return }
+        let beatsChanged = next.beats != deckWorkingBeats
+        let cuesChanged = next.cues != deckWorkingCues
+        deckUndoStack.append(currentDeckGridState())
+        deckWorkingBeats = next.beats
+        deckWorkingAnchors = next.anchorsSec
+        deckWorkingCues = next.cues
+        deckDominantMeter = next.dominantMeter
+        deckRegime = next.regime
+        deckCompareMode = .edited
+        deckCanUndo = !deckUndoStack.isEmpty
+        deckCanRedo = !deckRedoStack.isEmpty
+        syncAudioDeckBeats()
+        if beatsChanged || cuesChanged {
+            markDeckEdited(grid: beatsChanged, cues: cuesChanged)
+        }
+    }
+
+    // MARK: - Deck Auto-Save Engine
+
+    private func markDeckEdited(grid: Bool, cues: Bool) {
+        guard !deck.trackId.isEmpty else { return }
+        if grid { deckGridEditSeq &+= 1 }
+        if cues { deckCuesEditSeq &+= 1 }
+        scheduleDeckAutosave()
+    }
+
+    private func scheduleDeckAutosave() {
+        guard !deck.trackId.isEmpty else { return }
+        deckAutosaveTask?.cancel()
+        deckAutosaveTask = nil
+
+        guard deckCanWrite else {
+            deckSaveStatus = .pendingRekordbox
+            return
+        }
+
+        let targetTrackId = deck.trackId
+        deckSaveStatus = .saving
+        deckAutosaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            await self.flushDeckAutosave(for: targetTrackId)
+        }
+    }
+
+    /// Retry saving the active track (e.g. after a transient error).
+    func retryDeckSave() {
+        guard !deck.trackId.isEmpty, deckCanWrite else { return }
+        let tid = deck.trackId
+        Task { await self.flushDeckAutosave(for: tid) }
+    }
+
+    /// Flush all pending autosaves across the active track and background tracks
+    /// (called on Rekordbox quit, reload, or app termination).
+    func flushAllPendingDeckAutosaves() async {
+        deckAutosaveTask?.cancel()
+        deckAutosaveTask = nil
+        var ids: [Track.ID] = []
+        if !deck.trackId.isEmpty && (deckGridEditSeq != deckGridSavedSeq || deckCuesEditSeq != deckCuesSavedSeq) {
+            ids.append(deck.trackId)
+        }
+        for (tid, h) in deckHistory where h.hasPendingSave && !ids.contains(tid) {
+            ids.append(tid)
+        }
+        for tid in ids {
+            await flushDeckAutosave(for: tid)
+        }
+    }
+
+    private func pendingPayload(for trackId: Track.ID) -> (
+        beats: [DecodedBeat]?,
+        gridSeq: UInt64,
+        cues: [EditableCue]?,
+        cuesSeq: UInt64
+    )? {
+        if deck.trackId == trackId {
+            let needGrid = deckGridEditSeq != deckGridSavedSeq && !deckWorkingBeats.isEmpty
+            let needCues = deckCuesEditSeq != deckCuesSavedSeq
+            guard needGrid || needCues else { return nil }
+            return (
+                beats: needGrid ? deckWorkingBeats : nil,
+                gridSeq: deckGridEditSeq,
+                cues: needCues ? deckWorkingCues : nil,
+                cuesSeq: deckCuesEditSeq
+            )
+        } else if let h = deckHistory[trackId] {
+            let needGrid = h.gridEditSeq != h.gridSavedSeq && !h.workingBeats.isEmpty
+            let needCues = h.cuesEditSeq != h.cuesSavedSeq
+            guard needGrid || needCues else { return nil }
+            return (
+                beats: needGrid ? h.workingBeats : nil,
+                gridSeq: h.gridEditSeq,
+                cues: needCues ? h.workingCues : nil,
+                cuesSeq: h.cuesEditSeq
+            )
+        }
+        return nil
+    }
+
+    private func markSavedSeq(for trackId: Track.ID, gridSeq: UInt64?, cuesSeq: UInt64?) {
+        if deck.trackId == trackId {
+            if let g = gridSeq { deckGridSavedSeq = max(deckGridSavedSeq, g) }
+            if let c = cuesSeq { deckCuesSavedSeq = max(deckCuesSavedSeq, c) }
+        }
+        if var h = deckHistory[trackId] {
+            if let g = gridSeq { h.gridSavedSeq = max(h.gridSavedSeq, g) }
+            if let c = cuesSeq { h.cuesSavedSeq = max(h.cuesSavedSeq, c) }
+            deckHistory[trackId] = h
+        }
+    }
+
+    private func flushDeckAutosave(for trackId: Track.ID) async {
+        guard let core, !trackId.isEmpty else { return }
+        guard deckCanWrite else {
+            if deck.trackId == trackId { deckSaveStatus = .pendingRekordbox }
+            return
+        }
+        // Serialized per-track: if already flushing, the active loop will pick up newer edits.
+        guard !deckFlushingTracks.contains(trackId) else { return }
+        deckFlushingTracks.insert(trackId)
+        defer { deckFlushingTracks.remove(trackId) }
+
+        while deckCanWrite, let payload = pendingPayload(for: trackId) {
+            if deck.trackId == trackId { deckSaveStatus = .saving }
+
+            var failed = false
+            if let beats = payload.beats,
+               let data = try? JSONEncoder().encode(beats),
+               let beatsJson = String(data: data, encoding: .utf8)
+            {
+                let ok = await core.run { $0.deck_save_grid(trackId, beatsJson, -1) }
+                if ok {
+                    markSavedSeq(for: trackId, gridSeq: payload.gridSeq, cuesSeq: nil)
+                } else {
+                    failed = true
+                }
+            }
+            if !failed,
+               let cues = payload.cues,
+               let data = try? JSONEncoder().encode(cues),
+               let cuesJson = String(data: data, encoding: .utf8)
+            {
+                let ok = await core.run { $0.deck_save_cues(trackId, cuesJson) }
+                if ok {
+                    markSavedSeq(for: trackId, gridSeq: nil, cuesSeq: payload.cuesSeq)
+                } else {
+                    failed = true
+                }
+            }
+
+            kick()
+
+            if failed {
+                if deck.trackId == trackId {
+                    deckSaveStatus = deckCanWrite ? .failed : .pendingRekordbox
+                }
+                return
+            }
+        }
+
+        if deck.trackId == trackId {
+            if pendingPayload(for: trackId) == nil {
+                deckSaveStatus = .saved
+            } else if !deckCanWrite {
+                deckSaveStatus = .pendingRekordbox
+            }
+        }
+    }
+
+    func analyzeTracks(
+        _ ids: Set<Track.ID>,
+        mode: PhaseItMode? = nil,
+        lock: Bool? = nil,
+        includeLocked: Bool? = nil
+    ) {
+        let csv = ids.sorted().joined(separator: ",")
+        guard !csv.isEmpty else { return }
+        let modeCode = mode?.rawValue ?? 255
+        let lockCode: Int8 = lock.map { $0 ? 1 : 0 } ?? -1
+        let inclCode: Int8 = includeLocked.map { $0 ? 1 : 0 } ?? -1
+        ask(.analyze)
+        send { _ = $0.start_analyze_tracks(csv, modeCode, lockCode, inclCode) }
+    }
+
+    func downloadPhaseItModel() {
+        send { _ = $0.download_phaseit_model() }
+    }
+
+    func setTracksLocked(_ ids: Set<Track.ID>, locked: Bool) {
+        let csv = ids.sorted().joined(separator: ",")
+        guard !csv.isEmpty else { return }
+        send { _ = $0.set_tracks_locked(csv, locked) }
+    }
+
+    // MARK: Cover Art Fetch & Visual Review
+
+    func fetchCovers(for ids: Set<Track.ID>, includeExisting: Bool = false) {
+        let csv = ids.sorted().joined(separator: ",")
+        guard !csv.isEmpty else { return }
+        send { _ = $0.start_cover_search(csv, includeExisting) }
+    }
+
+    func fetchMissingCovers() {
+        send { _ = $0.start_cover_search("", false) }
+    }
+
+    func applyCoverSelections(_ selections: [CoverSelectionInput]) {
+        guard let data = try? JSONEncoder().encode(selections),
+              let json = String(data: data, encoding: .utf8)
+        else { return }
+        coverReviewPresented = false
+        guard let core else { return }
+        Task {
+            let ok = await core.run { $0.apply_cover_selections(json) }
+            if ok { Artwork.invalidateAll() }
+            kick()
+        }
+    }
+
+    func cancelCoverReview() {
+        coverReviewPresented = false
+        send { $0.cancel_cover_review() }
+    }
+
+    var copiedArtworkTrack: Track? {
+        guard let id = copiedArtworkTrackId, let t = track(id), t.artworkPath != nil else { return nil }
+        return t
+    }
+
+    func rememberCoverArtSource(_ id: Track.ID) {
+        guard let t = track(id), t.artworkPath != nil else { return }
+        copiedArtworkTrackId = id
+        say("Copied cover art from “\(t.displayTitle)”.", .info)
+    }
+
+    func copyCoverArt(from src: Track.ID, to dsts: some Sequence<Track.ID>) {
+        let targets = Array(Set(dsts.filter { $0 != src })).sorted()
+        guard let core, !targets.isEmpty else { return }
+        let csv = targets.joined(separator: ",")
+        coverCopyBusy = true
+        Task {
+            let ok = await core.run { $0.copy_cover_art(src, csv) }
+            coverCopyBusy = false
+            if ok {
+                Artwork.invalidateAll()
+            }
+            kick()
+        }
     }
 
     func offers(for id: Track.ID) -> [Offer] { offersBySrc[id] ?? [] }
@@ -566,7 +1432,13 @@ final class SessionModel {
     }
 
     func reload() {
-        send { $0.reload_rows() }
+        Task {
+            if deckCanWrite && hasPendingDeckSaves {
+                await flushAllPendingDeckAutosaves()
+            }
+            deckHistory = deckHistory.filter { $0.value.hasPendingSave }
+            send { $0.reload_rows() }
+        }
     }
 
     func deleteTracks(_ tracks: [Track], withAudio: Bool) {
@@ -700,6 +1572,9 @@ final class SessionModel {
     }
 
     func accept(_ kind: Confirmation.Kind) {
+        if kind == .analyze || kind == .transfer {
+            deckHistory = deckHistory.filter { $0.value.hasPendingSave }
+        }
         let code = kind.rawValue
         send { _ = $0.accept(code) }
     }
@@ -839,6 +1714,93 @@ final class SessionModel {
         send { _ = $0.delete_playlist(id) }
     }
 
+    func movePlaylist(_ id: String, parent: String?, before: String?) {
+        let p = parent ?? ""
+        let b = before ?? ""
+        send { _ = $0.move_playlist(id, p, b) }
+    }
+
+    /// Siblings of `node` in their current sidebar order.
+    func playlistSiblings(of node: PlaylistNode) -> [PlaylistNode] {
+        guard let parentId = node.parent else { return playlists }
+        return PlaylistNode.find(parentId, in: playlists)?.children ?? []
+    }
+
+    /// Reorder siblings from a SwiftUI `ForEach.onMove` drag gesture.
+    func reorderPlaylists(parent: String?, from source: IndexSet, to destination: Int) {
+        let sibs = parent.flatMap { PlaylistNode.find($0, in: playlists)?.children } ?? playlists
+        guard let from = source.first, from < sibs.count else { return }
+        if destination == from || destination == from + 1 { return }
+        let draggedId = sibs[from].id
+        let before: String? = destination < sibs.count ? sibs[destination].id : nil
+        movePlaylist(draggedId, parent: parent, before: before)
+    }
+
+    /// Every folder in the sidebar that `node` can legally move into (excluding
+    /// `node` itself, its descendants, and its current parent).
+    func targetFolders(for node: PlaylistNode) -> [(id: String, path: String)] {
+        var out: [(String, String)] = []
+        func walk(_ nodes: [PlaylistNode], prefix: String) {
+            for n in nodes where n.folder {
+                if n.id == node.id { continue } // skip self and subtree
+                let full = prefix.isEmpty ? n.name : "\(prefix) / \(n.name)"
+                if n.id != node.parent {
+                    out.append((n.id, full))
+                }
+                walk(n.children ?? [], prefix: full)
+            }
+        }
+        walk(playlists, prefix: "")
+        return out
+    }
+
+    /// Reorder a playlist or folder among its siblings.
+    func movePlaylist(_ node: PlaylistNode, direction: Move) {
+        let sibs = playlistSiblings(of: node)
+        guard let idx = sibs.firstIndex(where: { $0.id == node.id }) else { return }
+        let before: String?
+        switch direction {
+        case .top:
+            guard idx > 0 else { return }
+            before = sibs.first?.id
+        case .up:
+            guard idx > 0 else { return }
+            before = sibs[idx - 1].id
+        case .down:
+            guard idx + 1 < sibs.count else { return }
+            before = idx + 2 < sibs.count ? sibs[idx + 2].id : nil
+        case .bottom:
+            guard idx + 1 < sibs.count else { return }
+            before = nil
+        }
+        movePlaylist(node.id, parent: node.parent, before: before)
+    }
+
+    /// Handles a playlist/folder dropped onto a sidebar row (`target`).
+    /// - Dropping on a folder places inside it (unless hovering the very top edge).
+    /// - Dropping on a playlist places before it (top half) or after it (bottom half).
+    func dropPlaylist(_ draggedId: String, onto target: PlaylistNode, placeAfter: Bool, intoFolder: Bool) -> Bool {
+        guard draggedId != target.id else { return false }
+        if intoFolder && target.folder {
+            movePlaylist(draggedId, parent: target.id, before: nil)
+            return true
+        }
+        if placeAfter {
+            let sibs = playlistSiblings(of: target)
+            let nextId: String?
+            if let idx = sibs.firstIndex(where: { $0.id == target.id }), idx + 1 < sibs.count {
+                nextId = sibs[idx + 1].id
+            } else {
+                nextId = nil
+            }
+            if nextId == draggedId { return false }
+            movePlaylist(draggedId, parent: target.parent, before: nextId)
+        } else {
+            movePlaylist(draggedId, parent: target.parent, before: target.id)
+        }
+        return true
+    }
+
     private func undo(_ id: UInt64) {
         guard let core else { return }
         Task {
@@ -852,6 +1814,9 @@ final class SessionModel {
     /// What a quit would throw away, or nil when nothing would be lost.
     var quitWarning: String? {
         var bits: [String] = []
+        if hasPendingDeckSaves && !deckCanWrite {
+            bits.append("unsaved deck edits (Rekordbox is open)")
+        }
         if !confirmations.isEmpty { bits.append("\(confirmations.count) confirmation(s) waiting") }
         if unresolvedErrors { bits.append("unresolved apply errors") }
         if !workInFlight.isEmpty { bits.append(workInFlight) }

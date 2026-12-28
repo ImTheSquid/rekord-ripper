@@ -65,6 +65,13 @@ pub enum Edit {
         position: usize,
         tracks: Vec<String>,
     },
+    /// Reorder a playlist or folder among siblings, or move it into another
+    /// folder (`parent = None` is top level, `before = None` is the end).
+    MovePlaylist {
+        playlist: String,
+        parent: Option<String>,
+        before: Option<String>,
+    },
 }
 
 impl Edit {
@@ -76,7 +83,8 @@ impl Edit {
             | Edit::Restore { playlist, .. }
             | Edit::Order { playlist, .. }
             | Edit::Delete { playlist, .. }
-            | Edit::Discard { playlist, .. } => Some(playlist),
+            | Edit::Discard { playlist, .. }
+            | Edit::MovePlaylist { playlist, .. } => Some(playlist),
             Edit::Create { parent, .. } | Edit::Recreate { parent, .. } => parent.as_deref(),
         }
     }
@@ -139,6 +147,7 @@ enum Write {
         seq: i64,
     },
     Seq { id: String, seq: i64 },
+    ParentAndSeq { id: String, parent: String, seq: i64 },
     DropPlaylist { id: String },
 }
 
@@ -240,6 +249,11 @@ pub fn plan(db: &MasterDb, edit: &Edit) -> Result<Plan> {
         } => plan_new(db, name, parent.as_deref(), position.saturating_sub(1), Some(tracks)),
         Edit::Delete { playlist, uuid } => plan_drop_playlist(db, playlist, Some(uuid), false),
         Edit::Discard { playlist, uuid } => plan_drop_playlist(db, playlist, uuid.as_deref(), true),
+        Edit::MovePlaylist {
+            playlist,
+            parent,
+            before,
+        } => plan_move_playlist(db, playlist, parent.as_deref(), before.as_deref()),
     }
 }
 
@@ -323,6 +337,14 @@ fn write(tx: &Transaction<'_>, w: &Write, usn: i64, now: &str) -> Result<()> {
                  rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
              WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
             params![id, seq, usn, now],
+        )?,
+        Write::ParentAndSeq { id, parent, seq } => tx.execute(
+            "UPDATE djmdPlaylist
+             SET ParentID = ?2, Seq = ?3,
+                 rb_data_status = CASE rb_data_status WHEN 256 THEN 257 ELSE rb_data_status END,
+                 rb_local_synced = 0, rb_local_usn = ?4, updated_at = ?5
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            params![id, parent, seq, usn, now],
         )?,
         Write::DropPlaylist { id } => tx.execute(
             "UPDATE djmdPlaylist
@@ -873,6 +895,167 @@ fn plan_drop_playlist(db: &MasterDb, playlist: &str, uuid: Option<&str>, with_tr
         xml_failed: None,
         // rekordbox leaves a deleted playlist's node in place.
         xml: None,
+        writes,
+    })
+}
+
+/// Reorder a playlist or folder among siblings, or move it into/out of a folder.
+fn plan_move_playlist(
+    db: &MasterDb,
+    playlist: &str,
+    target_parent: Option<&str>,
+    before: Option<&str>,
+) -> Result<Plan> {
+    let Some(node) = live_node(db, playlist)? else {
+        bail!("playlist {playlist} is not in the library");
+    };
+    let old_parent = node.parent.clone();
+    let new_parent = match target_parent {
+        None => ROOT.to_string(),
+        Some(p) => {
+            if p == playlist {
+                bail!("cannot move {} into itself", node.name);
+            }
+            let Some(dest_node) = live_node(db, p)? else {
+                bail!("folder {p} is not in the library");
+            };
+            let dest_path = path(db, p)?;
+            if dest_node.attribute != Some(FOLDER) {
+                bail!("{dest_path} is a playlist, not a folder");
+            }
+            // Prevent moving a folder inside one of its own descendants.
+            if node.attribute == Some(FOLDER) {
+                let mut cur = dest_node.parent.clone();
+                for _ in 0..32 {
+                    if cur == ROOT || cur.is_empty() {
+                        break;
+                    }
+                    if cur == playlist {
+                        bail!("cannot move folder {} into its own subfolder", node.name);
+                    }
+                    match live_node(db, &cur)? {
+                        Some(parent_node) => cur = parent_node.parent,
+                        None => break,
+                    }
+                }
+            }
+            p.to_string()
+        }
+    };
+
+    let same_parent = old_parent == new_parent;
+    let old_sibs = siblings(db, &old_parent)?;
+    let old_idx = old_sibs
+        .iter()
+        .position(|(id, _, _)| id == playlist)
+        .ok_or_else(|| anyhow!("playlist {playlist} is not among its parent's children"))?;
+    let old_before = old_sibs
+        .get(old_idx + 1)
+        .map(|(id, _, _)| id.clone());
+    let old_seq = old_sibs[old_idx].2;
+
+    let mut writes: Vec<Write> = Vec::new();
+
+    if same_parent {
+        let rest: Vec<(String, Option<i64>)> = old_sibs
+            .iter()
+            .filter(|(id, _, _)| id != playlist)
+            .map(|(id, _, seq)| (id.clone(), *seq))
+            .collect();
+        let at = match before {
+            None => rest.len(),
+            Some(b) if b == playlist => old_idx.min(rest.len()),
+            Some(b) => match rest.iter().position(|(id, _)| id == b) {
+                Some(i) => i,
+                None => bail!("target playlist {b} is not in the same folder"),
+            },
+        };
+        let mut new_order: Vec<(String, Option<i64>)> = Vec::with_capacity(old_sibs.len());
+        new_order.extend_from_slice(&rest[..at]);
+        new_order.push((playlist.to_string(), old_seq));
+        new_order.extend_from_slice(&rest[at..]);
+
+        for (i, (id, seq)) in new_order.into_iter().enumerate() {
+            let want = i as i64 + 1;
+            if seq != Some(want) {
+                writes.push(Write::Seq { id, seq: want });
+            }
+        }
+    } else {
+        let dest_sibs = siblings(db, &new_parent)?;
+        if dest_sibs
+            .iter()
+            .any(|(_, n, _)| n.eq_ignore_ascii_case(&node.name))
+        {
+            bail!("a playlist named {} already exists in that folder", node.name);
+        }
+
+        // Compact remaining siblings in the old parent.
+        for (i, (id, _, seq)) in old_sibs
+            .iter()
+            .filter(|(id, _, _)| id != playlist)
+            .enumerate()
+        {
+            let want = i as i64 + 1;
+            if *seq != Some(want) {
+                writes.push(Write::Seq {
+                    id: id.clone(),
+                    seq: want,
+                });
+            }
+        }
+
+        // Insert into the destination parent.
+        let at = match before {
+            None => dest_sibs.len(),
+            Some(b) => match dest_sibs.iter().position(|(id, _, _)| id == b) {
+                Some(i) => i,
+                None => bail!("target playlist {b} is not in the destination folder"),
+            },
+        };
+        for (i, (id, _, seq)) in dest_sibs.iter().enumerate() {
+            let want = if i < at { i } else { i + 1 } as i64 + 1;
+            if *seq != Some(want) {
+                writes.push(Write::Seq {
+                    id: id.clone(),
+                    seq: want,
+                });
+            }
+        }
+        writes.push(Write::ParentAndSeq {
+            id: playlist.to_string(),
+            parent: new_parent.clone(),
+            seq: at as i64 + 1,
+        });
+    }
+
+    let summary = if writes.is_empty() {
+        format!("{} is already there", node.name)
+    } else if same_parent {
+        format!("Reordered {}", node.name)
+    } else if new_parent == ROOT {
+        format!("Moved {} to top level", node.name)
+    } else {
+        let dest_path = path(db, &new_parent)?;
+        format!("Moved {} into {dest_path}", node.name)
+    };
+
+    let inverse = Edit::MovePlaylist {
+        playlist: playlist.to_string(),
+        parent: (old_parent != ROOT).then_some(old_parent),
+        before: old_before,
+    };
+
+    Ok(Plan {
+        summary,
+        lines: Vec::new(),
+        inverse,
+        created: None,
+        xml_failed: None,
+        xml: (!same_parent && !writes.is_empty()).then(|| playlist_xml::Change::Reparent {
+            id: playlist.to_string(),
+            parent: (new_parent != ROOT).then_some(new_parent),
+        }),
         writes,
     })
 }
@@ -1529,5 +1712,78 @@ mod tests {
         };
         let json = serde_json::to_string(&edit).unwrap();
         assert_eq!(serde_json::from_str::<Edit>(&json).unwrap(), edit);
+    }
+
+    #[test]
+    fn move_playlist_reorders_reparents_and_undoes() {
+        let db = db();
+        // Add a folder f2 and two top-level playlists a, b under root.
+        let p_a = apply(&db, &Edit::Create { name: "Alpha".into(), parent: None })
+            .unwrap()
+            .created
+            .unwrap();
+        let p_b = apply(&db, &Edit::Create { name: "Beta".into(), parent: None })
+            .unwrap()
+            .created
+            .unwrap();
+        // Order under root starts with [Beta (1), Alpha (2), ...existing].
+        let before_names = |parent: &str| -> Vec<String> {
+            siblings(&db, parent).unwrap().into_iter().map(|(id, _, _)| id).collect()
+        };
+        let root_before = before_names(ROOT);
+        let idx_b = root_before.iter().position(|id| id == &p_b).unwrap();
+        let idx_a = root_before.iter().position(|id| id == &p_a).unwrap();
+        assert!(idx_b < idx_a);
+
+        // Move Alpha before Beta.
+        let moved = apply(
+            &db,
+            &Edit::MovePlaylist {
+                playlist: p_a.clone(),
+                parent: None,
+                before: Some(p_b.clone()),
+            },
+        )
+        .unwrap();
+        let root_after = before_names(ROOT);
+        assert!(
+            root_after.iter().position(|id| id == &p_a).unwrap()
+                < root_after.iter().position(|id| id == &p_b).unwrap()
+        );
+
+        // Undo puts Alpha back after Beta.
+        apply(&db, &moved.inverse).unwrap();
+        assert_eq!(before_names(ROOT), root_before);
+
+        // Move Alpha into folder "f" (from fixture db()), then undo back to root.
+        let into_f = apply(
+            &db,
+            &Edit::MovePlaylist {
+                playlist: p_a.clone(),
+                parent: Some("f".into()),
+                before: None,
+            },
+        )
+        .unwrap();
+        assert!(before_names("f").contains(&p_a));
+        assert!(!before_names(ROOT).contains(&p_a));
+
+        // Cycle check: cannot move folder "f" into itself.
+        let err = apply(
+            &db,
+            &Edit::MovePlaylist {
+                playlist: "f".into(),
+                parent: Some("f".into()),
+                before: None,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("into itself"), "{err}");
+
+        // Undo reparent restores exact root order.
+        apply(&db, &into_f.inverse).unwrap();
+        assert_eq!(before_names(ROOT), root_before);
+        assert!(!before_names("f").contains(&p_a));
     }
 }

@@ -73,7 +73,16 @@ pub const BANDCAMP: &str = "Bandcamp";
 pub const SOUNDCLOUD: &str = "SoundCloud";
 pub const SOULSEEK: &str = "Soulseek";
 pub const FINGERPRINT: &str = "Fingerprint Gate";
+pub const ANALYSIS: &str = "Analysis";
 pub const TOOLS: &str = "Tools";
+
+fn phaseit_modes() -> Vec<(String, String)> {
+    vec![
+        ("auto".into(), "Auto (Constant / Piecewise / Elastic)".into()),
+        ("constant".into(), "Constant BPM".into()),
+        ("elastic".into(), "Elastic (RTS Kalman PLL)".into()),
+    ]
+}
 
 #[rustfmt::skip]
 pub const FIELDS: &[Field] = &[
@@ -125,6 +134,16 @@ pub const FIELDS: &[Field] = &[
     field("fingerprint.duration_tol_secs", FINGERPRINT, "Length tolerance (s)", int(0, 600), ""),
     field("fingerprint.cache", FINGERPRINT, "Cache fingerprints", Kind::Bool, ""),
     field("fingerprint.stream_fetch", FINGERPRINT, "Fetch streams for fingerprinting", Kind::Bool, ""),
+    field("phaseit.default_mode", ANALYSIS, "Default decoding mode", Kind::Choice(phaseit_modes),
+        "Auto switches between constant, piecewise anchors, and elastic tracking per segment."),
+    field("phaseit.threads", ANALYSIS, "CPU cores", int(0, 64),
+        "0 uses half of available cores. Bounds both ONNX threads and parallel batch workers."),
+    field("phaseit.lock_after_analyze", ANALYSIS, "Lock tracks after analysis", Kind::Bool,
+        "Sets Rekordbox's analysis lock bit (0x80) so Rekordbox won't overwrite PhaseIt grids."),
+    field("phaseit.include_locked", ANALYSIS, "Include locked tracks in batches", Kind::Bool,
+        "Off by default so manually locked grids are protected."),
+    field("phaseit.model_path", ANALYSIS, "Custom ONNX model path", Kind::Path,
+        "Leave empty to use the auto-downloaded PhaseIt v1.0.0 model."),
 ];
 
 pub fn field_for(key: &str) -> Option<&'static Field> {

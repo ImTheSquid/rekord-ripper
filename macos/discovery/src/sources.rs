@@ -100,7 +100,6 @@ fn fetch(
     let (sc, oauth) = soundcloud_client()?;
     let mut cmd = sc.command([
         "--ignore-config",
-        "--no-cache-dir",
         "--flat-playlist",
         "--skip-download",
         "--dump-json",

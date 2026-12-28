@@ -24,6 +24,17 @@ struct ReviewSheet: View {
                         ImportList(lines: confirmation.lines)
                     case .clearQueue:
                         ForEach(confirmation.lines, id: \.self) { Text($0.text) }
+                    case .analyze:
+                        ForEach(confirmation.analyzeReviews) { AnalyzePlanCard(review: $0) }
+                        let notes = confirmation.lines.filter { $0.tone == .warn || $0.tone == .bad || $0.tone == .muted }
+                        if !notes.isEmpty {
+                            ForEach(notes, id: \.self) { line in
+                                Text(line.text)
+                                    .font(.callout)
+                                    .foregroundStyle(line.tone.color)
+                                    .textSelection(.enabled)
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -71,6 +82,7 @@ struct ReviewSheet: View {
         case .importRows: "square.and.arrow.down.on.square"
         case .forceApply: "exclamationmark.octagon"
         case .clearQueue: "trash"
+        case .analyze: "waveform.path.ecg"
         }
     }
 
@@ -152,6 +164,63 @@ struct PlanCard: View {
                 ForEach(plan.warnings, id: \.self) { Callout(tone: .warn, text: $0) }
             }
             .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// One track's PhaseIt beat-grid review card before writing to `ANLZ0000.DAT` and `master.db`.
+struct AnalyzePlanCard: View {
+    let review: AnalyzeReview
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(review.title.isEmpty ? "(untitled)" : review.title).font(.headline)
+                        Text(review.artist).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Text(review.regime.capitalized)
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        Text("\(review.dominantMeter)/4")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                        if review.willLock {
+                            Label("Lock", systemImage: "lock.fill")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                HStack(spacing: 16) {
+                    HStack(spacing: 4) {
+                        Text("BPM").foregroundStyle(.secondary)
+                        Text(review.oldBpm.map { String(format: "%.2f", $0) } ?? "—")
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.secondary)
+                        Text(String(format: "%.2f", review.newBpm)).fontWeight(.semibold)
+                    }
+                    Text("\(review.numBeats) beats").foregroundStyle(.secondary)
+                    if review.anchorCount > 0 {
+                        Text("\(review.anchorCount) anchor\(review.anchorCount == 1 ? "" : "s")")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(review.anlzExists ? "Patch ANLZ" : "Create ANLZ")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .font(.callout.monospacedDigit())
+            }
+            .padding(4)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

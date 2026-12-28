@@ -94,6 +94,20 @@ impl Session {
         })
     }
 
+    /// Reorder a playlist or folder among siblings, or move it into/out of a folder.
+    pub fn move_playlist(
+        &mut self,
+        playlist: &str,
+        parent: Option<String>,
+        before: Option<String>,
+    ) -> bool {
+        self.edit_playlist(Edit::MovePlaylist {
+            playlist: playlist.to_string(),
+            parent,
+            before,
+        })
+    }
+
     pub fn undo_playlist_edit(&mut self, token: u64) -> bool {
         let inverse = match self.undo.get(token) {
             Ok(edit) => edit.clone(),
@@ -127,15 +141,9 @@ impl Session {
         if !self.preflight() {
             return None;
         }
-        let first = self.edit_backup.is_none();
-        if first {
-            match self.db.backup() {
-                Ok(path) => self.edit_backup = Some(path),
-                Err(e) => {
-                    self.status.err(format!("Backup failed: {e:#}"));
-                    return None;
-                }
-            }
+        if let Err(e) = self.ensure_session_backup() {
+            self.status.err(format!("Backup failed: {e:#}"));
+            return None;
         }
         let plan = match playlist_edit::apply(&self.db, edit) {
             Ok(plan) => plan,
@@ -148,14 +156,7 @@ impl Session {
             self.status.info(plan.summary.clone());
             return Some(plan);
         }
-        match (&self.edit_backup, first) {
-            (Some(backup), true) => self.status.ok(format!(
-                "{}. Backup: {}",
-                plan.summary,
-                backup.display()
-            )),
-            _ => self.status.ok(plan.summary.clone()),
-        }
+        self.status.ok(plan.summary.clone());
         if let Some(why) = &plan.xml_failed {
             self.status.warn(format!(
                 "Saved to master.db, but {} update failed: {why}",

@@ -20,6 +20,8 @@ pub enum Change {
     Add { id: String, parent: Option<String> },
     /// The playlist's tracks changed.
     Touch { id: String },
+    /// The playlist moved to a different parent folder (`None` = top level).
+    Reparent { id: String, parent: Option<String> },
 }
 
 pub fn path(app_dir: &Path) -> PathBuf {
@@ -68,6 +70,32 @@ pub fn edit(text: &str, change: &Change, now_ms: i64) -> Result<Option<String>> 
                     .find('"')
                     .ok_or_else(|| anyhow!("{FILE}: node {id}'s Timestamp is not closed"))?;
             line.replace_range(start..end, &now_ms.to_string());
+        }
+        Change::Reparent { id, parent } => {
+            let marker = format!("<NODE Id=\"{}\" ", hex(id)?);
+            let Some(line) = lines.iter_mut().find(|l| l.trim_start().starts_with(&marker)) else {
+                return Ok(None);
+            };
+            let new_parent = match parent {
+                Some(p) => hex(p)?,
+                None => "0".into(),
+            };
+            let p_start = line
+                .find("ParentId=\"")
+                .ok_or_else(|| anyhow!("{FILE}: node {id} has no ParentId"))?
+                + "ParentId=\"".len();
+            let p_end = p_start
+                + line[p_start..]
+                    .find('"')
+                    .ok_or_else(|| anyhow!("{FILE}: node {id}'s ParentId is not closed"))?;
+            line.replace_range(p_start..p_end, &new_parent);
+
+            if let Some(ts_pos) = line.find("Timestamp=\"") {
+                let t_start = ts_pos + "Timestamp=\"".len();
+                if let Some(rel_end) = line[t_start..].find('"') {
+                    line.replace_range(t_start..t_start + rel_end, &now_ms.to_string());
+                }
+            }
         }
     }
     Ok(Some(lines.join(eol)))

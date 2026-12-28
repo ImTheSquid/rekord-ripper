@@ -45,29 +45,19 @@ struct LibraryTable: View {
     @Environment(SessionModel.self) private var model
 
     var body: some View {
-        let isEmpty = model.visibleTracks.isEmpty
         let discoveryKey = model.scope == .discovery ? model.discovery.visibleRows.map(\.key) : []
-        ZStack {
-            TrackTableViewRepresentable(
-                model: model,
-                scope: model.scope,
-                visibleRevision: model.visibleRevision,
-                discoveryKeys: discoveryKey,
-                upgradeRevision: model.upgradeRevision,
-                savedSorts: model.activeSavedSorts,
-                selection: model.selection
-            )
-            .frame(minWidth: 200, maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
-            .ignoresSafeArea(.container, edges: .top)
-            if isEmpty, !model.tracks.isEmpty {
-                let query = model.scope == .discovery ? model.discovery.query : model.query
-                if !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                } else if !model.defaultFilter.isEmpty {
-                    ContentUnavailableView("No Matching Tracks", systemImage: "line.3.horizontal.decrease.circle")
-                }
-            }
-        }
+        TrackTableViewRepresentable(
+            model: model,
+            scope: model.scope,
+            visibleRevision: model.visibleRevision,
+            discoveryKeys: discoveryKey,
+            upgradeRevision: model.upgradeRevision,
+            artworkRevision: ArtworkClock.shared.revision,
+            savedSorts: model.activeSavedSorts,
+            selection: model.selection
+        )
+        .frame(minWidth: 200, maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+        .ignoresSafeArea(.container, edges: .top)
     }
 }
 
@@ -80,6 +70,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
     let visibleRevision: UInt64
     let discoveryKeys: [String]
     let upgradeRevision: UInt64
+    let artworkRevision: UInt64
     let savedSorts: [SavedSort]
     let selection: Set<Track.ID>
 
@@ -100,6 +91,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             visibleRevision: visibleRevision,
             discoveryKeys: discoveryKeys,
             upgradeRevision: upgradeRevision,
+            artworkRevision: artworkRevision,
             savedSorts: savedSorts,
             selection: selection
         )
@@ -115,6 +107,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
         private var model: SessionModel
         private weak var tableView: TrackNSTableView?
         private var positionColumn: NSTableColumn?
+        private var artworkColumnIndex: Int = 1
         private var upgradeColumnIndex: Int = 9
 
         private var rows: [TableTrack] = []
@@ -124,6 +117,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
         private var lastVisibleRevision: UInt64 = .max
         private var lastDiscoveryKeys: [String] = []
         private var lastUpgradeRevision: UInt64 = .max
+        private var lastArtworkRevision: UInt64 = .max
         private var lastSavedSorts: [SavedSort] = []
         private var lastSelection: Set<Track.ID> = []
 
@@ -157,7 +151,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                 (.artwork, "", 24, 24, 24, false),
                 (.title, "Title", 280, 160, nil, true),
                 (.artist, "Artist", 180, 100, nil, true),
-                (.bpm, "BPM", 56, 48, 80, true),
+                (.bpm, "BPM", 68, 56, 92, true),
                 (.key, "Key", 40, 36, 64, true),
                 (.time, "Time", 48, 44, 72, true),
                 (.source, "Source", 90, 64, 140, true),
@@ -170,7 +164,10 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                 c.width = width
                 c.minWidth = minW
                 if let maxW { c.maxWidth = maxW }
-                if col == .artwork { c.resizingMask = [] }
+                if col == .artwork {
+                    c.resizingMask = []
+                    artworkColumnIndex = idx
+                }
                 if col == .position || col == .bpm || col == .time {
                     c.headerCell.alignment = .right
                 }
@@ -205,6 +202,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             visibleRevision: UInt64,
             discoveryKeys: [String],
             upgradeRevision: UInt64,
+            artworkRevision: UInt64,
             savedSorts: [SavedSort],
             selection: Set<Track.ID>
         ) {
@@ -236,6 +234,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                 lastDiscoveryKeys = discoveryKeys
                 lastSavedSorts = savedSorts
                 lastUpgradeRevision = upgradeRevision
+                lastArtworkRevision = artworkRevision
                 rebuildRows(savedSorts: savedSorts)
                 table.reloadData()
                 applySelection(selection, to: table)
@@ -243,6 +242,15 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                     table.scrollRowToVisible(0)
                 }
                 return
+            }
+
+            if lastArtworkRevision != artworkRevision {
+                lastArtworkRevision = artworkRevision
+                let visible = table.rows(in: table.visibleRect)
+                if visible.length > 0 {
+                    let rowIndexes = IndexSet(integersIn: visible.location..<(visible.location + visible.length))
+                    table.reloadData(forRowIndexes: rowIndexes, columnIndexes: IndexSet(integer: artworkColumnIndex))
+                }
             }
 
             if lastUpgradeRevision != upgradeRevision {
@@ -376,7 +384,7 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                     return v
                 }()
                 let scale = tableView.window?.backingScaleFactor ?? 2
-                cell.configure(path: t.artworkPath, pixels: Int(20 * scale))
+                cell.configure(path: t.artworkPath, pixels: Int(20 * scale), revision: lastArtworkRevision)
                 return cell
             case .title:
                 let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TitleCellView) ?? {
@@ -463,7 +471,12 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
 
         @objc private func handleDoubleClick() {
             guard let table = tableView, table.clickedRow >= 0, table.clickedRow < rows.count else { return }
-            model.inspectorShown = true
+            let track = rows[table.clickedRow].track
+            if track.origin != .stream && !track.missing {
+                model.openInDeck(track.id)
+            } else {
+                model.inspectorShown = true
+            }
         }
 
         func handleDeleteKey() -> Bool {
@@ -486,11 +499,88 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             guard !ids.isEmpty else { return nil }
 
             let menu = NSMenu()
+            if ids.count == 1, let singleId = ids.first, let t = model.track(singleId),
+               t.origin != .stream && !t.missing {
+                menu.addItem(ClosureMenuItem(title: "Open in Beat Grid Deck") { [model] in
+                    model.openInDeck(singleId)
+                })
+            }
+            let analyzeItem = NSMenuItem(
+                title: ids.count == 1 ? "Analyze Beat Grid (PhaseIt)" : "Analyze \(ids.count) Tracks (PhaseIt)",
+                action: nil,
+                keyEquivalent: ""
+            )
+            let analyzeSub = NSMenu()
+            for mode in PhaseItMode.allCases {
+                analyzeSub.addItem(ClosureMenuItem(title: "\(mode.description)…") { [model] in
+                    model.analyzeTracks(ids, mode: mode)
+                })
+            }
+            analyzeItem.submenu = analyzeSub
+            menu.addItem(analyzeItem)
+
+            let targetTracks = ids.compactMap { model.track($0) }
+            let canLock = targetTracks.contains { !$0.locked }
+            let canUnlock = targetTracks.contains { $0.locked }
+            let lockItem = NSMenuItem(title: "Analysis Lock", action: nil, keyEquivalent: "")
+            let lockSub = NSMenu()
+            lockSub.autoenablesItems = false
+            let doLock = ClosureMenuItem(title: "Lock") { [model] in
+                model.setTracksLocked(ids, locked: true)
+            }
+            doLock.isEnabled = canLock
+            let doUnlock = ClosureMenuItem(title: "Unlock") { [model] in
+                model.setTracksLocked(ids, locked: false)
+            }
+            doUnlock.isEnabled = canUnlock
+            lockSub.addItem(doLock)
+            lockSub.addItem(doUnlock)
+            lockItem.submenu = lockSub
+            menu.addItem(lockItem)
+
+            menu.addItem(.separator())
+
             menu.addItem(ClosureMenuItem(
                 title: ids.count == 1 ? "Find Better Copies" : "Find Better Copies for \(ids.count) Tracks"
             ) { [model] in
                 model.findBetterCopies(ids)
             })
+            menu.addItem(ClosureMenuItem(
+                title: ids.count == 1 ? "Fetch Cover Art…" : "Fetch Cover Art for \(ids.count) Tracks…"
+            ) { [model] in
+                model.fetchCovers(for: ids, includeExisting: ids.count == 1)
+            })
+            let menuTracks = ids.compactMap { model.track($0) }.sorted { $0.displayTitle < $1.displayTitle }
+            let selectedWithArt = menuTracks.filter { $0.artworkPath != nil }
+            if ids.count == 1, let single = menuTracks.first, single.artworkPath != nil {
+                menu.addItem(ClosureMenuItem(title: "Copy Cover Art") { [model] in
+                    model.rememberCoverArtSource(single.id)
+                })
+            }
+            if ids.count > 1, !selectedWithArt.isEmpty {
+                let copyArtItem = NSMenuItem(title: "Copy Cover Art From", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                for src in selectedWithArt {
+                    let item = ClosureMenuItem(title: src.displayTitle) { [model] in
+                        model.copyCoverArt(from: src.id, to: ids)
+                    }
+                    item.isEnabled = model.deckCanWrite && !model.coverCopyBusy
+                    sub.addItem(item)
+                }
+                sub.autoenablesItems = false
+                copyArtItem.submenu = sub
+                menu.addItem(copyArtItem)
+            }
+            if let copied = model.copiedArtworkTrack {
+                let pasteTargets = ids.filter { $0 != copied.id }
+                if !pasteTargets.isEmpty {
+                    let pasteItem = ClosureMenuItem(title: "Paste Cover Art from “\(copied.displayTitle)”") { [model] in
+                        model.copyCoverArt(from: copied.id, to: pasteTargets)
+                    }
+                    pasteItem.isEnabled = model.deckCanWrite && !model.coverCopyBusy
+                    menu.addItem(pasteItem)
+                }
+            }
             menu.addItem(.separator())
 
             let addItem = NSMenuItem(title: "Add to Playlist", action: nil, keyEquivalent: "")
@@ -669,6 +759,7 @@ private final class ArtworkCellView: NSTableCellView {
     private let thumb = NSImageView()
     private let note = NSImageView()
     private var currentPath: String?
+    private var currentRevision: UInt64 = .max
     private var loadTask: Task<Void, Never>?
 
     override init(frame frameRect: NSRect) {
@@ -706,11 +797,12 @@ private final class ArtworkCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(path: String?, pixels: Int) {
-        if currentPath == path && (path == nil || thumb.image != nil) { return }
+    func configure(path: String?, pixels: Int, revision: UInt64) {
+        if currentPath == path && currentRevision == revision && (path == nil || thumb.image != nil) { return }
         loadTask?.cancel()
         loadTask = nil
         currentPath = path
+        currentRevision = revision
         guard let path else {
             thumb.image = nil
             note.isHidden = false
@@ -725,7 +817,7 @@ private final class ArtworkCellView: NSTableCellView {
         note.isHidden = false
         loadTask = Task { [weak self] in
             let image = await Artwork.thumbnail(path, pixels: pixels)
-            guard !Task.isCancelled, let self, self.currentPath == path else { return }
+            guard !Task.isCancelled, let self, self.currentPath == path, self.currentRevision == revision else { return }
             if let image {
                 self.thumb.image = NSImage(cgImage: image, size: NSSize(width: 20, height: 20))
                 self.note.isHidden = true

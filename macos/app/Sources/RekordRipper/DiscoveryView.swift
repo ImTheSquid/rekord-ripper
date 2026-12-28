@@ -779,7 +779,7 @@ struct DiscoveryInspector: View {
             if let state = model.state, state.configured {
                 inspector(state)
             } else {
-                ContentUnavailableView("No Selection", systemImage: "binoculars")
+                ContentUnavailableView("No Selection", systemImage: "music.note")
             }
         }
     }
@@ -791,7 +791,7 @@ struct DiscoveryInspector: View {
         let archives = model.group == "Downloaded" ? state.archives : []
         if rows.isEmpty && jobs.isEmpty && archives.isEmpty {
             // Keep the prompt centered independently of the Wanted-only action.
-            ContentUnavailableView("No Selection", systemImage: "music.note.list")
+            ContentUnavailableView("No Selection", systemImage: "music.note")
                 .fixedSize(horizontal: false, vertical: true)
                 .overlay(alignment: .bottom) {
                     reviewAllButton(state)
@@ -803,11 +803,16 @@ struct DiscoveryInspector: View {
         }
     }
 
+    private func wantedRequestIDs(_ state: DiscoverySnapshot) -> [Int64] {
+        state.rows.filter { $0.group == "Wanted" }.compactMap(\.requestID)
+    }
+
     @ViewBuilder
     private func reviewAllButton(_ state: DiscoverySnapshot) -> some View {
-        if model.group == "Wanted" {
+        let ids = wantedRequestIDs(state)
+        if model.group == "Wanted", !ids.isEmpty {
             Button("Review All…") {
-                model.reviewBatch(state.rows.filter { $0.group == "Wanted" }.compactMap(\.requestID))
+                model.reviewBatch(ids)
             }
         }
     }
@@ -878,7 +883,8 @@ struct DiscoveryInspector: View {
                     }
                 }
                 if !jobs.isEmpty {
-                    if !rows.isEmpty || !archives.isEmpty || model.group == "Wanted" { Divider() }
+                    let hasReviewAll = model.group == "Wanted" && !wantedRequestIDs(state).isEmpty
+                    if !rows.isEmpty || !archives.isEmpty || hasReviewAll { Divider() }
                     Text("Acquisition").font(.headline)
                     ForEach(jobs) { job in DiscoveryJobView(model: model, job: job, live: state.live) }
                 }

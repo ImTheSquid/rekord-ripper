@@ -445,7 +445,7 @@ impl Session {
             self.confirmations.open(Batch::ImportRows(batch));
             return false;
         }
-        let backup = match self.db.backup() {
+        let backup = match self.ensure_session_backup() {
             Ok(p) => p,
             Err(e) => {
                 self.status
@@ -482,10 +482,8 @@ impl Session {
                 .err(format!("imported {done}/{total}. Failed → {first}"));
             return true;
         }
-        self.status.ok(format!(
-            "Imported {done} row(s); checking fingerprints. Backup: {}",
-            backup.display()
-        ));
+        self.status
+            .ok(format!("Imported {done} row(s); checking fingerprints."));
         // The rows exist only so the transfer can happen, so go straight on to
         // it rather than leaving the user on a screen that looks unchanged with
         // no word about what to do. The fingerprint is still the gate, and it
@@ -684,6 +682,10 @@ impl Session {
         if !self.preflight() {
             return;
         }
+        if let Err(e) = self.ensure_session_backup() {
+            self.status.err(format!("master.db backup failed: {e}"));
+            return;
+        }
 
         let (mut done, mut failed) = (0usize, Vec::new());
         for id in &ready {
@@ -693,7 +695,7 @@ impl Session {
                 continue;
             };
             let entry = self.entry(*id);
-            match crate::analysis::apply_plan(&mut self.db, &plan) {
+            match crate::analysis::apply_plan_with_backup(&mut self.db, &plan, false) {
                 Ok(_backup) => {
                     // Only now: a verdict written before the transfer landed
                     // would leave the entry claiming work that never happened.
@@ -841,7 +843,12 @@ impl Session {
             self.confirmations.open(Batch::ForceApply(batch));
             return false;
         }
-        match crate::analysis::apply_plan(&mut self.db, &batch.plan) {
+        if let Err(e) = self.ensure_session_backup() {
+            self.confirmations.open(Batch::ForceApply(batch));
+            self.status.err(format!("master.db backup failed: {e}"));
+            return false;
+        }
+        match crate::analysis::apply_plan_with_backup(&mut self.db, &batch.plan, false) {
             Ok(_backup) => {
                 if let (Some(store), Some(entry)) = (self.store.as_ref(), entry.as_ref()) {
                     let _ = store.set_matched(

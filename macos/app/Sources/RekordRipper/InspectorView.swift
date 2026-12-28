@@ -32,9 +32,15 @@ struct TrackInspector: View {
             VStack(alignment: .leading, spacing: 18) {
                 TrackHeader(track: track)
                 if let lengthSecs = track.lengthSecs, lengthSecs > 0 {
-                    CueStrip(marks: inspection?.cueMarks ?? [], lengthMs: lengthSecs * 1000)
+                    let activeMarks: [CueMark] = (model.deckShown && model.deck.trackId == track.id)
+                        ? model.deckCues
+                        : (inspection?.cueMarks ?? [])
+                    CueStrip(marks: activeMarks, lengthMs: lengthSecs * 1000)
                         .frame(height: 22)
                 }
+                CueListSection(track: track, inspectionMarks: inspection?.cueMarks ?? [])
+                BeatGridSection(track: track)
+                CoverArtSection(track: track, suggestions: inspection?.suggestions)
                 BetterCopiesSection(track: track)
                 CopyAnalysisSection(track: track, suggestions: inspection?.suggestions)
                 let entries = model.entries(for: track.id)
@@ -140,7 +146,7 @@ struct CueStrip: View {
             ctx.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4), with: .color(.secondary.opacity(0.15)))
             func x(_ ms: Int64) -> CGFloat { size.width * CGFloat(min(max(ms, 0), lengthMs)) / CGFloat(lengthMs) }
             for m in marks {
-                let colour: Color = m.endMs != nil ? .orange : m.hot ? .green : .red
+                let colour = m.displayColor
                 if let end = m.endMs {
                     let span = CGRect(x: x(m.ms), y: 2, width: max(x(end) - x(m.ms), 2), height: size.height - 4)
                     ctx.fill(Path(span), with: .color(colour.opacity(0.35)))
@@ -163,6 +169,213 @@ private struct SectionBox<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct CueListSection: View {
+    @Environment(SessionModel.self) private var model
+    let track: Track
+    let inspectionMarks: [CueMark]
+
+    private var isInDeck: Bool {
+        model.deckShown && model.deck.trackId == track.id
+    }
+
+    private var cues: [EditableCue] {
+        if isInDeck {
+            return model.deckWorkingCues
+        }
+        return inspectionMarks.map {
+            EditableCue(kind: $0.kind, inMsec: $0.ms, outMsec: $0.endMs, color: nil, comment: nil)
+        }
+    }
+
+    var body: some View {
+        if !cues.isEmpty {
+            SectionBox(title: "Cues (\(cues.count))") {
+                VStack(spacing: 4) {
+                    ForEach(cues) { cue in
+                        HStack(spacing: 8) {
+                            let badgeColor = cue.displayColor
+                            let badgeText = cue.slotLetter ?? "MEM"
+                            Text(badgeText)
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(cue.badgeForeground)
+                                .frame(minWidth: 26, minHeight: 16)
+                                .padding(.horizontal, 3)
+                                .background(badgeColor, in: RoundedRectangle(cornerRadius: 4))
+
+                            Button {
+                                model.jumpToCueInDeck(trackId: track.id, sec: cue.timeSec, play: cue.isHot)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(cue.formattedTime)
+                                        .font(.callout.monospacedDigit())
+                                    if let comment = cue.comment, !comment.isEmpty {
+                                        Text(comment)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(cue.isHot ? "Jump & play Hot Cue \(badgeText)" : "Jump to Memory Cue")
+
+                            if isInDeck {
+                                Button {
+                                    model.deleteCue(cue)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Remove cue")
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct BeatGridSection: View {
+    @Environment(SessionModel.self) private var model
+    let track: Track
+
+    private var canAnalyze: Bool {
+        track.origin != .stream && !track.missing
+    }
+
+    var body: some View {
+        SectionBox(title: "Beat Grid") {
+            Menu {
+                ForEach(PhaseItMode.allCases) { mode in
+                    Button(mode.description) {
+                        model.analyzeTracks([track.id], mode: mode)
+                    }
+                }
+            } label: {
+                Text("Analyze Beat Grid…")
+            } primaryAction: {
+                model.analyzeTracks([track.id])
+            }
+            .disabled(!canAnalyze || model.analyze.busy)
+
+            if !canAnalyze {
+                Text(track.origin == .stream
+                    ? "Beat-grid analysis requires a local or cloud-synced audio file."
+                    : "Audio file is missing on disk.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct CoverArtSection: View {
+    @Environment(SessionModel.self) private var model
+    let track: Track
+    let suggestions: [Suggestion]?
+
+    private var canFetch: Bool {
+        track.origin == .local && !track.missing
+    }
+
+    private var busy: Bool {
+        model.coverStatus.busy || model.coverCopyBusy
+    }
+
+    var body: some View {
+        let twins = (suggestions ?? []).compactMap { model.track($0.id) }
+        let twinsWithArt = twins.filter { $0.artworkPath != nil }
+        let twinsWithoutArt = twins.filter { $0.artworkPath == nil }
+
+        SectionBox(title: "Cover Art") {
+            HStack(spacing: 8) {
+                Button(track.artworkPath == nil ? "Fetch Cover Art…" : "Replace Cover Art…") {
+                    model.fetchCovers(for: [track.id], includeExisting: true)
+                }
+                .disabled(!canFetch || busy)
+
+                if track.artworkPath != nil {
+                    let isCopied = model.copiedArtworkTrackId == track.id
+                    Button {
+                        model.rememberCoverArtSource(track.id)
+                    } label: {
+                        if isCopied {
+                            Label("Copied", systemImage: "checkmark")
+                        } else {
+                            Text("Copy Art")
+                        }
+                    }
+                    .help("Copy this track’s cover art to paste onto other tracks")
+                }
+            }
+
+            if let copied = model.copiedArtworkTrack, copied.id != track.id {
+                HStack(spacing: 8) {
+                    ArtworkView(path: copied.artworkPath, size: 24)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(copied.displayTitle).font(.caption.weight(.medium)).lineLimit(1)
+                        Text("Copied cover art").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Paste") {
+                        model.copyCoverArt(from: copied.id, to: [track.id])
+                    }
+                    .controlSize(.small)
+                    .disabled(busy || !model.deckCanWrite)
+                }
+            }
+
+            if !twinsWithArt.isEmpty {
+                ForEach(twinsWithArt) { twin in
+                    HStack(spacing: 8) {
+                        ArtworkView(path: twin.artworkPath, size: 24)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(twin.displayTitle).font(.caption.weight(.medium)).lineLimit(1)
+                            HStack(spacing: 5) {
+                                SourceBadge(track: twin)
+                                Text("matching track").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Copy From") {
+                            model.copyCoverArt(from: twin.id, to: [track.id])
+                        }
+                        .controlSize(.small)
+                        .disabled(busy || !model.deckCanWrite)
+                    }
+                }
+            }
+
+            if track.artworkPath != nil, !twinsWithoutArt.isEmpty {
+                Button(twinsWithoutArt.count == 1
+                    ? "Copy Art to Matching Track"
+                    : "Copy Art to \(twinsWithoutArt.count) Matching Tracks")
+                {
+                    model.copyCoverArt(from: track.id, to: twinsWithoutArt.map(\.id))
+                }
+                .controlSize(.small)
+                .disabled(busy || !model.deckCanWrite)
+            }
+
+            if !canFetch {
+                Text(track.origin != .local
+                    ? "Online cover fetch requires a local audio file. You can still copy art from another track."
+                    : "Audio file is missing on disk.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -360,7 +573,7 @@ struct CopyAnalysisSection: View {
                         HStack {
                             TwinLabel(track: twin)
                             Spacer()
-                            Button("Copy From") { model.reviewTransfer(from: twin.id, to: [track.id]) }
+                            Button("Copy From…") { model.reviewTransfer(from: twin.id, to: [track.id]) }
                                 .controlSize(.small)
                         }
                     }
@@ -463,11 +676,92 @@ struct MultiInspector: View {
     @Environment(SessionModel.self) private var model
     let tracks: [Track]
     @State private var source: Track.ID?
+    @State private var artSource: Track.ID?
+    @State private var analyzeMode = PhaseItMode.auto
+    @State private var lockAnalyzed = false
+
+    private var tracksWithArt: [Track] {
+        tracks.filter { $0.artworkPath != nil }
+    }
 
     var body: some View {
+        let artBusy = model.coverStatus.busy || model.coverCopyBusy
         InspectorScroll {
             VStack(alignment: .leading, spacing: 18) {
                 Text("\(tracks.count) Tracks").font(.headline)
+                SectionBox(title: "Beat Grid Analysis (PhaseIt)") {
+                    Picker("Mode", selection: $analyzeMode) {
+                        ForEach(PhaseItMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    Toggle("Lock beat grids after analysis", isOn: $lockAnalyzed)
+                        .controlSize(.small)
+                    Button("Analyze \(tracks.count) Tracks with PhaseIt…") {
+                        model.analyzeTracks(
+                            Set(tracks.map(\.id)),
+                            mode: analyzeMode,
+                            lock: lockAnalyzed
+                        )
+                    }
+                    .disabled(model.analyze.busy)
+                }
+                SectionBox(title: "Cover Art") {
+                    Button("Fetch Cover Art for \(tracks.count) Tracks…") {
+                        model.fetchCovers(for: Set(tracks.map(\.id)), includeExisting: false)
+                    }
+                    .disabled(artBusy)
+
+                    if !tracksWithArt.isEmpty {
+                        Divider()
+                        Picker("Copy From", selection: $artSource) {
+                            ForEach(tracksWithArt) { t in
+                                Text(t.displayTitle).tag(Optional(t.id))
+                            }
+                        }
+                        if let srcTrack = tracksWithArt.first(where: { $0.id == artSource }) {
+                            HStack(spacing: 8) {
+                                ArtworkView(path: srcTrack.artworkPath, size: 32)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(srcTrack.displayTitle)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Text("Copies to \(tracks.count - 1) other \(tracks.count == 2 ? "track" : "tracks")")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Button(tracks.count == 2
+                            ? "Copy Cover Art to Other Track"
+                            : "Copy Cover Art to \(tracks.count - 1) Other Tracks")
+                        {
+                            if let artSource {
+                                model.copyCoverArt(from: artSource, to: tracks.map(\.id))
+                            }
+                        }
+                        .disabled(artSource == nil || artBusy || !model.deckCanWrite)
+                    }
+
+                    if let copied = model.copiedArtworkTrack {
+                        let targets = tracks.map(\.id).filter { $0 != copied.id }
+                        if !targets.isEmpty {
+                            Divider()
+                            HStack(spacing: 8) {
+                                ArtworkView(path: copied.artworkPath, size: 24)
+                                Text(copied.displayTitle).font(.caption).lineLimit(1)
+                                Spacer()
+                                Button("Paste to \(targets.count)") {
+                                    model.copyCoverArt(from: copied.id, to: targets)
+                                }
+                                .controlSize(.small)
+                                .disabled(artBusy || !model.deckCanWrite)
+                            }
+                        }
+                    }
+                }
                 SectionBox(title: "Better Copies") {
                     Button("Find Better Copies for \(tracks.count) Tracks") {
                         model.findBetterCopies(Set(tracks.map(\.id)))
@@ -487,6 +781,9 @@ struct MultiInspector: View {
             }
             .padding()
         }
-        .onAppear { source = tracks.max { ($0.analysed ? 1 : 0, $0.cueCount) < ($1.analysed ? 1 : 0, $1.cueCount) }?.id }
+        .onAppear {
+            source = tracks.max { ($0.analysed ? 1 : 0, $0.cueCount) < ($1.analysed ? 1 : 0, $1.cueCount) }?.id
+            artSource = tracksWithArt.first?.id
+        }
     }
 }

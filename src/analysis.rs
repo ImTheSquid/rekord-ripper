@@ -1,9 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use owo_colors::OwoColorize;
 use rusqlite::{Row, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -420,6 +421,257 @@ impl CueMark {
     }
 }
 
+/// Full editable cue entry (Memory Cue or Hot Cue A..H, optionally a loop)
+/// persisted to `djmdCue` and `contentCue`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditableCue {
+    /// `0` = Memory Cue, `1..=8` = Hot Cue A..H.
+    pub kind: i64,
+    pub in_msec: i64,
+    /// Loop end timestamp (`> in_msec`), or `None` for a plain cue.
+    pub out_msec: Option<i64>,
+    /// Rekordbox packed RGB color or `-1` / `None` for default.
+    #[serde(default)]
+    pub color: Option<i64>,
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+/// Load a track's live editable cues from `djmdCue`, sorted by timestamp.
+pub fn editable_cues(db: &MasterDb, content_id: &str) -> Result<Vec<EditableCue>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT Kind, InMsec, OutMsec, Color, Comment
+         FROM djmdCue
+         WHERE ContentID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
+         ORDER BY InMsec, Kind",
+    )?;
+    let rows = stmt.query_map(params![content_id], |r| {
+        let kind: Option<i64> = r.get(0)?;
+        let in_msec: Option<i64> = r.get(1)?;
+        let out_msec: Option<i64> = r.get(2)?;
+        let color: Option<i64> = r.get(3)?;
+        let comment: Option<String> = r.get(4)?;
+        Ok((kind, in_msec, out_msec, color, comment))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (kind, Some(in_msec), out_msec, color, comment) = row? else {
+            continue;
+        };
+        out.push(EditableCue {
+            kind: kind.unwrap_or(0),
+            in_msec,
+            out_msec: out_msec.filter(|&e| e > in_msec),
+            color: color.filter(|&c| c >= 0),
+            comment: comment.filter(|s| !s.is_empty()),
+        });
+    }
+    Ok(out)
+}
+
+/// Replace a track's live cues in `djmdCue` and `contentCue`, preserving low-level
+/// frame/seek metadata for cues whose `(kind, in_msec)` did not move.
+///
+/// Backs up `master.db` before mutating and bumps `djmdContent.CueUpdated` +
+/// `agentRegistry.localUpdateCount` inside one atomic transaction.
+pub fn save_track_cues(
+    db: &mut MasterDb,
+    content_id: &str,
+    cues: &[EditableCue],
+) -> Result<PathBuf> {
+    save_track_cues_with_backup(db, content_id, cues, true)?
+        .ok_or_else(|| anyhow!("expected backup path"))
+}
+
+/// Same as [`save_track_cues`], optionally skipping `db.backup()` when the
+/// caller already holds a session-level backup of `master.db`.
+pub fn save_track_cues_with_backup(
+    db: &mut MasterDb,
+    content_id: &str,
+    cues: &[EditableCue],
+    take_backup: bool,
+) -> Result<Option<PathBuf>> {
+    let track_uuid: String = db
+        .conn
+        .query_row(
+            "SELECT UUID FROM djmdContent
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            params![content_id],
+            |r| r.get(0),
+        )
+        .with_context(|| format!("track {content_id} not found in djmdContent"))?;
+
+    // Preserve low-level frame/seek columns for cues that stayed in place.
+    let existing = load_new_cues_from_src(db, content_id, &track_uuid).unwrap_or_default();
+    let mut existing_by_key: std::collections::HashMap<(i64, i64), NewCue> = existing
+        .into_iter()
+        .filter_map(|c| Some(((c.kind.unwrap_or(0), c.in_msec?), c)))
+        .collect();
+
+    // Normalize: deduplicate hot cue slots 1..=8 (keep last) and identical memory cues.
+    let mut hot_by_slot: std::collections::BTreeMap<i64, EditableCue> =
+        std::collections::BTreeMap::new();
+    let mut memory: Vec<EditableCue> = Vec::new();
+    for c in cues {
+        let in_ms = c.in_msec.max(0);
+        let clean = EditableCue {
+            kind: c.kind.clamp(0, 8),
+            in_msec: in_ms,
+            out_msec: c.out_msec.filter(|&e| e > in_ms),
+            color: c.color.filter(|&col| col >= 0),
+            comment: c.comment.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        };
+        if clean.kind == 0 {
+            if !memory.iter().any(|m| (m.in_msec - clean.in_msec).abs() < 5) {
+                memory.push(clean);
+            }
+        } else {
+            hot_by_slot.insert(clean.kind, clean);
+        }
+    }
+    let mut normalized: Vec<EditableCue> = memory;
+    normalized.extend(hot_by_slot.into_values());
+    normalized.sort_by_key(|c| (c.in_msec, c.kind));
+
+    let new_cues: Vec<NewCue> = normalized
+        .into_iter()
+        .map(|c| {
+            let out_ms = c.out_msec.unwrap_or(-1);
+            if let Some(mut prev) = existing_by_key.remove(&(c.kind, c.in_msec)) {
+                prev.out_msec = Some(out_ms);
+                if let Some(col) = c.color {
+                    prev.color = Some(col);
+                }
+                prev.comment = c.comment;
+                prev
+            } else {
+                NewCue {
+                    id: random_numeric_id(),
+                    uuid: Uuid::new_v4().to_string(),
+                    in_msec: Some(c.in_msec),
+                    in_frame: None,
+                    in_mpeg_frame: None,
+                    in_mpeg_abs: None,
+                    out_msec: Some(out_ms),
+                    out_frame: None,
+                    out_mpeg_frame: None,
+                    out_mpeg_abs: None,
+                    kind: Some(c.kind),
+                    color: Some(c.color.unwrap_or(-1)),
+                    color_table_index: Some(0),
+                    active_loop: Some(0),
+                    comment: c.comment,
+                    beat_loop_size: Some(0),
+                    cue_microsec: Some(0),
+                    in_point_seek_info: None,
+                    out_point_seek_info: None,
+                }
+            }
+        })
+        .collect();
+
+    let content_cue_json = (!new_cues.is_empty())
+        .then(|| build_content_cue_json(&new_cues, content_id, &track_uuid));
+
+    let backup_path = if take_backup { Some(db.backup()?) } else { None };
+    let tx = db.conn.transaction()?;
+    let start_usn: i64 = tx.query_row(
+        "SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut allocator = UsnAllocator::new(start_usn);
+    let now = now_db_string();
+
+    tx.execute("DELETE FROM djmdCue WHERE ContentID = ?1", params![content_id])?;
+    tx.execute(
+        "DELETE FROM contentCue WHERE ContentID = ?1 OR ID = ?2",
+        params![content_id, track_uuid],
+    )?;
+
+    for cue in &new_cues {
+        let usn = allocator.next();
+        tx.execute(
+            "INSERT INTO djmdCue
+                (ID, ContentID, InMsec, InFrame, InMpegFrame, InMpegAbs,
+                 OutMsec, OutFrame, OutMpegFrame, OutMpegAbs,
+                 Kind, Color, ColorTableIndex, ActiveLoop,
+                 Comment, BeatLoopSize, CueMicrosec,
+                 InPointSeekInfo, OutPointSeekInfo,
+                 ContentUUID, UUID,
+                 rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced,
+                 rb_local_usn, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, 256, 0, 0, 0, ?22, ?23, ?23)",
+            params![
+                cue.id,
+                content_id,
+                cue.in_msec,
+                cue.in_frame,
+                cue.in_mpeg_frame,
+                cue.in_mpeg_abs,
+                cue.out_msec,
+                cue.out_frame,
+                cue.out_mpeg_frame,
+                cue.out_mpeg_abs,
+                cue.kind,
+                cue.color,
+                cue.color_table_index,
+                cue.active_loop,
+                cue.comment,
+                cue.beat_loop_size,
+                cue.cue_microsec,
+                cue.in_point_seek_info,
+                cue.out_point_seek_info,
+                track_uuid,
+                cue.uuid,
+                usn,
+                now,
+            ],
+        )?;
+    }
+
+    if let Some(cues_json) = &content_cue_json {
+        let usn = allocator.next();
+        tx.execute(
+            "INSERT INTO contentCue
+                (ID, ContentID, Cues, rb_cue_count, UUID,
+                 rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced,
+                 rb_local_usn, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 256, 0, 0, 0, ?6, ?7, ?7)",
+            params![
+                track_uuid,
+                content_id,
+                cues_json,
+                new_cues.len() as i64,
+                track_uuid,
+                usn,
+                now,
+            ],
+        )?;
+    }
+
+    let content_usn = allocator.next();
+    tx.execute(
+        "UPDATE djmdContent SET
+            CueUpdated = COALESCE(CAST(CAST(CueUpdated AS INTEGER) + 1 AS TEXT), '1'),
+            rb_local_usn = ?1,
+            rb_local_synced = 0,
+            updated_at = ?2
+         WHERE ID = ?3",
+        params![content_usn, now, content_id],
+    )?;
+
+    tx.execute(
+        "UPDATE agentRegistry SET int_1 = ?1, updated_at = ?2
+         WHERE registry_id = 'localUpdateCount'",
+        params![allocator.current(), now],
+    )?;
+
+    tx.commit()?;
+    Ok(backup_path)
+}
+
 /// A track's current cues, in time order.
 pub fn cue_marks(db: &MasterDb, content_id: &str) -> Result<Vec<CueMark>> {
     let mut stmt = db.conn.prepare(
@@ -542,11 +794,22 @@ fn build_active_censor_json(
 // ----------------------------------------------------------------------------
 
 pub fn apply_plan(db: &mut MasterDb, plan: &Plan) -> Result<PathBuf> {
+    apply_plan_with_backup(db, plan, true)?
+        .ok_or_else(|| anyhow!("expected backup path"))
+}
+
+/// Apply one analysis-copy plan, optionally skipping `db.backup()` when the
+/// caller already holds a session-level backup of `master.db`.
+pub fn apply_plan_with_backup(
+    db: &mut MasterDb,
+    plan: &Plan,
+    take_backup: bool,
+) -> Result<Option<PathBuf>> {
     // Count total USN-allocated actions for the global counter bump.
     let action_count = plan_action_count(plan) as i64;
 
-    // Take a backup of master.db before any mutation.
-    let backup_path = db.backup()?;
+    // Take a backup of master.db before any mutation when requested.
+    let backup_path = if take_backup { Some(db.backup()?) } else { None };
 
     let tx = db.conn.transaction()?;
 

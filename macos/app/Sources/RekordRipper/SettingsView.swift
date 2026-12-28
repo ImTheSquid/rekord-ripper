@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SettingsTab: Hashable {
-    case general, search, sources, matching, discovery
+    case general, analysis, search, sources, matching, discovery
 }
 
 struct SettingsView: View {
@@ -14,6 +14,9 @@ struct SettingsView: View {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
+            AnalysisSettings()
+                .tabItem { Label("Analysis", systemImage: "waveform.path.ecg") }
+                .tag(SettingsTab.analysis)
             SettingsPage(groups: ["Search"])
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
                 .tag(SettingsTab.search)
@@ -95,6 +98,57 @@ private struct GeneralSettings: View {
         if !NSWorkspace.shared.open(url) {
             NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()])
         }
+    }
+}
+
+private struct AnalysisSettings: View {
+    @Environment(SessionModel.self) private var model
+
+    var body: some View {
+        let info = model.phaseItModel
+        Form {
+            Section {
+                ForEach(model.settings.filter { $0.group == "Analysis" }) { SettingRow(setting: $0) }
+            } header: {
+                Text("PhaseIt Beat-Grid Engine")
+            } footer: {
+                Text("This Mac has \(info.availableCores) CPU cores. Setting CPU cores to 0 uses \(info.defaultCores) cores automatically.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Model Weights") {
+                LabeledContent("PhaseIt \(info.version)") {
+                    if info.cached {
+                        HStack(spacing: 8) {
+                            Label("Ready (\(info.sizeText))", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            Button("Reveal") {
+                                let url = URL(fileURLWithPath: info.path)
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                            .controlSize(.small)
+                        }
+                    } else if model.analyze.kind == .downloading {
+                        HStack(spacing: 8) {
+                            ProgressView(value: Double(model.analyze.done), total: 100)
+                                .frame(width: 110)
+                            Text("\(model.analyze.done)%").monospacedDigit().font(.caption)
+                        }
+                    } else {
+                        Button("Download Model (~82 MB)") {
+                            model.downloadPhaseItModel()
+                        }
+                    }
+                }
+                if !info.path.isEmpty {
+                    Text(info.path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

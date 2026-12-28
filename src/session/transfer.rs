@@ -45,23 +45,26 @@ impl Session {
             return false;
         }
 
+        let backup_path = match self.ensure_session_backup() {
+            Ok(p) => p,
+            Err(e) => {
+                self.confirmations.open(Batch::Transfer(batch));
+                self.status.err(format!("master.db backup failed: {e}"));
+                return false;
+            }
+        };
+
         let total = batch.plans.len();
         let mut errs: Vec<String> = Vec::new();
-        let mut backup_path = None;
         for plan in &batch.plans {
-            match analysis::apply_plan(&mut self.db, plan) {
-                Ok(path) => {
-                    backup_path.get_or_insert(path);
-                }
-                Err(e) => {
-                    let dst_label = plan
-                        .dst
-                        .title
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&plan.dst.id);
-                    errs.push(format!("\"{dst_label}\": {e}"));
-                }
+            if let Err(e) = analysis::apply_plan_with_backup(&mut self.db, plan, false) {
+                let dst_label = plan
+                    .dst
+                    .title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&plan.dst.id);
+                errs.push(format!("\"{dst_label}\": {e}"));
             }
         }
         let ok = total - errs.len();
@@ -70,11 +73,8 @@ impl Session {
             self.status.warn(format!("reload after apply failed: {e}"));
         }
 
-        let backup_hint = backup_path
-            .map(|p| format!(" Backup: {}", p.display()))
-            .unwrap_or_default();
         if errs.is_empty() {
-            self.status.ok(format!("Applied {ok}/{total}.{backup_hint}"));
+            self.status.ok(format!("Applied {ok}/{total}."));
         } else {
             self.unresolved_errors = true;
             let extra = if errs.len() > 1 {
@@ -83,7 +83,8 @@ impl Session {
                 String::new()
             };
             self.status.err(format!(
-                "Applied {ok}/{total}. Failed → {first}{extra}{backup_hint}",
+                "Applied {ok}/{total}. Failed → {first}{extra} (backup: {})",
+                backup_path.display(),
                 first = errs[0],
             ));
         }

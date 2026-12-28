@@ -63,6 +63,9 @@ def load_or_create_feed(path: Path, repo: str) -> tuple[ET.ElementTree, ET.Eleme
         channel = root.find("channel")
         if channel is None:
             raise RuntimeError(f"{path} is missing <channel>")
+        link_el = channel.find("link")
+        if link_el is not None:
+            link_el.text = f"https://github.com/{repo}"
         return tree, channel
 
     rss = ET.Element("rss", {"version": "2.0"})
@@ -118,7 +121,7 @@ def main() -> int:
     parser.add_argument("--zip", dest="archive", default="target/macos/RekordRipper.zip", type=Path)
     parser.add_argument("--sign-update", default="sign_update")
     parser.add_argument("--account", default=os.environ.get("SPARKLE_KEYCHAIN_ACCOUNT", "alluja"))
-    parser.add_argument("--repo", default="ImTheSquid/rekord-ripper")
+    parser.add_argument("--repo", default="Alluja-LLC/rekord-ripper")
     parser.add_argument("--notes-file", type=Path)
     parser.add_argument("--ed-signature")
     parser.add_argument("--length", type=int)

@@ -5,9 +5,11 @@
 //! they mean by id. A gate that guards a write lives here, so no frontend can
 //! reach the write without it.
 
+pub mod analyze;
 pub mod collections;
 pub mod config;
 pub mod confirm;
+pub mod covers;
 mod delete;
 pub mod diff;
 pub mod filter;
@@ -27,6 +29,7 @@ use crate::analysis::CopyOpts;
 use crate::db::{MasterDb, SafetyOpts, rekordbox_running};
 use crate::library::{TrackRow, load_rows};
 
+use analyze::{AnalyzeState, DeckState};
 pub use confirm::ConfirmKind;
 use confirm::Confirmations;
 use queue::QueueState;
@@ -201,6 +204,11 @@ pub struct Session {
     /// Taken before the session's first playlist edit.
     edit_backup: Option<std::path::PathBuf>,
     undo: playlist::UndoStack,
+    /// PhaseIt batch analysis status and interactive Beat Grid Deck state.
+    pub analyze: AnalyzeState,
+    pub deck: DeckState,
+    /// Interactive cover-art search & visual review state.
+    pub covers: covers::CoverState,
 }
 
 fn suggested_destinations(db: &MasterDb) -> anyhow::Result<HashSet<String>> {
@@ -271,6 +279,9 @@ impl Session {
             suggested,
             edit_backup: None,
             undo: playlist::UndoStack::default(),
+            analyze: AnalyzeState::default(),
+            deck: DeckState::default(),
+            covers: covers::CoverState::default(),
         };
         session
             .status
@@ -283,6 +294,18 @@ impl Session {
         self.suggested = suggested_destinations(&self.db)?;
         self.rows_revision += 1;
         Ok(())
+    }
+
+    /// Snapshot `master.db` once per session, lazily right before the first
+    /// write. Sessions that make no changes create no backup at all; sessions
+    /// with any number of edits share this single pre-session snapshot.
+    pub(super) fn ensure_session_backup(&mut self) -> anyhow::Result<std::path::PathBuf> {
+        if let Some(path) = &self.edit_backup {
+            return Ok(path.clone());
+        }
+        let path = self.db.backup()?;
+        self.edit_backup = Some(path.clone());
+        Ok(path)
     }
 
     pub fn row(&self, id: &str) -> Option<&TrackRow> {
@@ -321,6 +344,7 @@ impl Session {
             ConfirmKind::ImportRows => self.apply_import_batch(),
             ConfirmKind::ForceApply => self.apply_force_batch(),
             ConfirmKind::ClearQueue => self.clear_queue(),
+            ConfirmKind::Analyze => self.apply_analyze_batch(),
         }
     }
 
@@ -366,6 +390,24 @@ impl Session {
                     let (entry_id, generation, result) = *r;
                     self.on_fingerprinted(entry_id, generation, result);
                 }
+                worker::Update::AnalyzeProgress {
+                    done,
+                    total,
+                    label,
+                    downloading,
+                } => self.on_analyze_progress(done, total, label, downloading),
+                worker::Update::ModelDownloaded(res) => self.on_model_downloaded(res),
+                worker::Update::DeckLoaded(payload) => self.on_deck_loaded(*payload),
+                worker::Update::DeckAnalyzed(payload) => self.on_deck_analyzed(*payload),
+                worker::Update::BatchAnalyzed(payload) => self.on_batch_analyzed(*payload),
+                worker::Update::CoverProgress {
+                    done,
+                    total,
+                    label,
+                    applying,
+                } => self.on_cover_progress(done, total, label, applying),
+                worker::Update::CoverSearched(payload) => self.on_cover_searched(*payload),
+                worker::Update::CoverDownloaded(payload) => self.on_cover_downloaded(*payload),
                 worker::Update::Failed(why) => {
                     self.status.err(format!("worker failed: {why}"));
                     // A dead thread answers nothing. Without this every queued
@@ -396,7 +438,7 @@ impl Session {
     /// Everything in flight, for a quit guard.
     pub fn work_in_flight(&self) -> Vec<(worker::JobKind, usize)> {
         use worker::JobKind::*;
-        [Search, Fetch, Probe, Fingerprint]
+        [Search, Fetch, Probe, Fingerprint, Analyze, Cover]
             .into_iter()
             .map(|k| (k, self.outstanding_of(k)))
             .filter(|(_, n)| *n > 0)

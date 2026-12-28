@@ -200,6 +200,55 @@ impl Session {
                     "Clear Queue".to_string(),
                 )
             }
+            ConfirmKind::Analyze => {
+                let batch = self.confirmations.analyze()?;
+                for p in &batch.plans {
+                    let old_bpm = p
+                        .old_bpm
+                        .map(|b| format!("{b:.2}"))
+                        .unwrap_or_else(|| "—".into());
+                    lines.push((
+                        Tone::Strong,
+                        format!("{} — {}", p.title, p.artist),
+                    ));
+                    lines.push((
+                        Tone::Plain,
+                        format!(
+                            "    BPM {old_bpm} → {:.2}   {}   {}/4   {} beats",
+                            p.new_bpm, p.regime, p.dominant_meter, p.num_beats
+                        ),
+                    ));
+                }
+                if batch.skipped_locked > 0 {
+                    lines.push((
+                        Tone::Warn,
+                        format!("Skipped {} locked track(s).", batch.skipped_locked),
+                    ));
+                }
+                if batch.skipped_no_file > 0 {
+                    lines.push((
+                        Tone::Muted,
+                        format!(
+                            "Skipped {} track(s) without a local audio file.",
+                            batch.skipped_no_file
+                        ),
+                    ));
+                }
+                if !batch.failures.is_empty() {
+                    lines.push((Tone::Warn, "Failed:".into()));
+                    for (id, err) in &batch.failures {
+                        lines.push((Tone::Bad, format!("  {id}: {err}")));
+                    }
+                }
+                (
+                    format!("Write PhaseIt beat grids to {} track(s)?", batch.plans.len()),
+                    if batch.lock {
+                        "Apply & Lock".to_string()
+                    } else {
+                        "Apply".to_string()
+                    },
+                )
+            }
         };
         Some(ConfirmView {
             kind,

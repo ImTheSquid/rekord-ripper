@@ -337,7 +337,6 @@ fn extract(raw: &str, sc: bool, store: bool) -> Result<Meta> {
     let cfg = rekord_ripper::config::Config::load(&rekord_ripper::paths::config_path(None)?)?;
     let base_args = [
         "--ignore-config",
-        "--no-cache-dir",
         "--dump-single-json",
         "--skip-download",
         "--flat-playlist",

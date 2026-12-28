@@ -9,6 +9,11 @@ struct AppCommands: Commands {
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { updater.checkForUpdates() }
                 .disabled(!updater.canCheckForUpdates)
+            Button("Acknowledgments…") {
+                if let url = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
         }
 
         CommandGroup(replacing: .newItem) {
@@ -17,6 +22,8 @@ struct AppCommands: Commands {
         }
 
         CommandGroup(after: .sidebar) {
+            Button(model.deckShown ? "Hide Beat Grid Deck" : "Show Beat Grid Deck") { model.toggleDeck() }
+                .keyboardShortcut("e", modifiers: .command)
             Button(model.inspectorShown ? "Hide Inspector" : "Show Inspector") { model.inspectorShown.toggle() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
             Button("Activity") { model.activityShown.toggle() }
@@ -30,8 +37,49 @@ struct AppCommands: Commands {
             Button("Find Better Copies") { model.findBetterCopies(model.selection) }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(model.selection.isEmpty)
+            Button("Analyze Beat Grids (PhaseIt)…") { model.analyzeTracks(model.selection) }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(model.selection.isEmpty || model.analyze.busy)
+            Menu("Analysis Lock") {
+                let selected = model.selectedTracks
+                Button("Lock") { model.setTracksLocked(model.selection, locked: true) }
+                    .disabled(!selected.contains { !$0.locked })
+                Button("Unlock") { model.setTracksLocked(model.selection, locked: false) }
+                    .disabled(!selected.contains { $0.locked })
+            }
+            .disabled(model.selection.isEmpty)
+            Button("Fetch Cover Art…") {
+                model.fetchCovers(for: model.selection, includeExisting: model.selection.count == 1)
+            }
+            .disabled(model.selection.isEmpty || model.coverStatus.busy)
+            Button("Fetch Missing Cover Art…") {
+                model.fetchMissingCovers()
+            }
+            .disabled(model.coverStatus.busy)
+            let singleArtSource = model.selectedTracks.count == 1 ? model.selectedTracks.first : nil
+            Button("Copy Cover Art") {
+                if let src = singleArtSource { model.rememberCoverArtSource(src.id) }
+            }
+            .disabled(singleArtSource?.artworkPath == nil)
+            Button(model.copiedArtworkTrack.map { "Paste Cover Art from “\($0.displayTitle)”" } ?? "Paste Cover Art") {
+                if let copied = model.copiedArtworkTrack {
+                    model.copyCoverArt(from: copied.id, to: model.selection)
+                }
+            }
+            .disabled(
+                model.copiedArtworkTrack == nil
+                    || !model.selection.contains { $0 != model.copiedArtworkTrackId }
+                    || !model.deckCanWrite
+                    || model.coverCopyBusy
+            )
+            if model.deckShown {
+                Button("Undo Deck Edit") { model.undoDeckEdit() }
+                    .disabled(!model.deckCanUndo)
+                Button("Redo Deck Edit") { model.redoDeckEdit() }
+                    .disabled(!model.deckCanRedo)
+            }
             Divider()
-            Button("Import Downloads") { model.importDownloads() }
+            Button("Import Downloads…") { model.importDownloads() }
             Button("Check Downloads") { model.checkDownloads() }
             Divider()
             Group {
@@ -57,7 +105,7 @@ struct AppCommands: Commands {
         }
 
         CommandGroup(replacing: .help) {
-            Button("Search Syntax") { showSearchHelp() }
+            Button("Search Syntax…") { showSearchHelp() }
                 .keyboardShortcut("?", modifiers: .command)
         }
     }

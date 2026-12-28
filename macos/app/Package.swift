@@ -24,6 +24,9 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags(["-L", rustLib]),
                 .linkedFramework("CoreFoundation"),
+                .linkedFramework("Foundation"),
+                .linkedFramework("CoreML"),
+                .linkedLibrary("c++"),
                 .linkedLibrary("iconv"),
             ]
         ),

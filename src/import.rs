@@ -1127,7 +1127,7 @@ pub fn apply_source_covers(
         };
         // The cache art is already valid, so a failed embed still leaves the
         // row worth pointing at it — only the size stays as it was.
-        let size = if crate::artwork::container_holds_art(&c.audio) {
+        let size = if c.audio.is_file() && crate::artwork::container_holds_art(&c.audio) {
             match crate::artwork::embed(&c.audio, &c.image) {
                 Ok(()) => std::fs::metadata(&c.audio).ok().map(|m| m.len() as i64),
                 Err(e) => {

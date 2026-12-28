@@ -16,7 +16,7 @@ use super::types::BackendId;
 pub const USER_AGENT: &str = concat!(
     "rekord-ripper/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/ImTheSquid/rekord-ripper)"
+    " (+https://github.com/Alluja-LLC/rekord-ripper)"
 );
 
 /// A per-request ceiling, so one slow response cannot eat a whole backend's

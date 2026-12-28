@@ -10,12 +10,18 @@
 
 use rekord_ripper::acquire::ItemRef;
 use rekord_ripper::acquire::shop::{GroupOutcome, RankedOffer};
-use rekord_ripper::analysis::CueMark;
+use rekord_ripper::analysis::{CueMark, EditableCue};
+use rekord_ripper::anlz::BeatEntry;
 use rekord_ripper::db::SafetyOpts;
 use rekord_ripper::format::Origin;
 use rekord_ripper::library::TrackRow;
 use rekord_ripper::pending::Entry;
+use rekord_ripper::phaseit::decoder::{DecodeMode, DecodedBeat};
+use rekord_ripper::phaseit::grid_edit::{GridEditOp, apply_edit};
+use rekord_ripper::phaseit::model::{model_status, resolve_threads};
+use rekord_ripper::phaseit::writeback::TrackAnalysisPlan;
 use rekord_ripper::playlists::PlaylistNode;
+use rekord_ripper::session::analyze::AnalyzeState;
 use rekord_ripper::session::collections::{Collection, Direction, Scope, Suggestion};
 use rekord_ripper::session::filter::{dst_visible, src_visible};
 use rekord_ripper::session::review::{Change, PlanReview};
@@ -68,10 +74,29 @@ mod ffi {
 
     #[swift_bridge(swift_repr = "struct")]
     struct ConfirmFfi {
-        // 0 none, 1 transfer, 2 import rows, 3 force apply, 4 clear queue.
+        // 0 none, 1 transfer, 2 import rows, 3 force apply, 4 clear queue, 5 analyze.
         kind: u8,
         title: String,
         accept: String,
+    }
+
+    #[swift_bridge(swift_repr = "struct")]
+    struct AnalyzeStatusFfi {
+        // 0 idle, 1 downloading, 2 running, 3 failed.
+        kind: u8,
+        text: String,
+        done: u32,
+        total: u32,
+    }
+
+    #[swift_bridge(swift_repr = "struct")]
+    struct PhaseItModelStatusFfi {
+        cached: bool,
+        size_bytes: u64,
+        path: String,
+        version: String,
+        available_cores: u32,
+        default_cores: u32,
     }
 
     extern "Rust" {
@@ -156,6 +181,8 @@ mod ffi {
         // the top level.
         fn create_playlist(&mut self, name: &str, parent: &str) -> String;
         fn delete_playlist(&mut self, playlist: &str) -> bool;
+        // Empty `parent` = top level; empty `before` = end of parent.
+        fn move_playlist(&mut self, playlist: &str, parent: &str, before: &str) -> bool;
         // Undoes the playlist edit a notice reports. True when it was undone.
         fn undo_notice(&mut self, id: u64) -> bool;
         fn suggestions(&self, id: &str) -> Vec<SuggestionView>;
@@ -195,6 +222,40 @@ mod ffi {
         fn credentials(&self) -> Vec<CredentialView>;
         // Empty value removes it. Empty when written, otherwise why not.
         fn set_credential(&mut self, key: &str, value: &str) -> String;
+
+        // PhaseIt beat-grid analysis & interactive Beat Grid Deck.
+        fn analyze_status(&self) -> AnalyzeStatusFfi;
+        // mode: 0 auto, 1 constant, 2 elastic, 255 config default.
+        // lock_mode / include_locked_mode: -1 config default, 0 false, 1 true.
+        fn start_analyze_tracks(
+            &mut self,
+            ids: &str,
+            mode: u8,
+            lock_mode: i8,
+            include_locked_mode: i8,
+        ) -> bool;
+        fn analyze_reviews(&self) -> Vec<AnalyzeReviewView>;
+        fn phaseit_model_status(&self) -> PhaseItModelStatusFfi;
+        fn download_phaseit_model(&mut self) -> bool;
+
+        fn deck_revision(&self) -> u64;
+        fn deck_load(&mut self, track_id: &str);
+        fn deck_analyze(&mut self, track_id: &str, mode: u8) -> bool;
+        fn deck_snapshot(&self) -> DeckSnapshotView;
+        // Pure deterministic Rekordbox grid edit; returns JSON `{"beats":[...],"anchors":[...]}`.
+        fn deck_apply_edit(&self, beats_json: &str, anchors_json: &str, op_json: &str) -> String;
+        fn deck_save_grid(&mut self, track_id: &str, beats_json: &str, lock_mode: i8) -> bool;
+        fn deck_save_cues(&mut self, track_id: &str, cues_json: &str) -> bool;
+        fn set_tracks_locked(&mut self, ids: &str, locked: bool) -> bool;
+
+        // Interactive Cover Art Fetch & Visual Review.
+        fn cover_status_json(&self) -> String;
+        fn cover_review_revision(&self) -> u64;
+        fn cover_review_json(&self) -> String;
+        fn start_cover_search(&mut self, ids: &str, include_existing: bool) -> bool;
+        fn apply_cover_selections(&mut self, selections_json: &str) -> bool;
+        fn cancel_cover_review(&mut self);
+        fn copy_cover_art(&mut self, src_id: &str, dst_ids: &str) -> bool;
     }
 
     extern "Rust" {
@@ -392,9 +453,45 @@ mod ffi {
         fn tone(&self) -> u8;
         fn text(&self) -> String;
     }
+
+    extern "Rust" {
+        type AnalyzeReviewView;
+        fn track_id(&self) -> String;
+        fn title(&self) -> String;
+        fn artist(&self) -> String;
+        // -1.0 when previously unanalyzed.
+        fn old_bpm(&self) -> f64;
+        fn new_bpm(&self) -> f64;
+        fn regime(&self) -> String;
+        fn dominant_meter(&self) -> u16;
+        fn num_beats(&self) -> u32;
+        fn anchor_count(&self) -> u32;
+        fn anlz_exists(&self) -> bool;
+        fn will_lock(&self) -> bool;
+    }
+
+    extern "Rust" {
+        type DeckSnapshotView;
+        fn revision(&self) -> u64;
+        fn generation(&self) -> u64;
+        fn track_id(&self) -> String;
+        fn audio_path(&self) -> String;
+        fn duration_sec(&self) -> f64;
+        fn waveform_fps(&self) -> f32;
+        fn detail_rgb(&self) -> Vec<u8>;
+        fn overview_rgb(&self) -> Vec<u8>;
+        fn existing_beats_json(&self) -> String;
+        fn existing_cues_json(&self) -> String;
+        fn staged_grid_json(&self) -> String;
+        fn loading(&self) -> bool;
+        fn phaseit_busy(&self) -> bool;
+        fn error(&self) -> String;
+    }
 }
 
-use ffi::{ConfirmFfi, FetchStatusFfi, ShopStatusFfi, StatusFfi};
+use ffi::{
+    AnalyzeStatusFfi, ConfirmFfi, FetchStatusFfi, PhaseItModelStatusFfi, ShopStatusFfi, StatusFfi,
+};
 
 pub struct CoreSession(Session, u64);
 pub struct AppLibraryGate {
@@ -469,6 +566,28 @@ pub struct PlanReviewView(PlanReview);
 
 pub struct ChangeView(Change);
 
+pub struct AnalyzeReviewView {
+    plan: TrackAnalysisPlan,
+    will_lock: bool,
+}
+
+pub struct DeckSnapshotView {
+    revision: u64,
+    generation: u64,
+    track_id: String,
+    audio_path: String,
+    duration_sec: f64,
+    waveform_fps: f32,
+    detail_rgb: Vec<u8>,
+    overview_rgb: Vec<u8>,
+    existing_beats_json: String,
+    existing_cues_json: String,
+    staged_grid_json: String,
+    loading: bool,
+    phaseit_busy: bool,
+    error: String,
+}
+
 /// Codes in the order of `Collection::ALL`.
 fn collection_code(code: u8) -> Option<Collection> {
     Collection::ALL.get(code as usize).copied()
@@ -480,6 +599,7 @@ fn confirm_code(kind: ConfirmKind) -> u8 {
         ConfirmKind::ImportRows => 2,
         ConfirmKind::ForceApply => 3,
         ConfirmKind::ClearQueue => 4,
+        ConfirmKind::Analyze => 5,
     }
 }
 
@@ -489,6 +609,7 @@ fn confirm_kind(code: u8) -> Option<ConfirmKind> {
         2 => ConfirmKind::ImportRows,
         3 => ConfirmKind::ForceApply,
         4 => ConfirmKind::ClearQueue,
+        5 => ConfirmKind::Analyze,
         _ => return None,
     })
 }
@@ -988,6 +1109,14 @@ impl CoreSession {
         self.0.delete_playlist(playlist)
     }
 
+    fn move_playlist(&mut self, playlist: &str, parent: &str, before: &str) -> bool {
+        self.0.move_playlist(
+            playlist,
+            (!parent.is_empty()).then(|| parent.to_string()),
+            (!before.is_empty()).then(|| before.to_string()),
+        )
+    }
+
     fn undo_notice(&mut self, id: u64) -> bool {
         let token = self.0.status.since(0).find(|n| n.id == id).and_then(|n| match n.action {
             Some(NoticeAction::UndoPlaylistEdit { token }) => Some(token),
@@ -1176,6 +1305,268 @@ impl CoreSession {
             Ok(()) => String::new(),
             Err(e) => format!("{e:#}"),
         }
+    }
+
+    fn analyze_status(&self) -> AnalyzeStatusFfi {
+        match &self.0.analyze {
+            AnalyzeState::Idle => AnalyzeStatusFfi {
+                kind: 0,
+                text: String::new(),
+                done: 0,
+                total: 0,
+            },
+            AnalyzeState::Downloading { pct, text } => AnalyzeStatusFfi {
+                kind: 1,
+                text: text.clone(),
+                done: *pct as u32,
+                total: 100,
+            },
+            AnalyzeState::Running { done, total, text } => AnalyzeStatusFfi {
+                kind: 2,
+                text: text.clone(),
+                done: *done as u32,
+                total: *total as u32,
+            },
+            AnalyzeState::Failed(msg) => AnalyzeStatusFfi {
+                kind: 3,
+                text: msg.clone(),
+                done: 0,
+                total: 0,
+            },
+        }
+    }
+
+    fn start_analyze_tracks(
+        &mut self,
+        id_csv: &str,
+        mode: u8,
+        lock_mode: i8,
+        include_locked_mode: i8,
+    ) -> bool {
+        let decode_mode = match mode {
+            0 => DecodeMode::Auto,
+            1 => DecodeMode::Constant,
+            2 => DecodeMode::Elastic,
+            _ => self.0.configured_phaseit_mode(),
+        };
+        let lock_override = match lock_mode {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let include_locked_override = match include_locked_mode {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let list: Vec<String> = ids(id_csv).collect();
+        self.0
+            .start_analyze_tracks(&list, decode_mode, lock_override, include_locked_override)
+    }
+
+    fn analyze_reviews(&self) -> Vec<AnalyzeReviewView> {
+        let Some(batch) = self.0.confirmations.analyze() else {
+            return Vec::new();
+        };
+        batch
+            .plans
+            .iter()
+            .cloned()
+            .map(|plan| AnalyzeReviewView {
+                plan,
+                will_lock: batch.lock,
+            })
+            .collect()
+    }
+
+    fn phaseit_model_status(&self) -> PhaseItModelStatusFfi {
+        let raw_custom = self.0.cfg.phaseit.model_path.trim();
+        let explicit = if raw_custom.is_empty() {
+            None
+        } else {
+            rekord_ripper::paths::expand_tilde(raw_custom).ok()
+        };
+        let available_cores = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        let default_cores = resolve_threads(0) as u32;
+        match model_status(explicit.as_deref()) {
+            Ok(st) => PhaseItModelStatusFfi {
+                cached: st.cached,
+                size_bytes: st.size_bytes,
+                path: st.path.display().to_string(),
+                version: st.version,
+                available_cores,
+                default_cores,
+            },
+            Err(_) => PhaseItModelStatusFfi {
+                cached: false,
+                size_bytes: 0,
+                path: String::new(),
+                version: rekord_ripper::phaseit::model::MODEL_VERSION.to_string(),
+                available_cores,
+                default_cores,
+            },
+        }
+    }
+
+    fn download_phaseit_model(&mut self) -> bool {
+        self.0.download_phaseit_model()
+    }
+
+    fn deck_revision(&self) -> u64 {
+        self.0.deck.revision
+    }
+
+    fn deck_load(&mut self, track_id: &str) {
+        self.0.deck_load(track_id);
+    }
+
+    fn deck_analyze(&mut self, track_id: &str, mode: u8) -> bool {
+        let decode_mode = match mode {
+            0 => DecodeMode::Auto,
+            1 => DecodeMode::Constant,
+            2 => DecodeMode::Elastic,
+            _ => self.0.configured_phaseit_mode(),
+        };
+        self.0.deck_analyze(track_id, decode_mode)
+    }
+
+    fn deck_snapshot(&self) -> DeckSnapshotView {
+        let d = &self.0.deck;
+        let (waveform_fps, detail_rgb, overview_rgb) = match &d.waveform {
+            Some(wf) => (wf.fps, wf.detail.clone(), wf.overview.clone()),
+            None => (150.0, Vec::new(), Vec::new()),
+        };
+        let existing_beats_json =
+            serde_json::to_string(&d.existing_beats).unwrap_or_else(|_| "[]".into());
+        let existing_cues_json =
+            serde_json::to_string(&d.existing_cues).unwrap_or_else(|_| "[]".into());
+        let staged_grid_json = d
+            .staged_grid
+            .as_ref()
+            .and_then(|g| serde_json::to_string(g).ok())
+            .unwrap_or_default();
+        DeckSnapshotView {
+            revision: d.revision,
+            generation: d.generation,
+            track_id: d.track_id.clone().unwrap_or_default(),
+            audio_path: d
+                .audio_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            duration_sec: d.duration_sec,
+            waveform_fps,
+            detail_rgb,
+            overview_rgb,
+            existing_beats_json,
+            existing_cues_json,
+            staged_grid_json,
+            loading: d.loading,
+            phaseit_busy: d.phaseit_busy,
+            error: d.error.clone().unwrap_or_default(),
+        }
+    }
+
+    fn deck_apply_edit(&self, beats_json: &str, anchors_json: &str, op_json: &str) -> String {
+        let Ok(beats) = serde_json::from_str::<Vec<DecodedBeat>>(beats_json) else {
+            return String::new();
+        };
+        let anchors: Vec<f64> = serde_json::from_str(anchors_json).unwrap_or_default();
+        let Ok(op) = serde_json::from_str::<GridEditOp>(op_json) else {
+            return String::new();
+        };
+        let (new_beats, new_anchors) = apply_edit(&beats, &anchors, op);
+        serde_json::json!({
+            "beats": new_beats,
+            "anchors": new_anchors,
+        })
+        .to_string()
+    }
+
+    fn deck_save_grid(&mut self, track_id: &str, beats_json: &str, lock_mode: i8) -> bool {
+        let Ok(beats) = serde_json::from_str::<Vec<DecodedBeat>>(beats_json) else {
+            self.0.status.err("Invalid beat grid payload.");
+            return false;
+        };
+        let pqtz: Vec<BeatEntry> = beats
+            .into_iter()
+            .map(|b| BeatEntry {
+                beat_number: b.beat_number.clamp(1, 4),
+                tempo_x100: b.tempo_x100,
+                time_ms: b.time_ms,
+            })
+            .collect();
+        let lock = match lock_mode {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        self.0.deck_save_grid(track_id, &pqtz, lock)
+    }
+
+    fn deck_save_cues(&mut self, track_id: &str, cues_json: &str) -> bool {
+        let Ok(cues) = serde_json::from_str::<Vec<EditableCue>>(cues_json) else {
+            self.0.status.err("Invalid cue payload.");
+            return false;
+        };
+        self.0.deck_save_cues(track_id, &cues)
+    }
+
+    fn set_tracks_locked(&mut self, ids: &str, locked: bool) -> bool {
+        let list: Vec<String> = ids
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.0.set_tracks_locked(&list, locked)
+    }
+
+    fn cover_status_json(&self) -> String {
+        serde_json::to_string(&self.0.covers.status).unwrap_or_else(|_| "{}".into())
+    }
+
+    fn cover_review_revision(&self) -> u64 {
+        self.0.covers.review_revision
+    }
+
+    fn cover_review_json(&self) -> String {
+        self.0
+            .covers
+            .review
+            .as_ref()
+            .and_then(|r| serde_json::to_string(r).ok())
+            .unwrap_or_default()
+    }
+
+    fn start_cover_search(&mut self, ids: &str, include_existing: bool) -> bool {
+        let list: Vec<String> = ids
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.0.start_cover_search(&list, include_existing)
+    }
+
+    fn apply_cover_selections(&mut self, selections_json: &str) -> bool {
+        self.0.apply_cover_selections(selections_json)
+    }
+
+    fn cancel_cover_review(&mut self) {
+        self.0.cancel_cover_review();
+    }
+
+    fn copy_cover_art(&mut self, src_id: &str, dst_ids: &str) -> bool {
+        let list: Vec<String> = dst_ids
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.0.copy_cover_art(src_id, &list)
     }
 }
 
@@ -1573,5 +1964,86 @@ impl ToneLine {
     }
     fn text(&self) -> String {
         self.1.clone()
+    }
+}
+
+impl AnalyzeReviewView {
+    fn track_id(&self) -> String {
+        self.plan.track_id.clone()
+    }
+    fn title(&self) -> String {
+        self.plan.title.clone()
+    }
+    fn artist(&self) -> String {
+        self.plan.artist.clone()
+    }
+    fn old_bpm(&self) -> f64 {
+        self.plan.old_bpm.unwrap_or(-1.0)
+    }
+    fn new_bpm(&self) -> f64 {
+        self.plan.new_bpm
+    }
+    fn regime(&self) -> String {
+        self.plan.regime.clone()
+    }
+    fn dominant_meter(&self) -> u16 {
+        self.plan.dominant_meter
+    }
+    fn num_beats(&self) -> u32 {
+        self.plan.num_beats as u32
+    }
+    fn anchor_count(&self) -> u32 {
+        self.plan.anchors_sec.len() as u32
+    }
+    fn anlz_exists(&self) -> bool {
+        self.plan.anlz_exists
+    }
+    fn will_lock(&self) -> bool {
+        self.will_lock
+    }
+}
+
+impl DeckSnapshotView {
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+    fn track_id(&self) -> String {
+        self.track_id.clone()
+    }
+    fn audio_path(&self) -> String {
+        self.audio_path.clone()
+    }
+    fn duration_sec(&self) -> f64 {
+        self.duration_sec
+    }
+    fn waveform_fps(&self) -> f32 {
+        self.waveform_fps
+    }
+    fn detail_rgb(&self) -> Vec<u8> {
+        self.detail_rgb.clone()
+    }
+    fn overview_rgb(&self) -> Vec<u8> {
+        self.overview_rgb.clone()
+    }
+    fn existing_beats_json(&self) -> String {
+        self.existing_beats_json.clone()
+    }
+    fn existing_cues_json(&self) -> String {
+        self.existing_cues_json.clone()
+    }
+    fn staged_grid_json(&self) -> String {
+        self.staged_grid_json.clone()
+    }
+    fn loading(&self) -> bool {
+        self.loading
+    }
+    fn phaseit_busy(&self) -> bool {
+        self.phaseit_busy
+    }
+    fn error(&self) -> String {
+        self.error.clone()
     }
 }

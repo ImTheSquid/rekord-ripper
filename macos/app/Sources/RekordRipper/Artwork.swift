@@ -1,10 +1,28 @@
 import ImageIO
 import SwiftUI
 
+/// Observable cache generation bumped whenever cover art files are written or replaced on disk.
+@MainActor
+@Observable
+final class ArtworkClock {
+    static let shared = ArtworkClock()
+    private(set) var revision: UInt64 = 0
+
+    func bump() {
+        revision &+= 1
+    }
+}
+
 /// Cover art thumbnails, decoded off the main thread and kept for reuse.
 enum Artwork {
     /// NSCache is thread-safe.
     nonisolated(unsafe) private static let cache = NSCache<NSString, CGImage>()
+
+    @MainActor
+    static func invalidateAll() {
+        cache.removeAllObjects()
+        ArtworkClock.shared.bump()
+    }
 
     /// Synchronous cache lookup so table cells avoid spawning tasks on cache hits.
     static func cached(_ path: String, pixels: Int) -> CGImage? {
@@ -35,6 +53,7 @@ struct ArtworkView: View {
     @Environment(\.displayScale) private var scale
 
     var body: some View {
+        let rev = ArtworkClock.shared.revision
         ZStack {
             if let image {
                 Image(decorative: image, scale: scale)
@@ -50,7 +69,7 @@ struct ArtworkView: View {
         }
         .frame(width: size, height: size)
         .clipShape(.rect(cornerRadius: size > 32 ? 6 : 3))
-        .task(id: path) {
+        .task(id: "\(rev)|\(path ?? "")") {
             guard let path else { image = nil; return }
             let pixels = Int(size * scale)
             if let hit = Artwork.cached(path, pixels: pixels) {

@@ -29,14 +29,11 @@ impl Session {
         } else {
             Vec::new()
         };
-        let backup = match self.db.backup() {
-            Ok(path) => path,
-            Err(e) => {
-                self.status
-                    .err(format!("Could not back up master.db: {e:#}"));
-                return Vec::new();
-            }
-        };
+        if let Err(e) = self.ensure_session_backup() {
+            self.status
+                .err(format!("Could not back up master.db: {e:#}"));
+            return Vec::new();
+        }
         let checked: Vec<_> = tracks.iter().map(|&(id, uuid)| (id, Some(uuid))).collect();
         let count = match crate::import::tombstone_tracks(&self.db, &checked) {
             Ok(count) => count,
@@ -48,10 +45,8 @@ impl Session {
 
         self.rows.retain(|row| !ids.contains(row.id.as_str()));
         self.rows_revision += 1;
-        self.status.ok(format!(
-            "Deleted {count} track(s) from the library. Backup: {}.",
-            backup.display()
-        ));
+        self.status
+            .ok(format!("Deleted {count} track(s) from the library."));
         if with_audio && count > 0 && files.is_empty() {
             self.status
                 .warn("Tracks deleted. No unshared local files to trash.");

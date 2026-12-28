@@ -14,7 +14,10 @@ struct ActivityButton: View {
                 } else {
                     Image(systemName: "tray.full")
                 }
-                if !model.waiting.isEmpty || model.discovery.hasError {
+                if !model.waiting.isEmpty
+                    || (model.coverReview != nil && !model.coverReviewPresented)
+                    || model.discovery.hasError
+                {
                     Circle().fill(.red).frame(width: 8, height: 8).offset(x: 3, y: -3)
                 }
             }
@@ -72,7 +75,8 @@ struct ActivityView: View {
                         .controlSize(.small)
                     }
                 }
-                if !model.waiting.isEmpty {
+                let waitingCover = model.coverReview != nil && !model.coverReviewPresented
+                if !model.waiting.isEmpty || waitingCover {
                     group("Needs Review") {
                         ForEach(model.waiting) { c in
                             HStack {
@@ -80,6 +84,43 @@ struct ActivityView: View {
                                 Spacer()
                                 Button("Review…") { model.present(c.kind) }
                             }
+                        }
+                        if waitingCover {
+                            HStack {
+                                Label("Review cover art", systemImage: "photo.on.rectangle.angled")
+                                Spacer()
+                                Button("Review…") {
+                                    model.coverReviewPresented = true
+                                    model.activityShown = false
+                                }
+                            }
+                        }
+                    }
+                }
+                if model.coverStatus.busy {
+                    group(model.coverStatus.kind == "applying" ? "Downloading Cover Art" : "Searching Cover Art") {
+                        if model.coverStatus.total > 1 {
+                            ProgressView(
+                                value: Double(model.coverStatus.done),
+                                total: Double(model.coverStatus.total)
+                            ) {
+                                Text(model.coverStatus.text).lineLimit(1)
+                            }
+                        } else {
+                            Label { Text(model.coverStatus.text).lineLimit(1) } icon: {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                if model.analyze.busy {
+                    group(model.analyze.kind == .downloading ? "PhaseIt Model" : "Analyzing Beat Grids") {
+                        if model.analyze.total > 0 {
+                            ProgressView(value: Double(model.analyze.done), total: Double(model.analyze.total)) {
+                                Text(model.analyze.text).lineLimit(1)
+                            }
+                        } else {
+                            Label { Text(model.analyze.text).lineLimit(1) } icon: { ProgressView().controlSize(.small) }
                         }
                     }
                 }
@@ -128,6 +169,7 @@ struct ActivityView: View {
             .padding()
         }
         .frame(width: 400, height: 480)
+        .onDisappear { resetStuckTextCursor() }
     }
 
     private func group(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
@@ -141,14 +183,40 @@ struct ActivityView: View {
 struct NoticeRow: View {
     @Environment(SessionModel.self) private var model
     let notice: Notice
+    var selectable: Bool = true
+    var showCopyButton: Bool = false
+    @State private var copied = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: notice.level.symbol).foregroundStyle(notice.level.tone.color)
-            Text(notice.text).font(.callout).textSelection(.enabled)
+            if selectable {
+                Text(notice.text).font(.callout).textSelection(.enabled)
+            } else {
+                Text(notice.text).font(.callout)
+            }
             Spacer(minLength: 4)
+            if showCopyButton {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(notice.text, forType: .string)
+                    copied = true
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(copied ? .green : .secondary)
+                .help("Copy message")
+            }
             if let title = model.stepTitle(notice) {
                 Button(title) { model.perform(notice) }.controlSize(.small)
+            }
+        }
+        .contextMenu {
+            Button("Copy Message") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(notice.text, forType: .string)
             }
         }
     }
@@ -204,13 +272,21 @@ struct CancelDownloadButton: View {
 }
 
 /// The latest notice, briefly, with its step as a button.
+///
+/// Uses a Copy button + context menu rather than `.textSelection(.enabled)`
+/// because dismissing a SwiftUI selectable text overlay while hovered traps
+/// macOS AppKit in `NSCursor.iBeam`. Full selectable history remains in Activity.
 struct ToastView: View {
     @Environment(SessionModel.self) private var model
 
     var body: some View {
         ZStack {
             if let toast = model.toast {
-                NoticeRow(notice: toast)
+                NoticeRow(
+                    notice: toast,
+                    selectable: false,
+                    showCopyButton: toast.level == .error || toast.level == .warn
+                )
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .frame(maxWidth: 560)
@@ -219,8 +295,26 @@ struct ToastView: View {
                     .padding(.bottom, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .id(toast.id)
+                    .onHover { model.setToastHovered($0) }
+                    .onDisappear {
+                        model.setToastHovered(false)
+                        resetStuckTextCursor()
+                    }
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.toast?.id)
     }
+}
+
+/// Clears any orphaned I-beam cursor left behind when a SwiftUI `.textSelection`
+/// popover or overlay disappears while hovered or focused.
+@MainActor
+private func resetStuckTextCursor() {
+    for window in NSApp.windows {
+        if let text = window.firstResponder as? NSText, text.window == nil {
+            window.makeFirstResponder(nil)
+        }
+        window.resetCursorRects()
+    }
+    NSCursor.arrow.set()
 }

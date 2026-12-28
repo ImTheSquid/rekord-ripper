@@ -61,6 +61,7 @@ if xcrun --find actool >/dev/null 2>&1; then
   fi
 fi
 cp "$app_pkg/Resources/Credits.html" "$bundle/Contents/Resources/"
+cp "$root/THIRD_PARTY_NOTICES.md" "$bundle/Contents/Resources/"
 
 # Alluja LLC's Developer ID when it is in the keychain, otherwise ad hoc.
 # Sign Sparkle's nested binaries inside-out without --deep so Hardened Runtime

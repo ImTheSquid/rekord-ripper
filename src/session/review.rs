@@ -109,7 +109,7 @@ impl Session {
                 .force_apply()
                 .map(|b| vec![&*b.plan])
                 .unwrap_or_default(),
-            ConfirmKind::ImportRows | ConfirmKind::ClearQueue => Vec::new(),
+            ConfirmKind::ImportRows | ConfirmKind::ClearQueue | ConfirmKind::Analyze => Vec::new(),
         };
         let key = |id: &str| self.row(id).map(|r| r.key.clone()).unwrap_or_default();
         plans

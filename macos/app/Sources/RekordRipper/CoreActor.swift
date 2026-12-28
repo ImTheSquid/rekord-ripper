@@ -50,6 +50,13 @@ struct Snapshot {
     var fetch = FetchStatus()
     var downloads: [Download] = []
     var entries: [QueueEntry] = []
+    var analyze = AnalyzeStatus()
+    var phaseItModel: PhaseItModelStatus?
+    /// Set only when `deck_revision` bumped.
+    var deck: DeckSnapshot?
+    var coverStatus = CoverStatus()
+    /// Set only when `cover_review_revision` bumped (`.some(nil)` clears it).
+    var coverReview: CoverReviewPayload??
     var unresolvedErrors = false
     var workInFlight = ""
 }
@@ -66,6 +73,9 @@ actor CoreActor {
     private var revision: UInt64 = .max
     private var playlistsRevision: UInt64 = .max
     private var configRevision: UInt64 = .max
+    private var deckRevision: UInt64 = .max
+    private var coverReviewRevision: UInt64 = .max
+    private var lastAnalyzeBusy = false
     private var lastNotice: UInt64 = 0
     private var latestNotice: Notice?
     private var visibleKey: VisibleKey?
@@ -138,10 +148,39 @@ actor CoreActor {
         }
 
         let crev = core.config_revision()
-        if crev != configRevision {
+        let analyzeStatus = AnalyzeStatus(core.analyze_status())
+        if crev != configRevision || (lastAnalyzeBusy && !analyzeStatus.busy) {
             configRevision = crev
             s.settings = core.settings().map(Setting.init)
             s.credentials = core.credentials().map(CredentialSetting.init)
+            s.phaseItModel = PhaseItModelStatus(core.phaseit_model_status())
+        }
+        lastAnalyzeBusy = analyzeStatus.busy
+        s.analyze = analyzeStatus
+
+        let drev = core.deck_revision()
+        if drev != deckRevision {
+            deckRevision = drev
+            s.deck = DeckSnapshot(core.deck_snapshot())
+        }
+
+        let coverStatusStr = core.cover_status_json().toString()
+        if let data = coverStatusStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(CoverStatus.self, from: data) {
+            s.coverStatus = decoded
+        }
+        let crevCovers = core.cover_review_revision()
+        if crevCovers != coverReviewRevision {
+            coverReviewRevision = crevCovers
+            let reviewStr = core.cover_review_json().toString()
+            if reviewStr.isEmpty {
+                s.coverReview = .some(nil)
+            } else if let data = reviewStr.data(using: .utf8),
+                      let decoded = try? JSONDecoder().decode(CoverReviewPayload.self, from: data) {
+                s.coverReview = .some(decoded)
+            } else {
+                s.coverReview = .some(nil)
+            }
         }
 
         let filter: String
@@ -223,13 +262,19 @@ actor CoreActor {
         // The lines name every track and warning, so equal lines mean the same
         // batch, and its cues need not be read again.
         let plans: [PlanReview]
-        if let cached = reviews[code], cached.lines == lines {
+        let analyzeReviews: [AnalyzeReview]
+        if kind == .analyze {
+            plans = []
+            analyzeReviews = core.analyze_reviews().map(AnalyzeReview.init)
+        } else if let cached = reviews[code], cached.lines == lines {
             plans = cached.plans
+            analyzeReviews = []
         } else {
             plans = core.plan_reviews(code).map(PlanReview.init)
             reviews[code] = (lines, plans)
+            analyzeReviews = []
         }
         return Confirmation(kind: kind, title: c.title.toString(), accept: c.accept.toString(), lines: lines,
-                            plans: plans)
+                            plans: plans, analyzeReviews: analyzeReviews)
     }
 }

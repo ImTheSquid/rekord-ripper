@@ -44,6 +44,8 @@ pub struct Config {
     #[serde(default)]
     pub compat: crate::compat::CompatConfig,
     #[serde(default)]
+    pub phaseit: PhaseItConfig,
+    #[serde(default)]
     pub tools: Tools,
 
     /// Keys we don't recognise, kept so a round-trip doesn't delete them.
@@ -109,6 +111,34 @@ pub struct Fingerprint {
     pub cache: bool,
     /// Fetch streaming sources to a scratch file so they can be fingerprinted.
     pub stream_fetch: bool,
+}
+
+/// PhaseIt beat-grid analysis settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhaseItConfig {
+    /// Default decoding regime: `"auto"`, `"constant"`, or `"elastic"`.
+    pub default_mode: String,
+    /// CPU core budget (`0` = auto / half available cores; `1..=N` = explicit cap).
+    pub threads: usize,
+    /// Set bit 7 (`0x80`) of `djmdContent.Analysed` after writing a beat grid.
+    pub lock_after_analyze: bool,
+    /// Include already-locked tracks in batch analysis runs.
+    pub include_locked: bool,
+    /// Optional explicit path to a local `phaseit.onnx` model file.
+    pub model_path: String,
+}
+
+impl Default for PhaseItConfig {
+    fn default() -> Self {
+        Self {
+            default_mode: "auto".into(),
+            threads: 0,
+            lock_after_analyze: false,
+            include_locked: false,
+            model_path: String::new(),
+        }
+    }
 }
 
 /// External programs found on `PATH` unless given here.

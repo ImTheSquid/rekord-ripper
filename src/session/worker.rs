@@ -53,6 +53,12 @@ pub enum JobKind {
     Probe,
     /// The fingerprint gate. Minutes, when the source has to be ripped first.
     Fingerprint,
+    /// PhaseIt beat-grid neural analysis or model download.
+    Analyze,
+    /// Fast waveform + PQTZ load for the Beat Grid Deck.
+    DeckLoad,
+    /// Cover-art search or download.
+    Cover,
 }
 
 impl JobKind {
@@ -63,8 +69,41 @@ impl JobKind {
             Self::Fetch => "download",
             Self::Probe => "file check",
             Self::Fingerprint => "fingerprint",
+            Self::Analyze => "beat-grid analysis",
+            Self::DeckLoad => "waveform load",
+            Self::Cover => "cover fetch",
         }
     }
+}
+
+/// One local track queued for cover-art inspection & backend search.
+#[derive(Debug, Clone)]
+pub struct CoverSearchSpec {
+    pub content_id: String,
+    pub uuid: String,
+    pub path: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub duration_secs: Option<i64>,
+    pub has_rekordbox_art: bool,
+    pub current_artwork: Option<String>,
+}
+
+/// One user-selected remote cover URL to download before applying.
+#[derive(Debug, Clone)]
+pub struct CoverDownloadItem {
+    pub content_id: String,
+    pub uuid: String,
+    pub audio: PathBuf,
+    pub url: String,
+    pub title: String,
+}
+
+/// Completed background cover downloads ready for atomic `master.db` apply.
+pub struct CoverDownloadPayload {
+    pub local_fixes: Vec<crate::import::ArtworkFix>,
+    pub ready_covers: Vec<crate::import::SourceCover>,
+    pub failed: Vec<String>,
 }
 
 /// Work the UI can ask for.
@@ -97,6 +136,23 @@ pub enum Job {
         dst_length: Option<i64>,
         dst_bpm: Option<i64>,
     },
+    /// Scan local embedded/sidecar art and search art-capable backends for covers.
+    CoverSearch {
+        tracks: Vec<CoverSearchSpec>,
+        single_track: bool,
+        skipped_absent: usize,
+        skipped_queued: usize,
+        skipped_has_cover: usize,
+        truncated: usize,
+        search_limit: usize,
+    },
+    /// Download approved cover URLs to scratch before atomic `master.db` apply.
+    CoverDownload {
+        local_fixes: Vec<crate::import::ArtworkFix>,
+        downloads: Vec<CoverDownloadItem>,
+        file_covers: Vec<crate::import::SourceCover>,
+        timeout_secs: u64,
+    },
 }
 
 impl Job {
@@ -105,8 +161,94 @@ impl Job {
             Self::Shop { .. } => JobKind::Search,
             Self::Probe { .. } => JobKind::Probe,
             Self::Fingerprint { .. } => JobKind::Fingerprint,
+            Self::CoverSearch { .. } | Self::CoverDownload { .. } => JobKind::Cover,
         }
     }
+}
+
+/// One track queued for batch PhaseIt analysis on the background pool.
+#[derive(Debug, Clone)]
+pub struct BatchTrackSpec {
+    pub id: String,
+    pub uuid: String,
+    pub title: String,
+    pub artist: String,
+    pub audio_path: PathBuf,
+    pub db_folder_path: String,
+    pub old_bpm_x100: Option<i64>,
+    pub old_analysed: i64,
+    pub target_anlz_rel: String,
+    pub target_anlz_abs: PathBuf,
+}
+
+/// PhaseIt work run on the dedicated `rr-phaseit` coordinator thread so it
+/// never blocks Bandcamp/Soulseek searches or downloads.
+pub enum PhaseItJob {
+    DownloadModel {
+        model_path: Option<PathBuf>,
+    },
+    DeckLoad {
+        track_id: String,
+        generation: u64,
+        anlz_path: Option<PathBuf>,
+        audio_path: Option<PathBuf>,
+        length_secs: Option<i64>,
+    },
+    DeckAnalyze {
+        track_id: String,
+        generation: u64,
+        audio_path: PathBuf,
+        mode: crate::phaseit::decoder::DecodeMode,
+        model_path: Option<PathBuf>,
+        threads: usize,
+    },
+    AnalyzeBatch {
+        tracks: Vec<BatchTrackSpec>,
+        mode: crate::phaseit::decoder::DecodeMode,
+        lock: bool,
+        skipped_locked: usize,
+        skipped_no_file: usize,
+        model_path: Option<PathBuf>,
+        threads: usize,
+    },
+}
+
+impl PhaseItJob {
+    pub fn kind(&self) -> JobKind {
+        match self {
+            Self::DeckLoad { .. } => JobKind::DeckLoad,
+            Self::DownloadModel { .. } | Self::DeckAnalyze { .. } | Self::AnalyzeBatch { .. } => {
+                JobKind::Analyze
+            }
+        }
+    }
+}
+
+/// Result of loading a track into the Beat Grid Deck.
+pub struct DeckLoadedPayload {
+    pub track_id: String,
+    pub generation: u64,
+    pub audio_path: Option<PathBuf>,
+    pub duration_sec: f64,
+    pub waveform: Option<crate::phaseit::waveform::Waveform3Band>,
+    pub existing_beats: Vec<crate::phaseit::decoder::DecodedBeat>,
+    pub error: Option<String>,
+}
+
+/// Result of running PhaseIt on the currently loaded Deck track.
+pub struct DeckAnalyzedPayload {
+    pub track_id: String,
+    pub generation: u64,
+    pub result: Result<crate::phaseit::model::AnalysisOutput, String>,
+}
+
+/// Result of running PhaseIt on a batch of library tracks.
+pub struct BatchAnalyzedPayload {
+    pub plans: Vec<crate::phaseit::writeback::TrackAnalysisPlan>,
+    pub failures: Vec<(String, String)>,
+    pub skipped_locked: usize,
+    pub skipped_no_file: usize,
+    pub lock: bool,
 }
 
 /// A download to start. Long-running by nature — a purchased FLAC is tens of
@@ -143,6 +285,32 @@ pub enum Update {
     Probed(Box<(i64, u64, Result<crate::audio::AudioInfo, String>)>),
     /// `(entry_id, generation, result)`.
     Fingerprinted(Box<(i64, u64, Result<crate::transfer::GateOutcome, String>)>),
+    /// PhaseIt batch or model-download progress.
+    AnalyzeProgress {
+        done: usize,
+        total: usize,
+        label: String,
+        downloading: bool,
+    },
+    /// PhaseIt model download finished.
+    ModelDownloaded(Result<PathBuf, String>),
+    /// Beat Grid Deck waveform + existing PQTZ loaded.
+    DeckLoaded(Box<DeckLoadedPayload>),
+    /// Beat Grid Deck PhaseIt analysis finished.
+    DeckAnalyzed(Box<DeckAnalyzedPayload>),
+    /// Batch PhaseIt analysis finished.
+    BatchAnalyzed(Box<BatchAnalyzedPayload>),
+    /// Cover search / download progress.
+    CoverProgress {
+        done: usize,
+        total: usize,
+        label: String,
+        applying: bool,
+    },
+    /// Cover search finished with proposals for visual review.
+    CoverSearched(Box<crate::session::covers::CoverReviewPayload>),
+    /// Selected cover URLs downloaded and ready to apply.
+    CoverDownloaded(Box<CoverDownloadPayload>),
     Failed(String),
 }
 
@@ -159,6 +327,12 @@ impl Update {
                 | Self::Fetched(_)
                 | Self::Probed(_)
                 | Self::Fingerprinted(_)
+                | Self::ModelDownloaded(_)
+                | Self::DeckLoaded(_)
+                | Self::DeckAnalyzed(_)
+                | Self::BatchAnalyzed(_)
+                | Self::CoverSearched(_)
+                | Self::CoverDownloaded(_)
                 | Self::Failed(_)
         )
     }
@@ -170,10 +344,17 @@ impl Update {
             Self::Fetched(_) => Some(JobKind::Fetch),
             Self::Probed(_) => Some(JobKind::Probe),
             Self::Fingerprinted(_) => Some(JobKind::Fingerprint),
+            Self::ModelDownloaded(_) | Self::DeckAnalyzed(_) | Self::BatchAnalyzed(_) => {
+                Some(JobKind::Analyze)
+            }
+            Self::DeckLoaded(_) => Some(JobKind::DeckLoad),
+            Self::CoverSearched(_) | Self::CoverDownloaded(_) => Some(JobKind::Cover),
             // A dead thread ends whatever was in flight; `drain` handles it.
             Self::Failed(_)
             | Self::Started
             | Self::Progress { .. }
+            | Self::AnalyzeProgress { .. }
+            | Self::CoverProgress { .. }
             | Self::Note(_)
             | Self::FetchNote(..) => None,
         }
@@ -187,6 +368,9 @@ pub struct Worker {
     /// reads as a disconnect while downloads hold senders.
     fetch_tx: Sender<Update>,
     fetch_updates: Receiver<Update>,
+    /// Dedicated lazily-spawned PhaseIt analysis coordinator thread.
+    phaseit_jobs: Option<Sender<PhaseItJob>>,
+    phaseit_updates: Option<Receiver<Update>>,
     /// Jobs submitted but not yet finished.
     ///
     /// A count rather than a flag: the thread takes one job at a time off the
@@ -281,6 +465,47 @@ impl Worker {
                                 return;
                             }
                         }
+                        Job::CoverSearch {
+                            tracks,
+                            single_track,
+                            skipped_absent,
+                            skipped_queued,
+                            skipped_has_cover,
+                            truncated,
+                            search_limit,
+                        } => {
+                            let payload = run_cover_search_job(
+                                &reg,
+                                tracks,
+                                single_track,
+                                skipped_absent,
+                                skipped_queued,
+                                skipped_has_cover,
+                                truncated,
+                                search_limit,
+                                &up_tx,
+                            );
+                            if up_tx.send(Update::CoverSearched(Box::new(payload))).is_err() {
+                                return;
+                            }
+                        }
+                        Job::CoverDownload {
+                            local_fixes,
+                            downloads,
+                            file_covers,
+                            timeout_secs,
+                        } => {
+                            let payload = run_cover_download_job(
+                                local_fixes,
+                                downloads,
+                                file_covers,
+                                timeout_secs,
+                                &up_tx,
+                            );
+                            if up_tx.send(Update::CoverDownloaded(Box::new(payload))).is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
             })?;
@@ -291,10 +516,42 @@ impl Worker {
             updates: up_rx,
             fetch_tx,
             fetch_updates,
+            phaseit_jobs: None,
+            phaseit_updates: None,
             outstanding: 0,
             by_kind: HashMap::new(),
             reconfig,
         })
+    }
+
+    /// Submit a PhaseIt or Deck-load job onto the dedicated `rr-phaseit` thread
+    /// (spawned lazily on first use).
+    pub fn submit_phaseit(&mut self, job: PhaseItJob) -> bool {
+        if self.phaseit_jobs.is_none()
+            && self.spawn_phaseit_thread().is_err()
+        {
+            return false;
+        }
+        let kind = job.kind();
+        match self.phaseit_jobs.as_ref().map(|tx| tx.send(job)) {
+            Some(Ok(())) => {
+                self.outstanding += 1;
+                *self.by_kind.entry(kind).or_insert(0) += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn spawn_phaseit_thread(&mut self) -> std::io::Result<()> {
+        let (tx, rx) = channel::<PhaseItJob>();
+        let (up_tx, up_rx) = channel::<Update>();
+        std::thread::Builder::new()
+            .name("rr-phaseit".into())
+            .spawn(move || run_phaseit_worker(rx, up_tx))?;
+        self.phaseit_jobs = Some(tx);
+        self.phaseit_updates = Some(up_rx);
+        Ok(())
     }
 
     /// Rebuilds the backends from these settings before the next job. Jobs
@@ -395,6 +652,36 @@ impl Worker {
             self.count(&u);
             out.push(u);
         }
+        let mut phaseit_batch = Vec::new();
+        let mut phaseit_disconnected = false;
+        if let Some(rx) = &self.phaseit_updates {
+            loop {
+                match rx.try_recv() {
+                    Ok(u) => phaseit_batch.push(u),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        phaseit_disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for u in phaseit_batch {
+            self.count(&u);
+            out.push(u);
+        }
+        if phaseit_disconnected {
+            self.phaseit_jobs = None;
+            self.phaseit_updates = None;
+            let lost = self.outstanding_of(JobKind::Analyze)
+                + self.outstanding_of(JobKind::DeckLoad);
+            for _ in 0..lost {
+                self.outstanding = self.outstanding.saturating_sub(1);
+                out.push(Update::Failed("the PhaseIt worker stopped".into()));
+            }
+            self.by_kind.remove(&JobKind::Analyze);
+            self.by_kind.remove(&JobKind::DeckLoad);
+        }
         loop {
             match self.updates.try_recv() {
                 Ok(u) => {
@@ -404,14 +691,18 @@ impl Worker {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     // Report one failure per lost job, so nothing sits pending
-                    // forever waiting on a thread that has gone. Downloads run
-                    // apart from it and still answer for themselves.
-                    let downloads = self.outstanding_of(JobKind::Fetch);
-                    while self.outstanding > downloads {
+                    // forever waiting on a thread that has gone. Downloads and
+                    // PhaseIt run apart from it and answer for themselves.
+                    let other = self.outstanding_of(JobKind::Fetch)
+                        + self.outstanding_of(JobKind::Analyze)
+                        + self.outstanding_of(JobKind::DeckLoad);
+                    while self.outstanding > other {
                         self.outstanding -= 1;
                         out.push(Update::Failed("the worker thread stopped".into()));
                     }
-                    self.by_kind.retain(|k, _| *k == JobKind::Fetch);
+                    self.by_kind.retain(|k, _| {
+                        matches!(k, JobKind::Fetch | JobKind::Analyze | JobKind::DeckLoad)
+                    });
                     break;
                 }
             }
@@ -434,6 +725,546 @@ impl Worker {
     /// the right call for a read-only thread.
     pub fn shutdown(&mut self) {
         self.jobs = None;
+        self.phaseit_jobs = None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_cover_search_job(
+    reg: &Registry,
+    tracks: Vec<CoverSearchSpec>,
+    single_track: bool,
+    skipped_absent: usize,
+    skipped_queued: usize,
+    skipped_has_cover: usize,
+    truncated: usize,
+    search_limit: usize,
+    up_tx: &Sender<Update>,
+) -> crate::session::covers::CoverReviewPayload {
+    use crate::session::covers::{
+        ART_CAPABLE_BACKENDS, BATCH_MIN_COVER_SCORE, CoverCandidate, CoverProposalItem,
+        CoverReviewPayload, STRONG_COVER_SCORE,
+    };
+    use std::collections::HashSet;
+
+    let total = tracks.len();
+    // 1. Inspect local files for embedded / sidecar covers (free & certain).
+    let mut local_sources: Vec<Option<String>> = Vec::with_capacity(total);
+    let mut query_specs: Vec<QuerySpec> = Vec::new();
+
+    for (i, t) in tracks.iter().enumerate() {
+        let p = std::path::Path::new(&t.path);
+        let local = if !t.has_rekordbox_art {
+            match crate::artwork::has_embedded(p) {
+                Ok(true) => Some("embedded".to_string()),
+                Ok(false) => crate::artwork::sidecar_for(p)
+                    .filter(|s| s.exists())
+                    .map(|_| "sidecar".to_string()),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let need_online = (local.is_none() || single_track) && !t.title.is_empty();
+        if need_online {
+            query_specs.push(QuerySpec {
+                label: format!("{} — {}", t.artist.as_deref().unwrap_or("?"), t.title),
+                src_id: Some(t.content_id.clone()),
+                query: crate::acquire::SearchQuery {
+                    title: t.title.clone(),
+                    artist: t.artist.clone(),
+                    duration_secs: t.duration_secs,
+                    limit: search_limit,
+                    ..Default::default()
+                },
+            });
+        }
+        local_sources.push(local);
+        if total > 1 && i % 8 == 0 {
+            let _ = up_tx.send(Update::CoverProgress {
+                done: 0,
+                total,
+                label: format!("Scanning local files ({}/{total})…", i + 1),
+                applying: false,
+            });
+        }
+    }
+
+    // 2. Search Bandcamp & SoundCloud for tracks needing online cover art.
+    let mut candidates_by_id: HashMap<String, Vec<CoverCandidate>> = HashMap::new();
+    if !query_specs.is_empty() && !reg.is_empty() {
+        let opts = SearchOpts {
+            enrich_top_n: 0,
+            only: ART_CAPABLE_BACKENDS.to_vec(),
+            ..Default::default()
+        };
+        let tx = up_tx.clone();
+        let groups = shop::search_many(reg, &query_specs, &opts, |done, qtotal, label| {
+            let text = if done < qtotal {
+                format!("Searching covers ({}/{qtotal}): {label}", done + 1)
+            } else {
+                format!("Searched {qtotal} track(s).")
+            };
+            let _ = tx.send(Update::CoverProgress {
+                done,
+                total: qtotal,
+                label: text,
+                applying: false,
+            });
+        });
+
+        let min_score = if single_track { 0 } else { BATCH_MIN_COVER_SCORE };
+        for g in groups {
+            let Some(cid) = g.src_id else { continue };
+            let mut ranked: Vec<_> = g
+                .outcome
+                .offers
+                .into_iter()
+                .filter(|r| r.offer.artwork_url.is_some() && r.match_score >= min_score)
+                .collect();
+            ranked.sort_by_key(|b| std::cmp::Reverse(b.match_score));
+
+            let mut seen_urls = HashSet::new();
+            let mut cands = Vec::new();
+            for r in ranked {
+                let backend = r.offer.backend().to_string();
+                let Some(url) = r.offer.artwork_url else { continue };
+                if url.is_empty() || !seen_urls.insert(url.clone()) {
+                    continue;
+                }
+                cands.push(CoverCandidate {
+                    url,
+                    offer_title: r.offer.title,
+                    offer_artist: r.offer.artist,
+                    backend,
+                    score: r.match_score,
+                });
+                if cands.len() >= 6 {
+                    break;
+                }
+            }
+            candidates_by_id.insert(cid, cands);
+        }
+    }
+
+    let mut items = Vec::with_capacity(total);
+    for (t, local_source) in tracks.into_iter().zip(local_sources) {
+        let candidates = candidates_by_id.remove(&t.content_id).unwrap_or_default();
+        let default_selection = if local_source.is_some() {
+            Some(-1)
+        } else if let Some(top) = candidates.first() {
+            if single_track || top.score >= STRONG_COVER_SCORE {
+                Some(0)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // In batch mode, only include tracks that actually have a local fix or at
+        // least one online candidate so the review list stays focused.
+        if !single_track && local_source.is_none() && candidates.is_empty() {
+            continue;
+        }
+        items.push(CoverProposalItem {
+            content_id: t.content_id,
+            uuid: t.uuid,
+            path: t.path,
+            title: t.title,
+            artist: t.artist.unwrap_or_default(),
+            local_source,
+            current_artwork: t.current_artwork,
+            candidates,
+            default_selection,
+        });
+    }
+
+    CoverReviewPayload {
+        tracks: items,
+        skipped_absent,
+        skipped_queued,
+        skipped_has_cover,
+        truncated,
+        single_track,
+        revision: 0,
+    }
+}
+
+fn run_cover_download_job(
+    local_fixes: Vec<crate::import::ArtworkFix>,
+    downloads: Vec<CoverDownloadItem>,
+    mut ready_covers: Vec<crate::import::SourceCover>,
+    timeout_secs: u64,
+    up_tx: &Sender<Update>,
+) -> CoverDownloadPayload {
+    let total = downloads.len();
+    let mut failed = Vec::new();
+    let scratch = match crate::paths::scratch_root() {
+        Ok(dir) => dir,
+        Err(e) => {
+            failed.push(e.to_string());
+            return CoverDownloadPayload {
+                local_fixes,
+                ready_covers,
+                failed,
+            };
+        }
+    };
+
+    for (i, item) in downloads.into_iter().enumerate() {
+        let _ = up_tx.send(Update::CoverProgress {
+            done: i,
+            total,
+            label: format!("Downloading cover {}/{total}: {}", i + 1, item.title),
+            applying: true,
+        });
+        let dest = scratch.join(format!("cover-ui-{}.jpg", item.content_id));
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        match crate::acquire::download_cover(&item.url, &dest, deadline) {
+            Ok(()) => {
+                ready_covers.push(crate::import::SourceCover {
+                    content_id: item.content_id,
+                    uuid: item.uuid,
+                    audio: item.audio,
+                    image: dest,
+                });
+            }
+            Err(e) => failed.push(format!("{}: {e}", item.title)),
+        }
+    }
+
+    CoverDownloadPayload {
+        local_fixes,
+        ready_covers,
+        failed,
+    }
+}
+
+fn run_phaseit_worker(rx: Receiver<PhaseItJob>, up_tx: Sender<Update>) {
+    use crate::anlz::AnlzFile;
+    use crate::phaseit::decoder::DecodedBeat;
+    use crate::phaseit::model::{
+        PhaseItEngine, batch_thread_split, ensure_model_with_progress, resolve_threads,
+    };
+    use crate::phaseit::waveform::load_or_compute_waveform;
+    use crate::phaseit::writeback::TrackAnalysisPlan;
+
+    let mut cached: Option<(PathBuf, usize, PhaseItEngine)> = None;
+
+    let ensure_with_updates = |explicit: Option<&std::path::Path>, tx: &Sender<Update>| {
+        let mut last_pct = 999usize;
+        ensure_model_with_progress(explicit, |written, total| {
+            let pct = total
+                .filter(|&t| t > 0)
+                .map(|t| ((written * 100) / t) as usize)
+                .unwrap_or(0);
+            if pct != last_pct {
+                last_pct = pct;
+                let mb = written as f64 / (1024.0 * 1024.0);
+                let label = match total {
+                    Some(t) => format!(
+                        "Downloading PhaseIt v1.0.0 ({mb:.1} / {:.1} MB)",
+                        t as f64 / (1024.0 * 1024.0)
+                    ),
+                    None => format!("Downloading PhaseIt v1.0.0 ({mb:.1} MB)"),
+                };
+                let _ = tx.send(Update::AnalyzeProgress {
+                    done: pct,
+                    total: 100,
+                    label,
+                    downloading: true,
+                });
+            }
+        })
+    };
+
+    while let Ok(job) = rx.recv() {
+        match job {
+            PhaseItJob::DownloadModel { model_path } => {
+                let res = ensure_with_updates(model_path.as_deref(), &up_tx)
+                    .map_err(|e| e.to_string());
+                if up_tx.send(Update::ModelDownloaded(res)).is_err() {
+                    return;
+                }
+            }
+            PhaseItJob::DeckLoad {
+                track_id,
+                generation,
+                anlz_path,
+                audio_path,
+                length_secs,
+            } => {
+                let existing_beats: Vec<DecodedBeat> = anlz_path
+                    .as_deref()
+                    .and_then(|p| AnlzFile::open(p).ok())
+                    .and_then(|a| a.beat_grid().ok().flatten())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|b| DecodedBeat {
+                        beat_number: b.beat_number,
+                        tempo_x100: b.tempo_x100,
+                        time_ms: b.time_ms,
+                        time_sec: b.time_ms as f64 / 1000.0,
+                    })
+                    .collect();
+
+                let (waveform, duration_sec, error) = match load_or_compute_waveform(
+                    anlz_path.as_deref(),
+                    audio_path.as_deref(),
+                    length_secs,
+                ) {
+                    Ok(wf) => {
+                        let dur = wf.duration_sec;
+                        (Some(wf), dur, None)
+                    }
+                    Err(e) => (None, length_secs.unwrap_or(0) as f64, Some(e.to_string())),
+                };
+
+                let payload = DeckLoadedPayload {
+                    track_id,
+                    generation,
+                    audio_path,
+                    duration_sec,
+                    waveform,
+                    existing_beats,
+                    error,
+                };
+                if up_tx.send(Update::DeckLoaded(Box::new(payload))).is_err() {
+                    return;
+                }
+            }
+            PhaseItJob::DeckAnalyze {
+                track_id,
+                generation,
+                audio_path,
+                mode,
+                model_path,
+                threads,
+            } => {
+                let intra = resolve_threads(threads);
+                let result = ensure_with_updates(model_path.as_deref(), &up_tx).and_then(|mp| {
+                    let reuse = cached
+                        .as_ref()
+                        .is_some_and(|(p, t, _)| *p == mp && *t == intra);
+                    if !reuse {
+                        cached = Some((mp.clone(), intra, PhaseItEngine::load_with_threads(&mp, false, intra)?));
+                    }
+                    cached.as_mut().unwrap().2.analyze_file(&audio_path, mode)
+                });
+                let payload = DeckAnalyzedPayload {
+                    track_id,
+                    generation,
+                    result: result.map_err(|e| e.to_string()),
+                };
+                if up_tx.send(Update::DeckAnalyzed(Box::new(payload))).is_err() {
+                    return;
+                }
+            }
+            PhaseItJob::AnalyzeBatch {
+                tracks,
+                mode,
+                lock,
+                skipped_locked,
+                skipped_no_file,
+                model_path,
+                threads,
+            } => {
+                let total = tracks.len();
+                let budget = resolve_threads(threads);
+                let (workers, intra) = batch_thread_split(budget, total);
+
+                let model_res = ensure_with_updates(model_path.as_deref(), &up_tx);
+                let mp = match model_res {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let failures = tracks
+                            .iter()
+                            .map(|t| (t.id.clone(), e.to_string()))
+                            .collect();
+                        let _ = up_tx.send(Update::BatchAnalyzed(Box::new(BatchAnalyzedPayload {
+                            plans: Vec::new(),
+                            failures,
+                            skipped_locked,
+                            skipped_no_file,
+                            lock,
+                        })));
+                        continue;
+                    }
+                };
+
+                let build_plan = |spec: &BatchTrackSpec,
+                                  out: crate::phaseit::model::AnalysisOutput|
+                 -> Result<TrackAnalysisPlan, String> {
+                    if out.grid.beats.is_empty() {
+                        return Err("PhaseIt produced 0 beats".into());
+                    }
+                    let anlz_exists = spec.target_anlz_abs.exists();
+                    let mut new_analysed = spec.old_analysed | 0x01;
+                    if lock {
+                        new_analysed |= 0x80;
+                    }
+                    let pqtz_beats = out.grid.to_pqtz_beats();
+                    let new_bpm = out.grid.median_bpm;
+                    let new_bpm_x100 = out.grid.median_bpm_x100();
+                    Ok(TrackAnalysisPlan {
+                        track_id: spec.id.clone(),
+                        uuid: spec.uuid.clone(),
+                        title: spec.title.clone(),
+                        artist: spec.artist.clone(),
+                        audio_path: spec.audio_path.display().to_string(),
+                        old_bpm: spec.old_bpm_x100.map(|v| v as f64 / 100.0),
+                        new_bpm,
+                        new_bpm_x100,
+                        regime: out.grid.regime.clone(),
+                        dominant_meter: out.grid.dominant_meter,
+                        num_beats: pqtz_beats.len(),
+                        anchors_sec: out.grid.anchors_sec.clone(),
+                        target_anlz_rel: spec.target_anlz_rel.clone(),
+                        target_anlz_abs: spec.target_anlz_abs.clone(),
+                        anlz_exists,
+                        old_analysed: spec.old_analysed,
+                        new_analysed,
+                        db_folder_path: spec.db_folder_path.clone(),
+                        pqtz_beats,
+                        grid: out.grid,
+                    })
+                };
+
+                let mut slots: Vec<Option<Result<TrackAnalysisPlan, (String, String)>>> =
+                    (0..total).map(|_| None).collect();
+
+                if workers <= 1 {
+                    let reuse = cached
+                        .as_ref()
+                        .is_some_and(|(p, t, _)| *p == mp && *t == intra);
+                    if !reuse {
+                        match PhaseItEngine::load_with_threads(&mp, false, intra) {
+                            Ok(eng) => cached = Some((mp.clone(), intra, eng)),
+                            Err(e) => {
+                                let failures = tracks
+                                    .iter()
+                                    .map(|t| (t.id.clone(), e.to_string()))
+                                    .collect();
+                                let _ = up_tx.send(Update::BatchAnalyzed(Box::new(
+                                    BatchAnalyzedPayload {
+                                        plans: Vec::new(),
+                                        failures,
+                                        skipped_locked,
+                                        skipped_no_file,
+                                        lock,
+                                    },
+                                )));
+                                continue;
+                            }
+                        }
+                    }
+                    let engine = &mut cached.as_mut().unwrap().2;
+                    for (idx, spec) in tracks.iter().enumerate() {
+                        let _ = up_tx.send(Update::AnalyzeProgress {
+                            done: idx,
+                            total,
+                            label: format!("{} — {}", spec.artist, spec.title),
+                            downloading: false,
+                        });
+                        let res = engine
+                            .analyze_file(&spec.audio_path, mode)
+                            .map_err(|e| e.to_string())
+                            .and_then(|o| build_plan(spec, o))
+                            .map_err(|e| (spec.id.clone(), e));
+                        slots[idx] = Some(res);
+                    }
+                } else {
+                    // Drop cached single-track engine briefly while parallel pool runs so RAM stays lean.
+                    cached = None;
+                    let next_idx = Mutex::new(0usize);
+                    let completed = Mutex::new(0usize);
+                    let results = Mutex::new(slots);
+                    let mp_ref = &mp;
+                    let tracks_ref = &tracks;
+                    let up_ref = &up_tx;
+
+                    std::thread::scope(|scope| {
+                        for _ in 0..workers {
+                            scope.spawn(|| {
+                                let mut engine =
+                                    match PhaseItEngine::load_with_threads(mp_ref, false, intra) {
+                                        Ok(e) => e,
+                                        Err(err) => {
+                                            let msg = err.to_string();
+                                            loop {
+                                                let idx = {
+                                                    let mut g = next_idx.lock().unwrap();
+                                                    let cur = *g;
+                                                    if cur >= total {
+                                                        return;
+                                                    }
+                                                    *g += 1;
+                                                    cur
+                                                };
+                                                let spec = &tracks_ref[idx];
+                                                results.lock().unwrap()[idx] =
+                                                    Some(Err((spec.id.clone(), msg.clone())));
+                                            }
+                                        }
+                                    };
+                                loop {
+                                    let idx = {
+                                        let mut g = next_idx.lock().unwrap();
+                                        let cur = *g;
+                                        if cur >= total {
+                                            return;
+                                        }
+                                        *g += 1;
+                                        cur
+                                    };
+                                    let spec = &tracks_ref[idx];
+                                    let res = engine
+                                        .analyze_file(&spec.audio_path, mode)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|o| build_plan(spec, o))
+                                        .map_err(|e| (spec.id.clone(), e));
+                                    results.lock().unwrap()[idx] = Some(res);
+                                    let done_now = {
+                                        let mut c = completed.lock().unwrap();
+                                        *c += 1;
+                                        *c
+                                    };
+                                    let _ = up_ref.send(Update::AnalyzeProgress {
+                                        done: done_now,
+                                        total,
+                                        label: format!("{} — {}", spec.artist, spec.title),
+                                        downloading: false,
+                                    });
+                                }
+                            });
+                        }
+                    });
+                    slots = results.into_inner().unwrap();
+                }
+
+                let mut plans = Vec::new();
+                let mut failures = Vec::new();
+                for item in slots.into_iter().flatten() {
+                    match item {
+                        Ok(p) => plans.push(p),
+                        Err(f) => failures.push(f),
+                    }
+                }
+                if up_tx
+                    .send(Update::BatchAnalyzed(Box::new(BatchAnalyzedPayload {
+                        plans,
+                        failures,
+                        skipped_locked,
+                        skipped_no_file,
+                        lock,
+                    })))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
     }
 }
 

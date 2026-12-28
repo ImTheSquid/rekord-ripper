@@ -192,6 +192,8 @@ struct CollectionCount: Identifiable, Equatable {
 struct PlaylistNode: Identifiable, Hashable {
     let id: String
     let name: String
+    /// `nil` at the top level, otherwise the enclosing folder's id.
+    let parent: String?
     let folder: Bool
     let smart: Bool
     /// nil for a playlist, so an outline shows no disclosure triangle.
@@ -209,8 +211,14 @@ struct PlaylistNode: Identifiable, Hashable {
         }
         func build(_ parent: String) -> [PlaylistNode] {
             (byParent[parent] ?? []).map { id, name, folder, smart in
-                PlaylistNode(id: id, name: name, folder: folder, smart: smart,
-                             children: folder ? build(id) : nil)
+                PlaylistNode(
+                    id: id,
+                    name: name,
+                    parent: parent.isEmpty ? nil : parent,
+                    folder: folder,
+                    smart: smart,
+                    children: folder ? build(id) : nil
+                )
             }
         }
         // Top-level nodes report an empty parent.
@@ -289,6 +297,12 @@ struct CueMark: Equatable {
     /// 0 for a memory cue, otherwise a hot cue slot.
     let kind: Int64
 
+    init(ms: Int64, endMs: Int64?, kind: Int64) {
+        self.ms = ms
+        self.endMs = endMs
+        self.kind = kind
+    }
+
     init(_ v: CueMarkViewRef) {
         ms = v.ms()
         let end = v.end_ms()
@@ -297,6 +311,36 @@ struct CueMark: Equatable {
     }
 
     var hot: Bool { kind != 0 }
+
+    /// Exact Rekordbox 7 "Colorful" palette for Hot Cues A–H (slots 1..=8),
+    /// classic red for Memory Cues (`kind == 0`), and orange for Loops.
+    static func rekordboxColor(kind: Int64, isLoop: Bool = false) -> Color {
+        if isLoop { return Color(red: 1.0, green: 0.58, blue: 0.12) }
+        switch kind {
+        case 1: return Color(red: 235 / 255, green: 75 / 255, blue: 113 / 255)  // A #EB4B71
+        case 2: return Color(red: 98 / 255, green: 170 / 255, blue: 215 / 255)  // B #62AAD7
+        case 3: return Color(red: 140 / 255, green: 191 / 255, blue: 82 / 255)  // C #8CBF52
+        case 4: return Color(red: 162 / 255, green: 116 / 255, blue: 247 / 255) // D #A274F7
+        case 5: return Color(red: 104 / 255, green: 207 / 255, blue: 120 / 255) // E #68CF78
+        case 6: return Color(red: 209 / 255, green: 107 / 255, blue: 50 / 255)  // F #D16B32
+        case 7: return Color(red: 58 / 255, green: 89 / 255, blue: 246 / 255)   // G #3A59F6
+        case 8: return Color(red: 192 / 255, green: 176 / 255, blue: 57 / 255)  // H #C0B039
+        default: return Color(red: 1.0, green: 0.24, blue: 0.20)                // Memory cue red
+        }
+    }
+
+    /// High-contrast foreground (black on bright Rekordbox pads, white on deep blue/red).
+    static func rekordboxForeground(kind: Int64, isLoop: Bool = false) -> Color {
+        if isLoop { return .black.opacity(0.88) }
+        switch kind {
+        case 1, 2, 3, 4, 5, 6, 8: return .black.opacity(0.88)
+        default: return .white
+        }
+    }
+
+    var displayColor: Color {
+        Self.rekordboxColor(kind: kind, isLoop: endMs != nil)
+    }
 }
 
 /// What the inspector shows about one track beyond its row.
@@ -499,7 +543,7 @@ struct PlanReview: Identifiable, Equatable {
 }
 
 struct Confirmation: Equatable, Identifiable {
-    enum Kind: UInt8 { case transfer = 1, importRows, forceApply, clearQueue }
+    enum Kind: UInt8 { case transfer = 1, importRows, forceApply, clearQueue, analyze }
     struct Line: Equatable, Hashable {
         let tone: Tone
         let text: String
@@ -511,6 +555,8 @@ struct Confirmation: Equatable, Identifiable {
     let lines: [Line]
     /// For a transfer or force-apply: what each track would become.
     var plans: [PlanReview] = []
+    /// For a PhaseIt batch analysis: per-track before/after beat-grid summaries.
+    var analyzeReviews: [AnalyzeReview] = []
 
     var id: Kind { kind }
     var isDestructive: Bool { kind == .forceApply || kind == .clearQueue }
@@ -521,8 +567,330 @@ struct Confirmation: Equatable, Identifiable {
         case .importRows: "Review import"
         case .forceApply: "Review unverified transfer"
         case .clearQueue: "Clear queue"
+        case .analyze: "Review beat grids"
         }
     }
+}
+
+enum PhaseItMode: UInt8, CaseIterable, Identifiable, Hashable {
+    case auto = 0
+    case constant = 1
+    case elastic = 2
+
+    var id: UInt8 { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: "Auto"
+        case .constant: "Constant"
+        case .elastic: "Elastic"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .auto: "Auto (Constant / Piecewise / Elastic)"
+        case .constant: "Constant BPM"
+        case .elastic: "Elastic (Dynamic PLL)"
+        }
+    }
+}
+
+enum GridEditScope: String, CaseIterable, Identifiable, Hashable {
+    case wholeTrack = "whole_track"
+    case fromPosition = "from_position"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .wholeTrack: "Whole Track"
+        case .fromPosition: "From Here"
+        }
+    }
+}
+
+struct DecodedBeat: Codable, Equatable, Hashable, Sendable {
+    let beatNumber: UInt16
+    let tempoX100: UInt16
+    let timeMs: UInt32
+    let timeSec: Double
+
+    enum CodingKeys: String, CodingKey {
+        case beatNumber = "beat_number"
+        case tempoX100 = "tempo_x100"
+        case timeMs = "time_ms"
+        case timeSec = "time_sec"
+    }
+
+    var bpm: Double { Double(tempoX100) / 100.0 }
+}
+
+struct DecodedGridPayload: Codable, Equatable, Sendable {
+    let beats: [DecodedBeat]
+    let regime: String
+    let anchorsSec: [Double]
+    let medianBpm: Double
+    let dominantMeter: UInt16
+
+    enum CodingKeys: String, CodingKey {
+        case beats
+        case regime
+        case anchorsSec = "anchors_sec"
+        case medianBpm = "median_bpm"
+        case dominantMeter = "dominant_meter"
+    }
+}
+
+struct AnalyzeStatus: Equatable {
+    enum Kind: UInt8 { case idle, downloading, running, failed }
+    var kind = Kind.idle
+    var text = ""
+    var done: UInt32 = 0
+    var total: UInt32 = 0
+
+    init() {}
+
+    init(_ s: AnalyzeStatusFfi) {
+        kind = Kind(rawValue: s.kind) ?? .idle
+        text = s.text.toString()
+        done = s.done
+        total = s.total
+    }
+
+    var busy: Bool { kind == .downloading || kind == .running }
+}
+
+struct PhaseItModelStatus: Equatable {
+    var cached = false
+    var sizeBytes: UInt64 = 0
+    var path = ""
+    var version = "v1.0.0"
+    var availableCores: UInt32 = 4
+    var defaultCores: UInt32 = 2
+
+    init() {}
+
+    init(_ s: PhaseItModelStatusFfi) {
+        cached = s.cached
+        sizeBytes = s.size_bytes
+        path = s.path.toString()
+        version = s.version.toString()
+        availableCores = s.available_cores
+        defaultCores = s.default_cores
+    }
+
+    var sizeText: String {
+        guard sizeBytes > 0 else { return "" }
+        return String(format: "%.1f MB", Double(sizeBytes) / (1024.0 * 1024.0))
+    }
+}
+
+struct AnalyzeReview: Identifiable, Equatable {
+    let trackId: String
+    let title: String
+    let artist: String
+    let oldBpm: Double?
+    let newBpm: Double
+    let regime: String
+    let dominantMeter: UInt16
+    let numBeats: UInt32
+    let anchorCount: UInt32
+    let anlzExists: Bool
+    let willLock: Bool
+
+    var id: String { trackId }
+
+    init(_ v: AnalyzeReviewViewRef) {
+        trackId = v.track_id().toString()
+        title = v.title().toString()
+        artist = v.artist().toString()
+        let old = v.old_bpm()
+        oldBpm = old > 0 ? old : nil
+        newBpm = v.new_bpm()
+        regime = v.regime().toString()
+        dominantMeter = v.dominant_meter()
+        numBeats = v.num_beats()
+        anchorCount = v.anchor_count()
+        anlzExists = v.anlz_exists()
+        willLock = v.will_lock()
+    }
+}
+
+struct EditableCue: Codable, Equatable, Identifiable, Sendable {
+    /// `0` = Memory Cue, `1..=8` = Hot Cue A..H.
+    var kind: Int64
+    var inMsec: Int64
+    var outMsec: Int64?
+    var color: Int64?
+    var comment: String?
+
+    var id: String { "\(kind)-\(inMsec)-\(outMsec ?? -1)" }
+    var isHot: Bool { kind >= 1 && kind <= 8 }
+    var timeSec: Double { Double(inMsec) / 1000.0 }
+    var isLoop: Bool { (outMsec ?? -1) > inMsec }
+
+    var slotLetter: String? {
+        guard kind >= 1 && kind <= 8 else { return nil }
+        return String(UnicodeScalar(UInt8(64 + kind)))
+    }
+
+    var asCueMark: CueMark {
+        CueMark(ms: inMsec, endMs: outMsec, kind: kind)
+    }
+
+    var displayColor: Color {
+        CueMark.rekordboxColor(kind: kind, isLoop: isLoop)
+    }
+
+    var badgeForeground: Color {
+        CueMark.rekordboxForeground(kind: kind, isLoop: isLoop)
+    }
+
+    var formattedTime: String {
+        let s = max(0, Double(inMsec) / 1000.0)
+        let mins = Int(s) / 60
+        let rem = s - Double(mins * 60)
+        return String(format: "%d:%04.1f", mins, rem)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case inMsec = "in_msec"
+        case outMsec = "out_msec"
+        case color
+        case comment
+    }
+}
+
+struct DeckSnapshot: Equatable {
+    var revision: UInt64 = 0
+    var generation: UInt64 = 0
+    var trackId: String = ""
+    var audioPath: String = ""
+    var durationSec: Double = 0
+    var waveformFPS: Double = 150.0
+    var detailRGB: [UInt8] = []
+    var overviewRGB: [UInt8] = []
+    var existingBeats: [DecodedBeat] = []
+    var existingCues: [EditableCue] = []
+    var stagedGrid: DecodedGridPayload?
+    var loading = false
+    var phaseItBusy = false
+    var error = ""
+
+    init() {}
+
+    init(_ v: DeckSnapshotView) {
+        revision = v.revision()
+        generation = v.generation()
+        trackId = v.track_id().toString()
+        audioPath = v.audio_path().toString()
+        durationSec = v.duration_sec()
+        waveformFPS = Double(v.waveform_fps())
+        detailRGB = Array(v.detail_rgb())
+        overviewRGB = Array(v.overview_rgb())
+        let existingStr = v.existing_beats_json().toString()
+        if let data = existingStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([DecodedBeat].self, from: data) {
+            existingBeats = decoded
+        }
+        let cuesStr = v.existing_cues_json().toString()
+        if let data = cuesStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([EditableCue].self, from: data) {
+            existingCues = decoded
+        }
+        let stagedStr = v.staged_grid_json().toString()
+        if !stagedStr.isEmpty,
+           let data = stagedStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(DecodedGridPayload.self, from: data) {
+            stagedGrid = decoded
+        }
+        loading = v.loading()
+        phaseItBusy = v.phaseit_busy()
+        error = v.error().toString()
+    }
+}
+
+struct CoverCandidate: Codable, Equatable, Identifiable, Sendable {
+    let url: String
+    let offerTitle: String
+    let offerArtist: String
+    let backend: String
+    let score: UInt8
+
+    var id: String { url }
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case offerTitle = "offer_title"
+        case offerArtist = "offer_artist"
+        case backend
+        case score
+    }
+}
+
+struct CoverProposalItem: Codable, Equatable, Identifiable, Sendable {
+    let contentId: String
+    let uuid: String
+    let path: String
+    let title: String
+    let artist: String
+    let localSource: String?
+    let currentArtwork: String?
+    let candidates: [CoverCandidate]
+    let defaultSelection: Int?
+
+    var id: String { contentId }
+
+    enum CodingKeys: String, CodingKey {
+        case contentId = "content_id"
+        case uuid
+        case path
+        case title
+        case artist
+        case localSource = "local_source"
+        case currentArtwork = "current_artwork"
+        case candidates
+        case defaultSelection = "default_selection"
+    }
+}
+
+struct CoverReviewPayload: Codable, Equatable, Identifiable, Sendable {
+    let tracks: [CoverProposalItem]
+    let skippedAbsent: Int
+    let skippedQueued: Int
+    let skippedHasCover: Int
+    let truncated: Int
+    let singleTrack: Bool
+    let revision: UInt64
+
+    var id: UInt64 { revision }
+
+    enum CodingKeys: String, CodingKey {
+        case tracks
+        case skippedAbsent = "skipped_absent"
+        case skippedQueued = "skipped_queued"
+        case skippedHasCover = "skipped_has_cover"
+        case truncated
+        case singleTrack = "single_track"
+        case revision
+    }
+}
+
+struct CoverStatus: Codable, Equatable, Sendable {
+    var kind: String = "idle"
+    var text: String = ""
+    var done: Int = 0
+    var total: Int = 0
+
+    var busy: Bool { kind == "searching" || kind == "applying" }
+}
+
+struct CoverSelectionInput: Encodable, Sendable {
+    let content_id: String
+    let kind: String
+    let value: String
 }
 
 /// Where a track has got to in finding and fitting a better copy.
@@ -553,21 +921,38 @@ enum Upgrade: Equatable {
     }
 }
 
-/// What can be dropped on a track row.
+/// What can be dropped on a track row or sidebar playlist.
 enum TrackDrop: Transferable {
     case track(Track.ID)
     case file(URL)
+    case playlist(String)
 
     /// Marks a dragged track id, so dropped text is not taken for one.
     static let prefix = "rekord-ripper-track:"
+    /// Marks a dragged sidebar playlist/folder id.
+    static let playlistPrefix = "rekord-ripper-playlist:"
 
     struct NotATrack: Error {}
 
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation(importing: { (url: URL) in TrackDrop.file(url) })
-        ProxyRepresentation(importing: { (text: String) in
-            guard text.hasPrefix(prefix) else { throw NotATrack() }
-            return TrackDrop.track(String(text.dropFirst(prefix.count)))
-        })
+        ProxyRepresentation(
+            exporting: { item in
+                switch item {
+                case let .track(id): Self.prefix + id
+                case let .playlist(id): Self.playlistPrefix + id
+                case let .file(url): url.path
+                }
+            },
+            importing: { (text: String) in
+                if text.hasPrefix(prefix) {
+                    return TrackDrop.track(String(text.dropFirst(prefix.count)))
+                }
+                if text.hasPrefix(playlistPrefix) {
+                    return TrackDrop.playlist(String(text.dropFirst(playlistPrefix.count)))
+                }
+                throw NotATrack()
+            }
+        )
     }
 }

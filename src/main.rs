@@ -5,10 +5,12 @@ use clap::{Parser, Subcommand};
 
 use rekord_ripper::acquire;
 use rekord_ripper::analysis::{self, CopyOpts};
+use rekord_ripper::anlz::{self, ExportGridsOpts};
 use rekord_ripper::config::{Config, Credentials};
 use rekord_ripper::db::{self, MasterDb, SafetyOpts};
 use rekord_ripper::dump;
 use rekord_ripper::paths;
+use rekord_ripper::phaseit;
 use rekord_ripper::query;
 use rekord_ripper::tui;
 
@@ -465,6 +467,86 @@ enum Cmd {
         secs: Option<u32>,
     },
 
+    /// Analyze tracks with PhaseIt v1.0 (whole-song metrical phase-field beat
+    /// grid model) and optionally write Rekordbox PQTZ beat grids back to
+    /// `ANLZ0000.DAT` and `master.db`. Default = dry-run.
+    ///
+    /// Pass `--file <AUDIO>` to analyze a standalone file without touching
+    /// Rekordbox, or pass a library track ID / search query (same syntax as
+    /// `dump`). Already-locked tracks (`Analysed & 0x80 != 0`) are skipped by
+    /// default unless `--include-locked` is passed.
+    Analyze {
+        /// Track ID or library search query (same syntax as `dump`).
+        #[arg(conflicts_with = "file")]
+        query: Vec<String>,
+        /// Analyze a standalone audio file directly (does not open master.db).
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["query", "apply", "lock", "include_locked", "limit"])]
+        file: Option<PathBuf>,
+        /// Optional path to write full JSON output (beats + metadata).
+        #[arg(short, long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Beat-grid decoding mode: auto, constant, or elastic.
+        #[arg(long, value_enum, default_value_t = phaseit::decoder::DecodeMode::Auto)]
+        mode: phaseit::decoder::DecodeMode,
+        /// Explicit path to a PhaseIt ONNX model (defaults to auto-cached PhaseIt v1.0.0).
+        #[arg(long, value_name = "PATH")]
+        model: Option<PathBuf>,
+        /// Use Apple CoreML execution provider on macOS (default uses multi-threaded CPU).
+        #[arg(long)]
+        coreml: bool,
+        /// CPU core budget (`0` = half available cores).
+        #[arg(short = 'j', long, value_name = "N")]
+        threads: Option<usize>,
+        /// Actually write PQTZ beat grids to ANLZ0000.DAT and master.db.
+        #[arg(long)]
+        apply: bool,
+        /// Skip the confirmation prompt when applying.
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Set bit 7 (0x80) of djmdContent.Analysed after writing so Rekordbox
+        /// won't overwrite your PhaseIt grid.
+        #[arg(long)]
+        lock: bool,
+        /// Allow overwriting tracks that already have the Rekordbox lock bit set.
+        #[arg(long)]
+        include_locked: bool,
+        /// Maximum number of library tracks to analyze.
+        #[arg(short, long, value_name = "N")]
+        limit: Option<usize>,
+        /// Extra Cloud Library Sync root(s) used to resolve `/contents_*` paths
+        /// (repeatable; Rekordbox's configured Dropbox sync folder is checked automatically).
+        #[arg(long = "cloud-root", value_name = "DIR")]
+        cloud_roots: Vec<PathBuf>,
+        /// Print machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Export Rekordbox PQTZ beat grids and djmdCue markers as JSONL for ML
+    /// training (read-only). Defaults to locked tracks (`Analysed & 0x80 != 0`)
+    /// with present local audio files.
+    ExportGrids {
+        /// Destination JSONL path (defaults to stdout when omitted or `-`).
+        #[arg(short, long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Include unlocked tracks as well as locked tracks.
+        #[arg(long)]
+        include_unlocked: bool,
+        /// Optional search filter using the same query language as `dump`.
+        #[arg(short, long, value_name = "QUERY")]
+        query: Option<String>,
+        /// Maximum number of tracks to export.
+        #[arg(short, long, value_name = "N")]
+        limit: Option<usize>,
+        /// Source identifier stored on each exported row (e.g. `rekordbox:jack`).
+        #[arg(long, default_value = "rekordbox")]
+        source: String,
+        /// Optional Dropbox / Rekordbox Cloud Sync root(s) used to resolve
+        /// `/contents_*` paths (repeatable).
+        #[arg(long = "cloud-root", value_name = "DIR")]
+        cloud_roots: Vec<PathBuf>,
+    },
+
     /// Report enabled acquisition backends, credential status, and required tools.
     Backends,
 
@@ -759,6 +841,73 @@ fn main() -> Result<()> {
                     strict,
                 },
             )?
+        }
+        Cmd::Analyze {
+            query,
+            file,
+            out,
+            mode,
+            model,
+            coreml,
+            threads,
+            apply,
+            yes,
+            lock,
+            include_locked,
+            limit,
+            cloud_roots,
+            json,
+        } => run_analyze(
+            db.as_mut(),
+            safety,
+            AnalyzeArgs {
+                query,
+                file,
+                out,
+                mode,
+                model,
+                coreml,
+                threads,
+                apply,
+                yes,
+                lock,
+                include_locked,
+                limit,
+                cloud_roots,
+                json,
+            },
+        )?,
+        Cmd::ExportGrids {
+            out,
+            include_unlocked,
+            query,
+            limit,
+            source,
+            cloud_roots,
+        } => {
+            let summary = anlz::export_grids(
+                db.as_ref().expect("export-grids needs the db"),
+                &ExportGridsOpts {
+                    out,
+                    query,
+                    locked_only: !include_unlocked,
+                    limit,
+                    source_label: source,
+                    cloud_roots,
+                },
+            )?;
+            eprintln!(
+                "exported {} tracks ({} constant BPM, {} dynamic, {} with cues) — skipped: {} unlocked, {} no local file, {} no ANLZ, {} no PQTZ, {} parse error",
+                summary.exported,
+                summary.constant_bpm,
+                summary.dynamic_bpm,
+                summary.with_cues,
+                summary.skipped_unlocked,
+                summary.skipped_no_local_file,
+                summary.skipped_no_anlz,
+                summary.skipped_no_pqtz,
+                summary.skipped_parse_error,
+            );
         }
         Cmd::Dump { query, limit } => {
             let query = query::join_argv(&query);
@@ -2296,6 +2445,244 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
     }
 }
 
+struct AnalyzeArgs {
+    query: Vec<String>,
+    file: Option<PathBuf>,
+    out: Option<PathBuf>,
+    mode: phaseit::decoder::DecodeMode,
+    model: Option<PathBuf>,
+    coreml: bool,
+    threads: Option<usize>,
+    apply: bool,
+    yes: bool,
+    lock: bool,
+    include_locked: bool,
+    limit: Option<usize>,
+    cloud_roots: Vec<PathBuf>,
+    json: bool,
+}
+
+fn run_analyze(db: Option<&mut MasterDb>, safety: SafetyOpts, args: AnalyzeArgs) -> Result<()> {
+    use std::time::Instant;
+    use owo_colors::OwoColorize;
+    use phaseit::model::{PhaseItEngine, ensure_model};
+    use phaseit::writeback::{SelectOpts, apply_plans, plan_track, select_tracks};
+
+    // Standalone audio-file mode (no master.db needed).
+    if let Some(audio_path) = &args.file {
+        if !audio_path.exists() {
+            anyhow::bail!("audio file not found: {}", audio_path.display());
+        }
+        let model_path = ensure_model(args.model.as_deref())?;
+        let intra = phaseit::model::resolve_threads(args.threads.unwrap_or(0));
+        let mut engine = PhaseItEngine::load_with_threads(&model_path, args.coreml, intra)?;
+
+        let t0 = Instant::now();
+        let output = engine.analyze_file(audio_path, args.mode)?;
+        let elapsed = t0.elapsed().as_secs_f64();
+
+        if let Some(out_path) = &args.out {
+            if let Some(parent) = out_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(out_path, serde_json::to_string_pretty(&output)?)?;
+            eprintln!("wrote analysis JSON to {}", out_path.display());
+        }
+
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&output)?);
+        } else {
+            let g = &output.grid;
+            println!(
+                "{} {}",
+                "phaseit".cyan().bold(),
+                audio_path.display()
+            );
+            println!("  {:<12} {:.2} BPM", "BPM".dimmed(), g.median_bpm);
+            println!("  {:<12} {}", "Regime".dimmed(), g.regime);
+            println!("  {:<12} {}/4", "Meter".dimmed(), g.dominant_meter);
+            println!("  {:<12} {}", "Beats".dimmed(), g.beats.len());
+            if !g.anchors_sec.is_empty() {
+                let anchors: Vec<String> = g
+                    .anchors_sec
+                    .iter()
+                    .map(|a| format!("{a:.2}s"))
+                    .collect();
+                println!("  {:<12} {}", "Anchors".dimmed(), anchors.join(", "));
+            }
+            println!(
+                "  {:<12} {:.1}s ({:.2}s elapsed)",
+                "Duration".dimmed(),
+                output.duration_sec,
+                elapsed
+            );
+            if !g.beats.is_empty() {
+                println!("  {}", "First beats:".dimmed());
+                for b in g.beats.iter().take(8) {
+                    let marker = if b.beat_number == 1 { " [bar 1]" } else { "" };
+                    println!(
+                        "    {:>7.3}s  beat {}  {:>6.2} BPM{}",
+                        b.time_sec,
+                        b.beat_number,
+                        b.tempo_x100 as f64 / 100.0,
+                        marker.red()
+                    );
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    // Library mode (reads master.db, optionally writes ANLZ0000.DAT + master.db).
+    let db = db.expect("library analyze needs master.db");
+    let joined_query = query::join_argv(&args.query);
+    let query_opt = Some(joined_query.trim())
+        .filter(|q| !q.is_empty())
+        .map(str::to_owned);
+
+    let sel = select_tracks(
+        db,
+        &SelectOpts {
+            query: query_opt,
+            include_locked: args.include_locked,
+            limit: args.limit,
+            cloud_roots: args.cloud_roots,
+        },
+    )?;
+
+    if sel.candidates.is_empty() {
+        eprintln!(
+            "no tracks to analyze (skipped: {} locked, {} missing local file).",
+            sel.skipped_locked, sel.skipped_no_local_file
+        );
+        if sel.skipped_locked > 0 && !args.include_locked {
+            eprintln!("hint: pass --include-locked to re-analyze locked tracks.");
+        }
+        return Ok(());
+    }
+
+    eprintln!(
+        "analyzing {} track(s) with PhaseIt (mode={}) — skipped: {} locked, {} no local file",
+        sel.candidates.len(),
+        args.mode,
+        sel.skipped_locked,
+        sel.skipped_no_local_file
+    );
+
+    let model_path = ensure_model(args.model.as_deref())?;
+    let intra = phaseit::model::resolve_threads(args.threads.unwrap_or(0));
+    let mut engine = PhaseItEngine::load_with_threads(&model_path, args.coreml, intra)?;
+
+    let mut plans = Vec::with_capacity(sel.candidates.len());
+    let mut failures = Vec::new();
+    let total = sel.candidates.len();
+    for (idx, track) in sel.candidates.iter().enumerate() {
+        let t0 = Instant::now();
+        eprint!(
+            "\r  [{}/{}] {} — {} ...",
+            idx + 1,
+            total,
+            track.artist,
+            track.title
+        );
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        match plan_track(db, &mut engine, track, args.mode, args.lock) {
+            Ok(plan) => {
+                let dt = t0.elapsed().as_secs_f64();
+                eprintln!(" {:.2} BPM ({}, {}/4, {:.2}s)", plan.new_bpm, plan.regime, plan.dominant_meter, dt);
+                plans.push(plan);
+            }
+            Err(e) => {
+                eprintln!(" FAILED: {e}");
+                failures.push((track.id.clone(), track.title.clone(), e.to_string()));
+            }
+        }
+    }
+
+    if let Some(out_path) = &args.out {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(out_path, serde_json::to_string_pretty(&plans)?)?;
+        eprintln!("wrote batch report JSON to {}", out_path.display());
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&plans)?);
+    } else {
+        println!();
+        for p in &plans {
+            let old_bpm_str = p
+                .old_bpm
+                .map(|b| format!("{b:>6.2}"))
+                .unwrap_or_else(|| "     -".into());
+            let action = if p.anlz_exists { "patch" } else { "create" };
+            let lock_tag = if args.lock { " [lock]" } else { "" };
+            println!(
+                "  {}  \"{}\" — {}",
+                p.track_id.cyan().bold(),
+                p.title,
+                p.artist.dimmed()
+            );
+            println!(
+                "    BPM: {} → {:>6.2}   regime: {:<9} meter: {}/4   beats: {:<4} anchors: {}   ANLZ: {}{}",
+                old_bpm_str.dimmed(),
+                p.new_bpm,
+                p.regime,
+                p.dominant_meter,
+                p.num_beats,
+                p.anchors_sec.len(),
+                action,
+                lock_tag.yellow()
+            );
+        }
+        if !failures.is_empty() {
+            println!();
+            for (id, title, err) in &failures {
+                eprintln!("  {} {} ({}): {}", "error:".red(), id, title, err);
+            }
+        }
+    }
+
+    if plans.is_empty() {
+        anyhow::bail!("all {} track(s) failed analysis", failures.len());
+    }
+
+    if !args.apply {
+        eprintln!(
+            "\n{} planned {} track(s). Dry-run; pass --apply to write ANLZ0000.DAT and master.db.",
+            "ok:".green(),
+            plans.len()
+        );
+        return Ok(());
+    }
+
+    if !args.yes
+        && !confirm_stdin(&format!(
+            "write PhaseIt beat grids for {} track(s) to ANLZ0000.DAT and master.db?",
+            plans.len()
+        ))?
+    {
+        println!("cancelled.");
+        return Ok(());
+    }
+
+    db::safety_preflight(safety)?;
+    let backup = apply_plans(db, &plans)?;
+    eprintln!("backed up master.db to: {}", backup.display());
+    eprintln!(
+        "{} wrote PhaseIt beat grids for {} track(s){}.",
+        "done:".green().bold(),
+        plans.len(),
+        if args.lock { " (locked)" } else { "" }
+    );
+    Ok(())
+}
+
 fn confirm_stdin(question: &str) -> Result<bool> {
     use std::io::{BufRead, Write};
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -2371,6 +2758,7 @@ fn run_fp(a: &std::path::Path, b: &std::path::Path, secs: u32, cfg: &Config) -> 
 fn needs_database(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Backends | Cmd::Config { .. } | Cmd::Fp { .. } => false,
+        Cmd::Analyze { file, .. } => file.is_none(),
         Cmd::Compat { levels, .. } => !levels,
         Cmd::Check { path, .. } => path.is_empty(),
         // Only needed to seed the query from an existing track.
@@ -2383,6 +2771,7 @@ fn needs_database(cmd: &Cmd) -> bool {
         // Only needed to queue a transfer against an existing track.
         Cmd::Fetch { src_track_id, .. } => src_track_id.is_some(),
         Cmd::Dump { .. }
+        | Cmd::ExportGrids { .. }
         | Cmd::Tui
         | Cmd::Cp { .. }
         | Cmd::Auto { .. }

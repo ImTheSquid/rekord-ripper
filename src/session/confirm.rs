@@ -4,6 +4,7 @@
 //! is being reviewed, and neither may silently replace the other. A modal
 //! frontend shows the newest; the others wait behind it.
 
+use super::analyze::AnalyzeBatch;
 use super::queue::{ForceBatch, ImportBatch};
 use super::transfer::PendingBatch;
 
@@ -18,6 +19,8 @@ pub enum ConfirmKind {
     ForceApply,
     /// Emptying the whole download queue.
     ClearQueue,
+    /// Writing PhaseIt beat grids to `ANLZ0000.DAT` and `master.db`.
+    Analyze,
 }
 
 /// What a yes writes, snapshotted when the confirmation opened.
@@ -26,6 +29,7 @@ pub enum Batch {
     ImportRows(ImportBatch),
     ForceApply(ForceBatch),
     ClearQueue,
+    Analyze(AnalyzeBatch),
 }
 
 impl Batch {
@@ -35,6 +39,7 @@ impl Batch {
             Self::ImportRows(_) => ConfirmKind::ImportRows,
             Self::ForceApply(_) => ConfirmKind::ForceApply,
             Self::ClearQueue => ConfirmKind::ClearQueue,
+            Self::Analyze(_) => ConfirmKind::Analyze,
         }
     }
 }
@@ -84,6 +89,13 @@ impl Confirmations {
     pub fn force_apply(&self) -> Option<&ForceBatch> {
         self.0.iter().find_map(|b| match b {
             Batch::ForceApply(p) => Some(p),
+            _ => None,
+        })
+    }
+
+    pub fn analyze(&self) -> Option<&AnalyzeBatch> {
+        self.0.iter().find_map(|b| match b {
+            Batch::Analyze(p) => Some(p),
             _ => None,
         })
     }
