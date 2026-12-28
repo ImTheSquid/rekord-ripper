@@ -56,7 +56,7 @@ struct LibraryTable: View {
             savedSorts: model.activeSavedSorts,
             selection: model.selection
         )
-        .frame(minWidth: 200, maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
     }
 }

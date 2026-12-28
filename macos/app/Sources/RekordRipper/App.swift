@@ -80,7 +80,7 @@ struct MainView: View {
         @Bindable var model = model
         NavigationSplitView {
             SidebarView()
-                .frame(minHeight: 120, maxHeight: .infinity)
+                .frame(minHeight: 0, maxHeight: .infinity)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 220)
         } detail: {
             VStack(spacing: 0) {
@@ -158,8 +158,7 @@ struct MainView: View {
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
-        .frame(minHeight: 420)
-        .background(WindowMinSize(width: 720, height: 420))
+        .background(WindowMinSize(width: 760, height: 460))
         .onChange(of: model.discovery.state?.cart_completed ?? 0) { previous, completed in
             if completed > previous { model.activityShown = true }
         }

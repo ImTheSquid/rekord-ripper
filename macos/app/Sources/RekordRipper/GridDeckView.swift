@@ -21,7 +21,11 @@ struct GridDeckView: View {
                 GeometryReader { geo in
                     let innerWidth = max(0, geo.size.width - 24)
                     VStack(spacing: 8) {
-                        DeckHeaderRow(model: model)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            DeckHeaderRow(model: model)
+                                .frame(minWidth: innerWidth, alignment: .leading)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: 36)
                         DeckWaveformArea(model: model)
                         ScrollView(.horizontal, showsIndicators: false) {
                             DeckCueToolbar(model: model)

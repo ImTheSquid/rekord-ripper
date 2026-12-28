@@ -615,7 +615,7 @@ struct DiscoveryView: View {
                                        description: Text(model.error))
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .sheet(isPresented: $model.showAdd) {
             AddMusicLinks { model.enqueue("add", ["links": $0]) }
         }

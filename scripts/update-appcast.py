@@ -41,19 +41,38 @@ def sign_archive(sign_update: str, archive: Path, account: str) -> tuple[str, in
     return sig_match.group(1), int(len_match.group(1))
 
 
+def _format_inline(text: str) -> str:
+    escaped = html.escape(text)
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
+    return escaped
+
+
 def markdown_notes_to_html(text: str) -> str:
     lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
     if not lines:
         return ""
-    items = []
+    blocks: list[str] = []
+    items: list[str] = []
+
+    def flush_items() -> None:
+        nonlocal items
+        if items:
+            blocks.append("<ul>\n" + "\n".join(items) + "\n</ul>")
+            items = []
+
     for line in lines:
+        heading = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if heading:
+            flush_items()
+            level = min(4, max(2, len(heading.group(1))))
+            blocks.append(f"<h{level}>{_format_inline(heading.group(2).strip())}</h{level}>")
+            continue
         if line.startswith(("- ", "* ")):
             line = line[2:].strip()
-        escaped = html.escape(line)
-        escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
-        escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
-        items.append(f"<li>{escaped}</li>")
-    return "<ul>\n" + "\n".join(items) + "\n</ul>"
+        items.append(f"<li>{_format_inline(line)}</li>")
+    flush_items()
+    return "\n".join(blocks)
 
 
 def load_or_create_feed(path: Path, repo: str) -> tuple[ET.ElementTree, ET.Element]:

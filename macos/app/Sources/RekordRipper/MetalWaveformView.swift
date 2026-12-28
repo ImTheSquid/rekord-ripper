@@ -664,6 +664,7 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
 
     private let metalLayer: CAMetalLayer
     private let state = OSAllocatedUnfairLock(initialState: RenderState())
+    private let renderLock = NSLock()
 
     private struct ThreadControl: @unchecked Sendable {
         var thread: Thread?
@@ -781,6 +782,21 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
         renderFrame(at: nil)
     }
 
+    /// Synchronously encodes and presents one frame at the new `drawableSize`
+    /// inside AppKit's `updateLayer()`. Uses `presentsWithTransaction = true`
+    /// only during `inLiveResize` (where AppKit guarantees an active display
+    /// transaction) so window dragging is lockstep with zero flicker.
+    func renderForResize(inLiveResize: Bool) {
+        renderFrame(at: nil, synchronousPresent: inLiveResize)
+    }
+
+    func finishLiveResize() {
+        renderLock.lock()
+        metalLayer.presentsWithTransaction = false
+        renderLock.unlock()
+        requestRender()
+    }
+
     @objc private func renderOnceOnRenderThread() {
         renderFrame(at: nil)
     }
@@ -789,7 +805,10 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
         renderFrame(at: link.targetTimestamp)
     }
 
-    private func renderFrame(at targetTimestamp: CFTimeInterval?) {
+    private func renderFrame(at targetTimestamp: CFTimeInterval?, synchronousPresent: Bool = false) {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+
         let snap = state.withLock { $0 }
         guard snap.drawableWidth > 0, snap.drawableHeight > 0,
               let pipeline = WaveformMetalPipeline.shared.pipelineState,
@@ -799,6 +818,9 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
         let targetSize = CGSize(width: snap.drawableWidth, height: snap.drawableHeight)
         if metalLayer.drawableSize != targetSize {
             metalLayer.drawableSize = targetSize
+        }
+        if metalLayer.presentsWithTransaction != synchronousPresent {
+            metalLayer.presentsWithTransaction = synchronousPresent
         }
 
         guard let drawable = metalLayer.nextDrawable(),
@@ -869,8 +891,14 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
 
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
-        cmd.present(drawable)
-        cmd.commit()
+        if synchronousPresent {
+            cmd.commit()
+            cmd.waitUntilScheduled()
+            drawable.present()
+        } else {
+            cmd.present(drawable)
+            cmd.commit()
+        }
     }
 }
 
@@ -893,6 +921,9 @@ final class MetalWaveformNSView: NSView {
     private var pointsPerSec: Double = 95.0
     private var topRailPt: CGFloat = 15
     private var isOverview = false
+    private var lastDrawableWidth = 0
+    private var lastDrawableHeight = 0
+    private var lastBackingScale: CGFloat = 0
     private var isPlaying = false
 
     private var dragStartX: CGFloat = 0
@@ -900,7 +931,6 @@ final class MetalWaveformNSView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
         setContentHuggingPriority(.defaultLow, for: .horizontal)
         setContentHuggingPriority(.defaultLow, for: .vertical)
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -912,11 +942,42 @@ final class MetalWaveformNSView: NSView {
         metalLayer.presentsWithTransaction = false
         metalLayer.displaySyncEnabled = true
         metalLayer.maximumDrawableCount = 3
-        metalLayer.contentsGravity = .resize
-        layer = metalLayer
+        metalLayer.contentsGravity = .center
+        metalLayer.masksToBounds = true
+        metalLayer.backgroundColor = CGColor(red: 0.032, green: 0.038, blue: 0.050, alpha: 1.0)
+        metalLayer.actions = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "contents": NSNull(),
+            "drawableSize": NSNull(),
+            "contentsScale": NSNull(),
+        ]
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+        layerContentsPlacement = .center
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func makeBackingLayer() -> CALayer {
+        metalLayer
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        syncDrawableSize()
+        if window != nil {
+            driver.renderForResize(inLiveResize: inLiveResize)
+        }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        syncDrawableSize()
+        driver.finishLiveResize()
+    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
@@ -940,16 +1001,25 @@ final class MetalWaveformNSView: NSView {
         super.viewWillMove(toWindow: newWindow)
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if syncDrawableSize() {
+            needsDisplay = true
+        }
+    }
+
     override func layout() {
         super.layout()
-        syncDrawableSize()
-        driver.requestRender()
+        if syncDrawableSize() {
+            needsDisplay = true
+        }
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        syncDrawableSize()
-        driver.requestRender()
+        if syncDrawableSize() {
+            needsDisplay = true
+        }
     }
 
     func configure(
@@ -1020,6 +1090,8 @@ final class MetalWaveformNSView: NSView {
             self.pointsPerSec = pointsPerSec
             self.topRailPt = topRailPt
             self.isOverview = isOverview
+            metalLayer.contentsGravity = isOverview ? .resize : .center
+            layerContentsPlacement = isOverview ? .scaleAxesIndependently : .center
             self.isPlaying = isPlaying
             driver.updateState {
                 $0.waveformFPS = waveformFPS
@@ -1245,15 +1317,25 @@ final class MetalWaveformNSView: NSView {
         }
     }
 
-    private func syncDrawableSize() {
+    @discardableResult
+    private func syncDrawableSize() -> Bool {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        metalLayer.contentsScale = scale
         let w = max(0, Int((bounds.width * scale).rounded()))
         let h = max(0, Int((bounds.height * scale).rounded()))
+        let changed = (w != lastDrawableWidth || h != lastDrawableHeight || scale != lastBackingScale)
+        if !changed { return false }
+        lastDrawableWidth = w
+        lastDrawableHeight = h
+        lastBackingScale = scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.contentsScale = scale
+        CATransaction.commit()
         driver.updateState {
             $0.backingScale = scale
             $0.drawableWidth = w
             $0.drawableHeight = h
         }
+        return w > 0 && h > 0
     }
 }
