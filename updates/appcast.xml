@@ -8,6 +8,32 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 2.6.2</title>
+      <pubDate>Mon, 28 Dec 2026 22:22:51 GMT</pubDate>
+      <sparkle:version>2.6.2</sparkle:version>
+      <sparkle:shortVersionString>2.6.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h3&gt;What&amp;#x27;s New in 2.6.2&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Blank waveform fix on narrow windows:&lt;/strong&gt; Switched &lt;code&gt;MetalWaveformNSView&lt;/code&gt; to &lt;code&gt;CALayerDelegate.display(_:)&lt;/code&gt; (replacing &lt;code&gt;updateLayer()&lt;/code&gt;, which AppKit does not call on &lt;code&gt;CAMetalLayer&lt;/code&gt;-backed views), guarded the render thread lifecycle with a monotonic generation counter, and re-attached scrub listeners across &lt;code&gt;NavigationSplitView&lt;/code&gt; re-parenting so both detail and overview waveforms always render immediately when opening the Beat Grid Deck at any window size.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Also in 2.6.1&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Window resize stability:&lt;/strong&gt; Fixed a macOS 27 &lt;code&gt;NavigationSplitView&lt;/code&gt; Auto Layout crash when shrinking the window with the Beat Grid Deck and Inspector open, and made the deck header horizontally scrollable when narrow.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Smooth Metal waveform resizing:&lt;/strong&gt; Switched the Metal waveform views to lockstep presentation during live resize with a matching dark backdrop so both waveforms resize cleanly without flicker or clipping.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Also in 2.6.0&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;PhaseIt v1.0 Beat-Grid Analysis (CLI &amp;amp; macOS):&lt;/strong&gt; Integrated native Rust ONNX inference (&lt;code&gt;Alluja-LLC/PhaseIt&lt;/code&gt;) with Auto, Constant BPM, and Elastic (RTS Kalman PLL) decoding modes, single-track and batch review, configurable CPU threads, and &lt;code&gt;ANLZ0000.DAT&lt;/code&gt; / &lt;code&gt;master.db&lt;/code&gt; write-back.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Interactive Beat Grid &amp;amp; Cue Deck:&lt;/strong&gt; Added a collapsible 120 Hz Metal 3-band waveform deck with Pioneer CDJ &lt;code&gt;CUE&lt;/code&gt; behavior, physical scrub audio on both detail and overview waveforms, metronome with volume slider, quantize (&lt;code&gt;Q&lt;/code&gt;), Hot Cues &lt;code&gt;A–H&lt;/code&gt; (&lt;code&gt;1–8&lt;/code&gt;) with Rekordbox colors, Memory Cues, constant-density zoom, &lt;code&gt;Original / PhaseIt&lt;/code&gt; A/B comparison, and debounced auto-save with persistent per-track Undo/Redo (&lt;code&gt;⌘Z&lt;/code&gt; / &lt;code&gt;⇧⌘Z&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Cover Art Fetch &amp;amp; Transfer:&lt;/strong&gt; Added interactive Bandcamp/SoundCloud/local cover art search and visual review, plus Cover Art copy/paste and multi-track transfer across the Inspector, context menu, and Library menu.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Sidebar Playlist Reordering &amp;amp; Bulk Analysis Lock:&lt;/strong&gt; Added drag-to-reorder and move-to-folder support for playlists in the sidebar, plus Rekordbox-style &lt;code&gt;Analysis Lock → Lock / Unlock&lt;/code&gt; bulk controls.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Single-Session Backups &amp;amp; Polish:&lt;/strong&gt; Unified &lt;code&gt;master.db&lt;/code&gt; writes to take at most one lazy backup per modified session, fixed SoundCloud Discovery client-ID caching in &lt;code&gt;yt-dlp&lt;/code&gt;, fixed stuck I-beam cursors on dismissed toasts, quieted routine toasts, widened the BPM column, and updated repository links to &lt;code&gt;Alluja-LLC/rekord-ripper&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v2.6.2/RekordRipper.zip" length="35676083" type="application/octet-stream" sparkle:edSignature="BUT7jePPVAEU5/rkR5s3Qc/7N9b466Cans05FCLBsOOMEUOzBdusFx/WaQ6N166KFEUKKGbeILwuxX0ck77VCQ=="></enclosure>
+    </item>
+    <item>
       <title>Version 2.6.1</title>
       <pubDate>Mon, 28 Dec 2026 21:56:27 GMT</pubDate>
       <sparkle:version>2.6.1</sparkle:version>
@@ -89,6 +115,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: cLRjBsICmLzibqO0zXX5PZjE+Id3uaRgFB5KxCeWXpOr3Chpb8R4GThBz65fc8qkjBOvEano3eJiwPLZCNwgDA==
-length: 11645
+edSignature: uNcA1EQJX9EeMsVZEb+s9DT5aNROIeZxEZMvj6j7FKd90t5q7SnC5R05ojU7+HyTBVnd/cgrpTkhUMnjarvHAA==
+length: 15745
 -->
