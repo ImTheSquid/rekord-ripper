@@ -667,6 +667,7 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
     private let renderLock = NSLock()
 
     private struct ThreadControl: @unchecked Sendable {
+        var generation: UInt64 = 0
         var thread: Thread?
         var runLoop: CFRunLoop?
         var displayLink: CADisplayLink?
@@ -691,6 +692,12 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
             : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.isPaused = !isPlaying
 
+        let myGen = ctrl.withLockUnchecked { c -> UInt64 in
+            c.generation &+= 1
+            c.shouldStop = false
+            return c.generation
+        }
+
         let linkBox = UncheckedBox(link)
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self, linkBox] in
@@ -701,9 +708,16 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
             let link = linkBox.value
             let rl = RunLoop.current
             let cfrl = rl.getCFRunLoop()
-            self.ctrl.withLockUnchecked {
-                $0.runLoop = cfrl
-                $0.displayLink = link
+            let stillCurrent = self.ctrl.withLockUnchecked { c -> Bool in
+                guard c.generation == myGen, !c.shouldStop else { return false }
+                c.runLoop = cfrl
+                c.displayLink = link
+                return true
+            }
+            if !stillCurrent {
+                link.invalidate()
+                ready.signal()
+                return
             }
             link.add(to: rl, forMode: .common)
             ready.signal()
@@ -712,7 +726,7 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
             self.renderFrame(at: nil)
 
             while true {
-                let done = self.ctrl.withLockUnchecked { $0.shouldStop }
+                let done = self.ctrl.withLockUnchecked { $0.shouldStop || $0.generation != myGen }
                 if done { break }
                 autoreleasepool {
                     _ = rl.run(mode: .default, before: Date.distantFuture)
@@ -720,19 +734,22 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
             }
 
             link.invalidate()
-            self.ctrl.withLockUnchecked {
-                $0.displayLink = nil
-                $0.runLoop = nil
-                $0.thread = nil
+            self.ctrl.withLockUnchecked { c in
+                if c.generation == myGen {
+                    c.displayLink = nil
+                    c.runLoop = nil
+                    c.thread = nil
+                }
             }
         }
         thread.name = isOverview
             ? "com.alluja.rekord-ripper.metal-overview"
             : "com.alluja.rekord-ripper.metal-detail"
         thread.qualityOfService = .userInteractive
-        ctrl.withLockUnchecked {
-            $0.shouldStop = false
-            $0.thread = thread
+        ctrl.withLockUnchecked { c in
+            if c.generation == myGen {
+                c.thread = thread
+            }
         }
         thread.start()
         _ = ready.wait(timeout: .now() + 1.0)
@@ -740,8 +757,13 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
 
     func stop() {
         let rl = ctrl.withLockUnchecked { c -> CFRunLoop? in
+            c.generation &+= 1
             c.shouldStop = true
-            return c.runLoop
+            let old = c.runLoop
+            c.runLoop = nil
+            c.thread = nil
+            c.displayLink = nil
+            return old
         }
         if let rl {
             CFRunLoopStop(rl)
@@ -783,7 +805,7 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
     }
 
     /// Synchronously encodes and presents one frame at the new `drawableSize`
-    /// inside AppKit's `updateLayer()`. Uses `presentsWithTransaction = true`
+    /// inside `CALayerDelegate.display(_:)`. Uses `presentsWithTransaction = true`
     /// only during `inLiveResize` (where AppKit guarantees an active display
     /// transaction) so window dragging is lockstep with zero flicker.
     func renderForResize(inLiveResize: Bool) {
@@ -902,7 +924,7 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
     }
 }
 
-final class MetalWaveformNSView: NSView {
+final class MetalWaveformNSView: NSView, CALayerDelegate {
     private let metalLayer = CAMetalLayer()
     private lazy var driver = MetalWaveformRenderDriver(metalLayer: metalLayer)
 
@@ -964,12 +986,12 @@ final class MetalWaveformNSView: NSView {
         metalLayer
     }
 
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        syncDrawableSize()
-        if window != nil {
-            driver.renderForResize(inLiveResize: inLiveResize)
+    nonisolated func display(_ layer: CALayer) {
+        MainActor.assumeIsolated {
+            syncDrawableSize()
+            if window != nil {
+                driver.renderForResize(inLiveResize: inLiveResize)
+            }
         }
     }
 
@@ -987,9 +1009,16 @@ final class MetalWaveformNSView: NSView {
         super.viewDidMoveToWindow()
         driver.stop()
         if window != nil {
+            if let deck = audioDeck {
+                let renderDriver = driver
+                deck.addScrubListener(self) {
+                    renderDriver.requestRender()
+                }
+            }
             syncDrawableSize()
             let link = self.displayLink(target: driver, selector: #selector(MetalWaveformRenderDriver.onDisplayLink(_:)))
             driver.start(with: link, isPlaying: isPlaying, isOverview: isOverview)
+            needsDisplay = true
         }
     }
 
@@ -1104,10 +1133,18 @@ final class MetalWaveformNSView: NSView {
             dirty = true
         }
 
+        if dirty || playbackChanged {
+            syncDrawableSize()
+        }
         if playbackChanged {
             driver.setPlaybackState(isPlaying: isPlaying, isOverview: isOverview)
+            if window != nil && !isPlaying {
+                needsDisplay = true
+            }
         } else if dirty {
-            syncDrawableSize()
+            if window != nil && !isPlaying {
+                needsDisplay = true
+            }
             driver.requestRender()
         }
     }
