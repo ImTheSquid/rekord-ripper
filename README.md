@@ -1,17 +1,35 @@
 # Rekord Ripper
 
-A utility to transfer Rekordbox analysis data across songs, and to find better
-copies of the tracks you already have.
+A Rekordbox library preparation suite for macOS and the command line: analyze
+and edit beat grids with [PhaseIt v1.0](https://github.com/Alluja-LLC/PhaseIt),
+manage Hot Cues and Memory Cues, fetch or transfer cover art, reorder
+playlists, copy analysis between tracks, and upgrade streams or lossy rips to
+lossless copies.
 
-https://github.com/user-attachments/assets/0c9d8a70-0058-4870-9988-0bb712931234
+![Rekord Ripper for macOS](docs/macos-app.png)
 
 ## Installation
+
+### macOS App
+
+Download the latest signed and notarized release from
+[GitHub Releases](https://github.com/Alluja-LLC/rekord-ripper/releases/latest)
+(Apple Silicon, macOS 14+, with automatic updates via Sparkle), or build it from
+source (requires Xcode or Command Line Tools):
+
+```bash
+scripts/build-macos-app.sh
+open "target/macos/Rekord Ripper.app"
+```
+
+### CLI & Terminal UI
 
 ```bash
 cargo install rekord-ripper
 ```
 
-`shop`, `buy` and `fetch` require `yt-dlp` and `ffmpeg` on your PATH:
+`shop`, `buy`, `fetch`, cover-art embedding, and Discovery require `yt-dlp` and
+`ffmpeg` on your `PATH`:
 
 ```bash
 brew install yt-dlp ffmpeg
@@ -27,46 +45,44 @@ awake: a Soulseek queue position can take hours, and a sleeping laptop loses it.
 
 `rekord-ripper backends` lists what is configured and what is missing.
 
-## Transferring analysis
+## The macOS app
 
-`rekord-ripper tui` opens the TUI. `rekord-ripper cp` copies manually,
-`rekord-ripper auto` copies automatically, and `rekord-ripper dump` prints the
-database. See the help pages for the full options.
+A native SwiftUI + Metal app laid out like Music: your library and rekordbox
+playlists in the sidebar, a fast virtualized track table, a collapsible Beat
+Grid & Cue Deck at the top, and an inspector for the selected track(s).
 
-### The macOS app
-
-A native SwiftUI app laid out like Music: your library and rekordbox playlists in
-the sidebar, one table of tracks, and an inspector for the selected track. It is
-built separately from `cargo install`, and needs Xcode or the Command Line Tools.
-With only the Command Line Tools, the icon is the flat one rather than the
-Icon Composer original, since compiling that takes Xcode's `actool`:
-
-```bash
-scripts/build-macos-app.sh
-open "target/macos/Rekord Ripper.app"
-```
-
-- **Sidebar.** Your whole library, plus smart collections: Needs Upgrade
-  (streams and lossy files), Unanalysed, Missing (local files not on disk) and
-  Suggested Transfers (what `auto` would fill). Below them, your rekordbox
-  playlists and folders.
-- **Table.** The search field takes the same query language as the TUI, and
-  narrows whichever collection or playlist is selected. The Upgrade column
-  shows how far each track has got: searching, the best offer found, downloading,
-  then the fingerprint verdict.
-- **Inspector.** Cover art, cues on a timeline, better copies with Download or
-  Buy, and twins it can copy analysis to or from. With several tracks selected,
-  it searches all of them, or copies one track's analysis to the rest.
+- **Beat Grid & Cue Deck (`⌘E`).** 120 Hz Metal 3-band waveform (zoomed detail
+  + overview) with Pioneer CDJ `CUE` behavior (`C`), physical scrub audio on
+  both detail and overview waveforms, metronome with volume control, constant
+  time-density zoom, `Whole Track` / `From Here` grid editing (`Bar 1`, ms/beat
+  nudge, BPM, `÷2`/`×2`, dynamic anchors), in-deck PhaseIt v1.0 analysis with
+  `Original / PhaseIt` A/B comparison, Quantize (`Q`), Hot Cues `A–H` (`1–8`) in
+  Rekordbox colors, Memory Cues (`M`, `◀`/`▶`), and automatic saving with a
+  persistent per-track Undo/Redo stack (`⌘Z` / `⇧⌘Z`).
+- **Sidebar.** Your whole library, smart collections (`Needs Upgrade`,
+  `Unanalysed`, `Missing`, `Suggested Transfers`), Discovery, and your rekordbox
+  playlists and folders — with drag-to-reorder and move-to-folder support.
+- **Table.** Same query language as the TUI, narrowing whichever collection or
+  playlist is selected. Right-click for **Analyze Beat Grid**, **Analysis Lock →
+  Lock / Unlock**, **Fetch Cover Art…**, **Copy / Paste Cover Art**, **Find
+  Better Copies**, and playlist actions.
+- **Inspector.** Cover art (fetch, replace, copy/paste, or transfer across
+  selected or matching tracks), interactive cue strip and cue list, PhaseIt
+  beat-grid analysis, better copies with Download or Buy, and twins for copying
+  analysis. Multi-selection enables batch PhaseIt analysis, cover art transfer,
+  bulk lock/unlock, and analysis copy.
 - **Drag and drop.** Drop a track on another to copy its analysis there. Drop an
   audio file on a track to queue it as a better copy of that track. Drop tracks
-  on a sidebar playlist to add them to it.
+  on a sidebar playlist to add them, or drag playlists in the sidebar to reorder
+  them.
 - **Playlists.** Add to Playlist and Remove from Playlist in a track's context
-  menu, Delete in a playlist, and Move Up/Down/to Top/to Bottom (⌥⌘↑, ⌥⌘↓, with ⇧
-  for the ends). New Playlist… (⌘N, or **+** on the Playlists header) makes one
-  at the top level. Right-click a folder to make one inside it, or a playlist to
-  delete it. See [Editing playlists](#editing-playlists).
-- **Activity** (toolbar, ⌘0). Searches, downloads, the queue, and recent
-  messages, each with a button for its next step.
+  menu, Delete in a playlist, and Move Up/Down/to Top/to Bottom (`⌥⌘↑`, `⌥⌘↓`,
+  with `⇧` for the ends). New Playlist… (`⌘N`, or **+** on the Playlists header)
+  makes one at the top level. Right-click a folder to make one inside it, or a
+  playlist to reorder, move to a folder, or delete it. See
+  [Editing playlists](#editing-playlists).
+- **Activity (`⌘0`).** Live searches, downloads, cover fetches, the queue, and
+  recent history.
 
 Downloads move along on their own: the app imports each one and checks its
 fingerprint without a click. **Settings** (⌘,) turns that off, and edits
@@ -172,6 +188,14 @@ TUI and the app share. `macos/bridge` exposes it to Swift through swift-bridge.
 The Swift side keeps the session on a serial queue of its own, so a write never
 blocks the window. Another platform would add its own binding over the same
 module.
+
+## Terminal UI & CLI
+
+`rekord-ripper tui` opens the terminal UI. `rekord-ripper cp` copies manually,
+`rekord-ripper auto` copies automatically, and `rekord-ripper dump` prints the
+database. See the help pages for the full options.
+
+https://github.com/user-attachments/assets/0c9d8a70-0058-4870-9988-0bb712931234
 
 ### Searching your library
 
