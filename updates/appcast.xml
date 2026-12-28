@@ -8,6 +8,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 2.6.1</title>
+      <pubDate>Mon, 28 Dec 2026 21:56:27 GMT</pubDate>
+      <sparkle:version>2.6.1</sparkle:version>
+      <sparkle:shortVersionString>2.6.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h3&gt;What&amp;#x27;s New in 2.6.1&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Window resize stability:&lt;/strong&gt; Fixed a macOS 27 &lt;code&gt;NavigationSplitView&lt;/code&gt; Auto Layout crash when shrinking the window with the Beat Grid Deck and Inspector open, and made the deck header horizontally scrollable when narrow.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Smooth Metal waveform resizing:&lt;/strong&gt; Switched the Metal waveform views to lockstep &lt;code&gt;updateLayer()&lt;/code&gt; presentation during live resize with a matching dark backdrop so both waveforms resize cleanly without flicker or clipping.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Also in 2.6.0&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;PhaseIt v1.0 Beat-Grid Analysis (CLI &amp;amp; macOS):&lt;/strong&gt; Integrated native Rust ONNX inference (&lt;code&gt;Alluja-LLC/PhaseIt&lt;/code&gt;) with Auto, Constant BPM, and Elastic (RTS Kalman PLL) decoding modes, single-track and batch review, configurable CPU threads, and &lt;code&gt;ANLZ0000.DAT&lt;/code&gt; / &lt;code&gt;master.db&lt;/code&gt; write-back.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Interactive Beat Grid &amp;amp; Cue Deck:&lt;/strong&gt; Added a collapsible 120 Hz Metal 3-band waveform deck with Pioneer CDJ &lt;code&gt;CUE&lt;/code&gt; behavior, physical scrub audio on both detail and overview waveforms, metronome with volume slider, quantize (&lt;code&gt;Q&lt;/code&gt;), Hot Cues &lt;code&gt;A–H&lt;/code&gt; (&lt;code&gt;1–8&lt;/code&gt;) with Rekordbox colors, Memory Cues, constant-density zoom, &lt;code&gt;Original / PhaseIt&lt;/code&gt; A/B comparison, and debounced auto-save with persistent per-track Undo/Redo (&lt;code&gt;⌘Z&lt;/code&gt; / &lt;code&gt;⇧⌘Z&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Cover Art Fetch &amp;amp; Transfer:&lt;/strong&gt; Added interactive Bandcamp/SoundCloud/local cover art search and visual review, plus Cover Art copy/paste and multi-track transfer across the Inspector, context menu, and Library menu.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Sidebar Playlist Reordering &amp;amp; Bulk Analysis Lock:&lt;/strong&gt; Added drag-to-reorder and move-to-folder support for playlists in the sidebar, plus Rekordbox-style &lt;code&gt;Analysis Lock → Lock / Unlock&lt;/code&gt; bulk controls.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Single-Session Backups &amp;amp; Polish:&lt;/strong&gt; Unified &lt;code&gt;master.db&lt;/code&gt; writes to take at most one lazy backup per modified session, fixed SoundCloud Discovery client-ID caching in &lt;code&gt;yt-dlp&lt;/code&gt;, fixed stuck I-beam cursors on dismissed toasts, quieted routine toasts, widened the BPM column, and updated repository links to &lt;code&gt;Alluja-LLC/rekord-ripper&lt;/code&gt;.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v2.6.1/RekordRipper.zip" length="35676040" type="application/octet-stream" sparkle:edSignature="8w2Ocs4zDwpKnYI9ailzwLq82RTNdTkd8QVtoXbgZB8qLxBPKixyxokvO+cByfa3uGtOqfJRuCsQMdPLyXnXBg=="></enclosure>
+    </item>
+    <item>
       <title>Version 2.6.0</title>
       <pubDate>Mon, 28 Dec 2026 21:01:03 GMT</pubDate>
       <sparkle:version>2.6.0</sparkle:version>
@@ -67,6 +89,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: L868ebZV+cds4Jrgeyzf0XU1Pr7n32sT/+/afu3+juKy0yIfrPLV5gPTXxbNQg0yCAPtCNGtT5CCTY9iElUHCQ==
-length: 8182
+edSignature: cLRjBsICmLzibqO0zXX5PZjE+Id3uaRgFB5KxCeWXpOr3Chpb8R4GThBz65fc8qkjBOvEano3eJiwPLZCNwgDA==
+length: 11645
 -->
