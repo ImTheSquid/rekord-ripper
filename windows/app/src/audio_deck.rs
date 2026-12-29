@@ -344,8 +344,10 @@ fn diag_log_path() -> Option<PathBuf> {
 pub(crate) fn write_diag_line(line: &str) {
     static START: OnceLock<Instant> = OnceLock::new();
     static INIT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let elapsed = START.get_or_init(Instant::now).elapsed().as_secs_f64();
     let Some(path) = INIT.get_or_init(|| {
+        if std::env::var_os("REKORD_RIPPER_AUDIO_DEBUG").is_none() {
+            return None;
+        }
         let p = diag_log_path()?;
         if let Some(parent) = p.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -355,6 +357,7 @@ pub(crate) fn write_diag_line(line: &str) {
     }) else {
         return;
     };
+    let elapsed = START.get_or_init(Instant::now).elapsed().as_secs_f64();
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "[+{elapsed:8.3}s] {line}");
     }

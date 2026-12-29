@@ -184,11 +184,19 @@ pub fn build_deck(
         .vertical_alignment(VerticalAlignment::Center)
         .children((
             Button::new()
-                .content(if is_playing { "⏸" } else { "▶" })
+                .content(
+                    TextBlock::new()
+                        .text(if is_playing { "\u{E769}" } else { "\u{E768}" })
+                        .font_family("Segoe Fluent Icons, Segoe MDL2 Assets")
+                        .font_size(13.0)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .vertical_alignment(VerticalAlignment::Center),
+                )
+                .width(36.0)
                 .height(32.0)
                 .vertical_alignment(VerticalAlignment::Center)
                 .is_enabled(has_audio)
-                .padding(Thickness::xy(10.0, 0.0))
+                .padding(Thickness::uniform(0.0))
                 .on_click(move || {
                     let _ = s_play.send(AppMessage::DeckTogglePlay);
                 })
