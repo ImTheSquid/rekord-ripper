@@ -132,6 +132,7 @@ mod tests {
             id: id.into(),
             uuid: format!("uuid-{id}"),
             title: Some(format!("title {id}")),
+            subtitle: None,
             artist: Some("artist".into()),
             bpm: Some(bpm),
             length: Some(200),

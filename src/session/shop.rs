@@ -402,7 +402,7 @@ fn track_state(shop: &ShopState, queued: &[String], src_id: &str) -> ShopTrackSt
 impl Session {
     /// Build the search spec for one source row.
     fn spec_for(&self, row: &TrackRow) -> Option<QuerySpec> {
-        let title = row.title.trim().to_string();
+        let title = row.search_title();
         if title.is_empty() {
             return None;
         }

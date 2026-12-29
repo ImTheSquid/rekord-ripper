@@ -456,6 +456,7 @@ mod tests {
             id: id.into(),
             uuid: uuid.into(),
             title: Some("Old Rip".into()),
+            subtitle: None,
             artist: Some("Artist".into()),
             bpm: Some(12800),
             length: Some(210),

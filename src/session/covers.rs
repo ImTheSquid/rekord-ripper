@@ -213,7 +213,7 @@ impl Session {
                 skipped_queued += 1;
                 continue;
             }
-            let title = r.title.trim().to_string();
+            let title = r.search_title();
             if title.is_empty() && r.artwork.is_some() {
                 continue;
             }

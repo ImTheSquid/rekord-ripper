@@ -552,10 +552,11 @@ fn build_query(
     if let Some(id) = track_id {
         let db = db.ok_or_else(|| anyhow!("--track-id needs the rekordbox database"))?;
         let t = analysis::load_track(db, id)?;
-        let title = t
+        let raw_title = t
             .title
-            .clone()
+            .as_deref()
             .ok_or_else(|| anyhow!("track {id} has no title to search for"))?;
+        let title = crate::library::combine_title_and_mix(raw_title, t.subtitle.as_deref());
         return Ok(SearchQuery {
             title,
             artist: t.artist.clone(),

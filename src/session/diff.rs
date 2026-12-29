@@ -61,6 +61,7 @@ mod tests {
         TrackRow {
             id: "id".into(),
             title: "T".into(),
+            mix_name: String::new(),
             artist: "A".into(),
             bpm,
             length,
