@@ -8,6 +8,23 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 2.6.3</title>
+      <pubDate>Tue, 29 Dec 2026 16:15:20 GMT</pubDate>
+      <sparkle:version>2.6.3</sparkle:version>
+      <sparkle:shortVersionString>2.6.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h3&gt;What&amp;#x27;s New in 2.6.3&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Hot Cue D–H display and save fix:&lt;/strong&gt; Rekordbox stores Hot Cues A–C as &lt;code&gt;djmdCue.Kind&lt;/code&gt; &lt;code&gt;1–3&lt;/code&gt; and D–H as &lt;code&gt;5–9&lt;/code&gt; (skipping &lt;code&gt;4&lt;/code&gt;). Fixed macOS Beat Grid Deck pads, Inspector cue badges, Metal waveform cue markers, and &lt;code&gt;save_track_cues&lt;/code&gt; so Hot Cue &lt;strong&gt;D&lt;/strong&gt; appears properly, &lt;strong&gt;D–H&lt;/strong&gt; are no longer shifted by one slot, and saving cues preserves Hot Cue &lt;strong&gt;H&lt;/strong&gt; (&lt;code&gt;Kind = 9&lt;/code&gt;).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3&gt;Also in 2.6.2&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Blank waveform fix on narrow windows:&lt;/strong&gt; Switched &lt;code&gt;MetalWaveformNSView&lt;/code&gt; to &lt;code&gt;CALayerDelegate.display(_:)&lt;/code&gt; so both detail and overview waveforms always render immediately when opening the Beat Grid Deck at any window size.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v2.6.3/RekordRipper.zip" length="35675867" type="application/octet-stream" sparkle:edSignature="CcycdnmF6MXBtioE27gGsNDxO6VvP6l/IZFLEd39CQ2oMjBTDt8bGRYQZx9nr0v02qBbGpeocmZVIHWvGYZiCQ=="></enclosure>
+    </item>
+    <item>
       <title>Version 2.6.2</title>
       <pubDate>Mon, 28 Dec 2026 22:22:51 GMT</pubDate>
       <sparkle:version>2.6.2</sparkle:version>
@@ -115,6 +132,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: uNcA1EQJX9EeMsVZEb+s9DT5aNROIeZxEZMvj6j7FKd90t5q7SnC5R05ojU7+HyTBVnd/cgrpTkhUMnjarvHAA==
-length: 15745
+edSignature: qGUkg5qDmM1Etco7Z1gBGIXn8AJ25IALOBqnpDhqZiEiFNCPzYoqESp43QV5JPo82SF4dtkOnBno/gX3LIB8BA==
+length: 17513
 -->
