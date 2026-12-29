@@ -1225,7 +1225,21 @@ pub fn length_text(row: &rekord_ripper::library::TrackRow) -> String {
 pub fn source_label(row: &rekord_ripper::library::TrackRow) -> String {
     match row.origin {
         Origin::Stream => "Stream".into(),
-        Origin::Cloud => "Cloud".into(),
+        Origin::Cloud => {
+            let ft = file_type_name(row.file_type);
+            let ft = if ft.is_empty() || ft == "-" {
+                "Cloud"
+            } else {
+                ft
+            };
+            if row.present == Some(false) {
+                format!("{ft} (Cloud · Missing)")
+            } else if ft == "Cloud" {
+                "Cloud".into()
+            } else {
+                format!("{ft} (Cloud)")
+            }
+        }
         Origin::Local => {
             let ft = file_type_name(row.file_type);
             let ft = if ft.is_empty() { "Local" } else { ft };

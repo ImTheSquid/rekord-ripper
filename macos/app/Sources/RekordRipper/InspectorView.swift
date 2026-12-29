@@ -286,7 +286,7 @@ struct CoverArtSection: View {
     let suggestions: [Suggestion]?
 
     private var canFetch: Bool {
-        track.origin == .local && !track.missing
+        track.origin != .stream && !track.missing
     }
 
     private var busy: Bool {
@@ -369,8 +369,8 @@ struct CoverArtSection: View {
             }
 
             if !canFetch {
-                Text(track.origin != .local
-                    ? "Online cover fetch requires a local audio file. You can still copy art from another track."
+                Text(track.origin == .stream
+                    ? "Online cover fetch requires a local or cloud-synced audio file. You can still copy art from another track."
                     : "Audio file is missing on disk.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

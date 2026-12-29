@@ -507,6 +507,7 @@ struct DiscoverySnapshot: Decodable {
         let total: String
         let ready: Bool
         let price_error: Bool
+        let price_error_detail: String?
         let cart_count: Int
         let approval_count: Int
         let items: [Item]
@@ -1508,8 +1509,11 @@ private struct DiscoveryBatch: View {
             } else if let plan = review {
                 if plan.price_error {
                     HStack {
-                        Text("Bandcamp price check failed.")
+                        Text(plan.price_error_detail ?? "Bandcamp price check failed.")
                             .foregroundStyle(.orange)
+                            .lineLimit(2)
+                            .help(plan.price_error_detail ?? "Bandcamp price check failed.")
+                        Spacer()
                         Button("Retry") { refresh() }
                     }
                 } else {

@@ -727,7 +727,7 @@ fn build_multi_inspector(
 ) -> View {
     let any_unlocked = tracks.iter().any(|t| !t.row.locked);
     let any_locked = tracks.iter().any(|t| t.row.locked);
-    let any_local = tracks.iter().any(|t| t.row.origin == Origin::Local);
+    let any_local = tracks.iter().any(|t| t.row.origin != Origin::Stream);
 
     let s_shop = sender.clone();
     let s_an_auto = sender.clone();

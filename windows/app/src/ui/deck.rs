@@ -689,14 +689,29 @@ pub fn build_deck(
                 let _ = s_bm.send(AppMessage::DeckNudgeBpm(-0.1));
             })
             .tooltip("Decrease BPM by 0.1"),
-        TextBox::new()
-            .width(62.0)
-            .placeholder_text("BPM")
-            .text(deck.bpm_input.as_str())
-            .is_enabled(can_edit_grid)
-            .on_text_changed(move |t: std::rc::Rc<str>| {
-                let _ = s_btxt.send(AppMessage::DeckBpmTextChanged(t.to_string()));
+        Border::new()
+            .on_got_focus({
+                let s = sender.clone();
+                move |_: FocusEventInfo| {
+                    let _ = s.send(AppMessage::SetTextInputFocused(true));
+                }
             })
+            .on_lost_focus({
+                let s = sender.clone();
+                move |_: FocusEventInfo| {
+                    let _ = s.send(AppMessage::SetTextInputFocused(false));
+                }
+            })
+            .content(
+                TextBox::new()
+                    .width(62.0)
+                    .placeholder_text("BPM")
+                    .text(deck.bpm_input.as_str())
+                    .is_enabled(can_edit_grid)
+                    .on_text_changed(move |t: std::rc::Rc<str>| {
+                        let _ = s_btxt.send(AppMessage::DeckBpmTextChanged(t.to_string()));
+                    }),
+            )
             .into(),
         Button::new()
             .content("✓")

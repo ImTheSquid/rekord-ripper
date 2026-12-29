@@ -1085,19 +1085,29 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
             .unwrap_or(0);
 
         if price_error {
+            let err_msg = p
+                .get("price_error_detail")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Bandcamp price check failed.");
             let s_retry = sender.clone();
             footer_items.push(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(8.0)
                     .children((
                         TextBlock::new()
-                            .text("Bandcamp price check failed.")
+                            .text(err_msg)
                             .foreground(Brush::Solid(TONE_WARN))
-                            .vertical_alignment(VerticalAlignment::Center),
-                        Button::new().content("Retry").on_click(move || {
-                            let _ = s_retry.send(AppMessage::DiscoveryBatchRefresh);
-                        }),
+                            .text_wrapping(TextWrapping::Wrap)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(0),
+                        Button::new()
+                            .content("Retry")
+                            .grid_column(1)
+                            .on_click(move || {
+                                let _ = s_retry.send(AppMessage::DiscoveryBatchRefresh);
+                            }),
                     ))
                     .into(),
             );

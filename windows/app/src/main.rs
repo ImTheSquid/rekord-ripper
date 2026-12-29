@@ -1385,7 +1385,7 @@ impl Component for RekordRipperApp {
                     .state
                     .rows
                     .iter()
-                    .filter(|r| r.artwork_path.is_none() && r.row.origin == Origin::Local)
+                    .filter(|r| r.artwork_path.is_none() && r.row.origin != Origin::Stream)
                     .map(|r| r.row.id.clone())
                     .collect();
                 if !ids.is_empty() {
@@ -2178,7 +2178,9 @@ impl Component for RekordRipperApp {
                 .as_ref()
                 .and_then(|s| s.audio_path.as_ref())
                 .is_some();
-        let text_focused = self.state.text_input_focused;
+        let text_focused = self.state.text_input_focused
+            || self.state.settings_open
+            || self.state.active_dialog.is_some();
 
         let root_shell = Border::new()
             .background(Brush::Solid(BG_APP))
@@ -2436,17 +2438,28 @@ impl RekordRipperApp {
         };
         let s_q1 = sender.clone();
         let s_q2 = sender.clone();
-        let search_box = AutoSuggestBox::new()
-            .width(260.0)
-            .placeholder_text("Search (e.g. is:lossless bpm:120-130)")
-            .text(cur_query.as_str())
-            .items_source(hints)
-            .on_text_changed(move |t: std::rc::Rc<str>| {
-                let _ = s_q1.send(AppMessage::QueryChanged(t.to_string()));
+        let s_qf_in = sender.clone();
+        let s_qf_out = sender.clone();
+        let search_box = Border::new()
+            .on_got_focus(move |_: FocusEventInfo| {
+                let _ = s_qf_in.send(AppMessage::SetTextInputFocused(true));
             })
-            .on_suggestion_chosen(move |t: std::rc::Rc<str>| {
-                let _ = s_q2.send(AppMessage::QueryChanged(t.to_string()));
-            });
+            .on_lost_focus(move |_: FocusEventInfo| {
+                let _ = s_qf_out.send(AppMessage::SetTextInputFocused(false));
+            })
+            .content(
+                AutoSuggestBox::new()
+                    .width(260.0)
+                    .placeholder_text("Search (e.g. is:lossless bpm:120-130)")
+                    .text(cur_query.as_str())
+                    .items_source(hints)
+                    .on_text_changed(move |t: std::rc::Rc<str>| {
+                        let _ = s_q1.send(AppMessage::QueryChanged(t.to_string()));
+                    })
+                    .on_suggestion_chosen(move |t: std::rc::Rc<str>| {
+                        let _ = s_q2.send(AppMessage::QueryChanged(t.to_string()));
+                    }),
+            );
 
         // Right toolbar controls: Activity button (busy + attention badge), Settings, Inspector toggle
         let s_act = sender.clone();

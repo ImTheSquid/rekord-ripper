@@ -163,7 +163,7 @@ impl TrackRow {
 pub fn load_rows(db: &MasterDb) -> Result<Vec<TrackRow>> {
     let sql = "
         SELECT c.ID, c.Title, c.BPM, c.Length, c.Analysed, c.FileType,
-               c.FolderPath, c.ServiceID, c.UUID, c.ImagePath, a.Name AS Artist,
+               c.FolderPath, c.OrgFolderPath, c.ServiceID, c.UUID, c.ImagePath, a.Name AS Artist,
                k.ScaleName AS KeyName,
                (SELECT COUNT(*) FROM djmdCue
                  WHERE ContentID = c.ID
@@ -174,6 +174,7 @@ pub fn load_rows(db: &MasterDb) -> Result<Vec<TrackRow>> {
         WHERE c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL
         ORDER BY c.Title COLLATE NOCASE";
 
+    let cloud_root = crate::paths::cloud_sync_root();
     let mut stmt = db.conn.prepare(sql)?;
     let rows = stmt.query_map([], |r: &Row<'_>| {
         let mut row = TrackRow::from_db(RowInput {
@@ -187,9 +188,11 @@ pub fn load_rows(db: &MasterDb) -> Result<Vec<TrackRow>> {
             cue_count: r.get("cue_count")?,
         });
         let path = r.get::<_, Option<String>>("FolderPath")?;
+        let org_path = r.get::<_, Option<String>>("OrgFolderPath")?;
         let path = path.as_deref();
         let origin = crate::format::origin(row.file_type, path, r.get("ServiceID")?);
-        let present = crate::presence::check(origin, path);
+        let present =
+            crate::presence::check_with_cloud(origin, path, org_path.as_deref(), cloud_root.as_deref());
         row.tags = crate::format::track_tags(crate::format::TrackFacts {
             origin,
             file_type: row.file_type,
