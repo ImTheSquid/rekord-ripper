@@ -225,18 +225,37 @@ pub enum AppMessage {
     // Discovery (M6)
     DiscoveryTabSelected(DiscoveryTab),
     DiscoveryQueryChanged(String),
-    DiscoverySelectRow(String),
+    DiscoverySelectRow {
+        key: String,
+        ctrl: bool,
+    },
     DiscoveryCommand(String),
     DiscoveryToggleLive,
     DiscoveryOpenAddLinks,
-    DiscoveryOpenMatchLocal {
-        key: String,
+    DiscoveryOpenSettings,
+    DiscoveryOpenCartReview,
+    DiscoveryOpenEditTitle {
+        id: i64,
         title: String,
     },
-    DiscoveryOpenBandcampAmount {
-        key: String,
+    DiscoveryOpenMatchLocal {
+        id: i64,
         title: String,
-        current: String,
+        current_path: Option<String>,
+    },
+    DiscoveryOpenBandcampAmount {
+        id: i64,
+        title: String,
+    },
+    DiscoveryReviewBatch(Vec<i64>),
+    DiscoveryBatchEdit(serde_json::Value),
+    DiscoveryBatchRefresh,
+    DiscoveryBatchToggleOffers(i64),
+    DiscoveryBatchApprove,
+    DiscoveryBatchClose,
+    DiscoverySelectOfferDirect {
+        id: i64,
+        option: usize,
     },
 
     // Active ContentDialog interactions

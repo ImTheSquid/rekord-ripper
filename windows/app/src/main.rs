@@ -29,8 +29,8 @@ use crate::audio_deck::AudioDeck;
 use crate::core_worker::{CoreCommand, CoreHandle};
 use crate::messages::AppMessage;
 use crate::state::{
-    ActiveDialog, AppScope, AppState, DeckEditScope, MoveDir, SearchHint, display_title,
-    slot_index_to_kind,
+    ActiveDialog, AppScope, AppState, DeckEditScope, DiscoveryTab, MoveDir, SearchHint,
+    display_title, slot_index_to_kind,
 };
 use crate::ui::{
     BG_APP, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TONE_BAD, TONE_GOOD, TONE_WARN,
@@ -664,7 +664,38 @@ impl Component for RekordRipperApp {
                 self.sync_poll_request();
             }
             AppMessage::SelectAllVisible => {
-                if self.state.scope != AppScope::Discovery && !self.state.sorted_rows.is_empty() {
+                if self.state.scope == AppScope::Discovery {
+                    let tab_group = match self.state.discovery_tab {
+                        DiscoveryTab::Wanted => "Wanted",
+                        DiscoveryTab::Downloaded => "Downloaded",
+                        DiscoveryTab::Filed => "Filed",
+                        DiscoveryTab::Excluded => "Excluded",
+                    };
+                    let q = self.state.discovery_query.to_lowercase();
+                    self.state.discovery_selected_keys.clear();
+                    for row in &self.state.discovery.rows {
+                        let group = row
+                            .get("group")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if !group.eq_ignore_ascii_case(tab_group) {
+                            continue;
+                        }
+                        let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                        let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+                        let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                        if !q.is_empty()
+                            && !title.to_lowercase().contains(&q)
+                            && !detail.to_lowercase().contains(&q)
+                            && !source.to_lowercase().contains(&q)
+                        {
+                            continue;
+                        }
+                        if let Some(k) = row.get("key").and_then(|v| v.as_str()) {
+                            self.state.discovery_selected_keys.insert(k.to_owned());
+                        }
+                    }
+                } else if !self.state.sorted_rows.is_empty() {
                     self.state.selection.clear();
                     for entry in self.state.sorted_rows.iter() {
                         self.state
@@ -1524,12 +1555,35 @@ impl Component for RekordRipperApp {
             // Discovery
             AppMessage::DiscoveryTabSelected(tab) => {
                 self.state.discovery_tab = tab;
+                self.state.discovery_selected_key = None;
+                self.state.discovery_selected_keys.clear();
             }
             AppMessage::DiscoveryQueryChanged(q) => {
                 self.state.discovery_query = q;
             }
-            AppMessage::DiscoverySelectRow(k) => {
-                self.state.discovery_selected_key = Some(k);
+            AppMessage::DiscoverySelectRow { key, ctrl } => {
+                if ctrl {
+                    if !self.state.discovery_selected_keys.remove(&key) {
+                        self.state.discovery_selected_keys.insert(key.clone());
+                    }
+                    self.state.discovery_selected_key = Some(key.clone());
+                } else {
+                    self.state.discovery_selected_keys.clear();
+                    self.state.discovery_selected_keys.insert(key.clone());
+                    self.state.discovery_selected_key = Some(key.clone());
+                }
+                if self.state.discovery_selected_keys.len() == 1
+                    && let Some(row) = self
+                        .state
+                        .discovery
+                        .rows
+                        .iter()
+                        .find(|r| r.get("key").and_then(|v| v.as_str()) == Some(key.as_str()))
+                    && let Some(id) = row.get("id").and_then(|v| v.as_i64())
+                {
+                    let cmd = serde_json::json!({ "action": "inspect", "id": id }).to_string();
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                }
             }
             AppMessage::DiscoveryCommand(json) => {
                 self.core.send(CoreCommand::DiscoveryCommand(json));
@@ -1548,38 +1602,160 @@ impl Component for RekordRipperApp {
                     text: String::new(),
                 });
             }
-            AppMessage::DiscoveryOpenMatchLocal { key, title } => {
+            AppMessage::DiscoveryOpenSettings => {
+                self.state.settings_tab = 5; // Discovery tab
+                self.state.settings_open = true;
+            }
+            AppMessage::DiscoveryOpenCartReview => {
+                self.state.active_dialog = Some(ActiveDialog::DiscoveryCartReview);
+            }
+            AppMessage::DiscoveryOpenEditTitle { id, title } => {
+                self.state.active_dialog = Some(ActiveDialog::EditDiscoveryTitle { id, title });
+            }
+            AppMessage::DiscoveryOpenMatchLocal {
+                id,
+                title,
+                current_path,
+            } => {
+                let cmd = serde_json::json!({
+                    "action": "search_local",
+                    "id": id,
+                    "query": "",
+                })
+                .to_string();
+                self.core.send(CoreCommand::DiscoveryCommand(cmd));
                 self.state.active_dialog = Some(ActiveDialog::MatchLocalTrack {
-                    key,
+                    id,
                     title,
+                    current_path,
                     query: String::new(),
-                    selected_id: None,
+                    selected_path: None,
                 });
             }
-            AppMessage::DiscoveryOpenBandcampAmount {
-                key,
-                title,
-                current,
-            } => {
+            AppMessage::DiscoveryOpenBandcampAmount { id, title } => {
                 self.state.active_dialog = Some(ActiveDialog::SetBandcampAmount {
-                    key,
+                    id,
                     title,
-                    amount: current,
+                    amount: String::new(),
                 });
+            }
+            AppMessage::DiscoveryReviewBatch(ids) => {
+                if !ids.is_empty() {
+                    let token = next_batch_token();
+                    self.state.discovery_batch_token = token.clone();
+                    self.state.discovery_batch_expanded_id =
+                        if ids.len() == 1 { Some(ids[0]) } else { None };
+                    self.state.discovery_batch_ids = Some(ids.clone());
+                    let cmd = serde_json::json!({
+                        "action": "batch",
+                        "ids": ids,
+                        "token": token,
+                    })
+                    .to_string();
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                    if let Some(id) = self.state.discovery_batch_expanded_id {
+                        let icmd =
+                            serde_json::json!({ "action": "inspect", "id": id }).to_string();
+                        self.core.send(CoreCommand::DiscoveryCommand(icmd));
+                    }
+                }
+            }
+            AppMessage::DiscoveryBatchEdit(edit) => {
+                if let Some(ids) = self.state.discovery_batch_ids.clone() {
+                    let token = next_batch_token();
+                    self.state.discovery_batch_token = token.clone();
+                    let cmd = serde_json::json!({
+                        "action": "batch",
+                        "ids": ids,
+                        "token": token,
+                        "edit": edit,
+                    })
+                    .to_string();
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                }
+            }
+            AppMessage::DiscoveryBatchRefresh => {
+                if let Some(ids) = self.state.discovery_batch_ids.clone() {
+                    let token = next_batch_token();
+                    self.state.discovery_batch_token = token.clone();
+                    let cmd = serde_json::json!({
+                        "action": "batch",
+                        "ids": ids,
+                        "token": token,
+                    })
+                    .to_string();
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                }
+            }
+            AppMessage::DiscoveryBatchToggleOffers(id) => {
+                if self.state.discovery_batch_expanded_id == Some(id) {
+                    self.state.discovery_batch_expanded_id = None;
+                } else {
+                    self.state.discovery_batch_expanded_id = Some(id);
+                    let cmd = serde_json::json!({ "action": "inspect", "id": id }).to_string();
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                }
+            }
+            AppMessage::DiscoveryBatchApprove => {
+                let token = self.state.discovery_batch_token.clone();
+                if !token.is_empty() {
+                    let cmd =
+                        serde_json::json!({ "action": "approve", "token": token }).to_string();
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                }
+                self.state.discovery_batch_ids = None;
+                self.state.discovery_batch_expanded_id = None;
+            }
+            AppMessage::DiscoveryBatchClose => {
+                self.state.discovery_batch_ids = None;
+                self.state.discovery_batch_expanded_id = None;
+            }
+            AppMessage::DiscoverySelectOfferDirect { id, option } => {
+                let token = next_batch_token();
+                self.state.discovery_batch_token = token.clone();
+                self.state.discovery_batch_ids = Some(vec![id]);
+                self.state.discovery_batch_expanded_id = Some(id);
+                let cmd = serde_json::json!({
+                    "action": "batch",
+                    "ids": [id],
+                    "token": token,
+                    "edit": {
+                        "kind": "offer",
+                        "target": id,
+                        "option": option,
+                    },
+                })
+                .to_string();
+                self.core.send(CoreCommand::DiscoveryCommand(cmd));
             }
 
             // Dialog mutations & submissions
             AppMessage::DialogTextChanged(txt) => {
+                let mut local_search_cmd: Option<String> = None;
                 if let Some(ref mut d) = self.state.active_dialog {
                     match d {
                         ActiveDialog::NewPlaylist { name, .. } => *name = txt,
                         ActiveDialog::RenamePlaylist { name, .. } => *name = txt,
                         ActiveDialog::DefaultFilter { value, .. } => *value = txt,
                         ActiveDialog::AddMusicLinks { text } => *text = txt,
+                        ActiveDialog::EditDiscoveryTitle { title, .. } => *title = txt,
                         ActiveDialog::SetBandcampAmount { amount, .. } => *amount = txt,
-                        ActiveDialog::MatchLocalTrack { query, .. } => *query = txt,
+                        ActiveDialog::MatchLocalTrack { id, query, .. } => {
+                            *query = txt.clone();
+                            local_search_cmd = Some(
+                                serde_json::json!({
+                                    "action": "search_local",
+                                    "id": *id,
+                                    "query": txt,
+                                })
+                                .to_string(),
+                            );
+                        }
                         _ => {}
                     }
+                }
+                if let Some(cmd) = local_search_cmd {
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
                 }
             }
             AppMessage::DialogBoolChanged(val) => {
@@ -1590,10 +1766,10 @@ impl Component for RekordRipperApp {
                 }
             }
             AppMessage::DialogSelectOption(opt) => {
-                if let Some(ActiveDialog::MatchLocalTrack { selected_id, .. }) =
+                if let Some(ActiveDialog::MatchLocalTrack { selected_path, .. }) =
                     self.state.active_dialog.as_mut()
                 {
-                    *selected_id = Some(opt);
+                    *selected_path = Some(opt);
                 }
             }
             AppMessage::DialogPrimary => {
@@ -1682,23 +1858,64 @@ impl Component for RekordRipperApp {
                             r#"{"action":"set_live","enabled":true}"#.into(),
                         ));
                     }
-                    ActiveDialog::SetBandcampAmount { key, amount, .. } => {
-                        let cmd = serde_json::json!({
-                            "cmd": "set_amount",
-                            "key": key,
-                            "amount": amount.trim(),
-                        })
-                        .to_string();
-                        self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                    ActiveDialog::EditDiscoveryTitle { id, title } => {
+                        let clean = title.trim();
+                        if !clean.is_empty() {
+                            let cmd = serde_json::json!({
+                                "action": "edit",
+                                "id": id,
+                                "title": clean,
+                            })
+                            .to_string();
+                            self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                        }
+                    }
+                    ActiveDialog::SetBandcampAmount { id, amount, .. } => {
+                        if let Some(ids) = self.state.discovery_batch_ids.clone() {
+                            let token = next_batch_token();
+                            self.state.discovery_batch_token = token.clone();
+                            let cmd = serde_json::json!({
+                                "action": "batch",
+                                "ids": ids,
+                                "token": token,
+                                "edit": {
+                                    "kind": "amount",
+                                    "target": id,
+                                    "amount": amount.trim(),
+                                },
+                            })
+                            .to_string();
+                            self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                        }
                     }
                     ActiveDialog::MatchLocalTrack {
-                        key, selected_id, ..
+                        id, selected_path, ..
                     } => {
-                        if let Some(tid) = selected_id {
+                        if let Some(path) = selected_path {
                             let cmd = serde_json::json!({
-                                "cmd": "match_local",
-                                "key": key,
-                                "track_id": tid,
+                                "action": "match",
+                                "id": id,
+                                "path": path,
+                            })
+                            .to_string();
+                            self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                        }
+                        self.core.send(CoreCommand::DiscoveryCommand(
+                            r#"{"action":"search_local"}"#.into(),
+                        ));
+                    }
+                    ActiveDialog::DiscoveryCartReview => {
+                        let items: Vec<serde_json::Value> = self
+                            .state
+                            .discovery
+                            .jobs
+                            .iter()
+                            .filter_map(|j| j.get("cart_item").filter(|v| !v.is_null()).cloned())
+                            .collect();
+                        if !items.is_empty() {
+                            let cmd = serde_json::json!({
+                                "action": "add_to_cart",
+                                "items": items,
                             })
                             .to_string();
                             self.core.send(CoreCommand::DiscoveryCommand(cmd));
@@ -1711,24 +1928,47 @@ impl Component for RekordRipperApp {
                 let Some(dialog) = self.state.active_dialog.take() else {
                     return;
                 };
-                if let ActiveDialog::DefaultFilter { value, .. } = dialog {
-                    let clean = value.trim().to_owned();
-                    for col in Collection::ALL {
-                        let key = format!("{col:?}");
-                        if clean.is_empty() {
-                            self.state.prefs.collection_default_filters.remove(&key);
-                        } else {
-                            self.state
-                                .prefs
-                                .collection_default_filters
-                                .insert(key, clean.clone());
+                match dialog {
+                    ActiveDialog::DefaultFilter { value, .. } => {
+                        let clean = value.trim().to_owned();
+                        for col in Collection::ALL {
+                            let key = format!("{col:?}");
+                            if clean.is_empty() {
+                                self.state.prefs.collection_default_filters.remove(&key);
+                            } else {
+                                self.state
+                                    .prefs
+                                    .collection_default_filters
+                                    .insert(key, clean.clone());
+                            }
                         }
+                        self.state.prefs.save();
+                        self.sync_poll_request();
                     }
-                    self.state.prefs.save();
-                    self.sync_poll_request();
+                    ActiveDialog::MatchLocalTrack { id, .. } => {
+                        let cmd = serde_json::json!({
+                            "action": "match",
+                            "id": id,
+                            "path": "",
+                        })
+                        .to_string();
+                        self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                        self.core.send(CoreCommand::DiscoveryCommand(
+                            r#"{"action":"search_local"}"#.into(),
+                        ));
+                    }
+                    _ => {}
                 }
             }
             AppMessage::DialogClose => {
+                if matches!(
+                    self.state.active_dialog,
+                    Some(ActiveDialog::MatchLocalTrack { .. })
+                ) {
+                    self.core.send(CoreCommand::DiscoveryCommand(
+                        r#"{"action":"search_local"}"#.into(),
+                    ));
+                }
                 self.state.active_dialog = None;
             }
             AppMessage::SetTextInputFocused(focused) => {
@@ -2404,6 +2644,12 @@ pub(crate) fn generate_demo_waveform() -> (
         },
     ];
     (rgb, fps, duration_sec, beats, anchors, cues)
+}
+
+fn next_batch_token() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("win-batch-{n}")
 }
 
 fn main() -> windows_core::Result<()> {

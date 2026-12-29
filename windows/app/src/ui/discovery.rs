@@ -1,15 +1,53 @@
 //! Full Discovery Workspace (`Wanted` / `Downloaded` / `Filed` / `Excluded`,
-//! Preview/Live toggle, Actions menu, Job view, Acquisition Batch review with
-//! Bandcamp price & USD FX totals, Cart Review, ZIP Archive cleanup, and Inspector).
+//! Preview/Live toggle, Actions menu, live SoundCloud sync & metadata progress,
+//! Acquisition Batch Review with per-item/batch source selection, Offers & Albums
+//! inspection, Bandcamp price & USD FX totals, Cart Review, ZIP Archive cleanup,
+//! active Acquisition Jobs, and full Discovery Inspector).
+//!
+//! 1:1 parity with `macos/app/Sources/RekordRipper/DiscoveryView.swift`.
+
+use std::collections::BTreeMap;
 
 use windows_reactor::*;
 
 use crate::messages::AppMessage;
-use crate::state::{AppState, DiscoveryTab};
+use crate::state::{AppState, DiscoverySnapshot, DiscoveryTab};
 use crate::ui::{
     ACCENT_BLUE, BG_ELEVATED, BG_ROW_ALT, BG_SELECTION, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED,
     TONE_BAD, TONE_GOOD, TONE_WARN, callout, pill, section_header,
 };
+
+fn row_group(row: &serde_json::Value) -> &str {
+    row.get("group")
+        .and_then(|v| v.as_str())
+        .or_else(|| row.get("status").and_then(|v| v.as_str()))
+        .unwrap_or("")
+}
+
+fn row_id(row: &serde_json::Value) -> Option<i64> {
+    row.get("id").and_then(|v| v.as_i64())
+}
+
+fn wanted_request_ids(d: &DiscoverySnapshot) -> Vec<i64> {
+    d.rows
+        .iter()
+        .filter(|r| row_group(r).eq_ignore_ascii_case("Wanted"))
+        .filter_map(row_id)
+        .collect()
+}
+
+fn cart_ready_jobs(d: &DiscoverySnapshot) -> Vec<&serde_json::Value> {
+    d.jobs
+        .iter()
+        .filter(|j| j.get("cart_item").is_some_and(|v| !v.is_null()))
+        .collect()
+}
+
+fn bandcamp_cart_configured(state: &AppState) -> bool {
+    ["bandcamp.identity_cookie", "bandcamp.cart_client_id"]
+        .iter()
+        .all(|k| state.credentials.iter().any(|(c, st)| c.key == *k && st.set))
+}
 
 pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -> View {
     let d = &state.discovery;
@@ -26,12 +64,12 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                     .children((
                         TextBlock::new().text("Discovery Not Configured").font_size(18.0),
                         TextBlock::new()
-                            .text("Configure your Discovery library and downloads folders in Settings → Discovery to track wanted releases, Bandcamp carts, and automatic filing.")
+                            .text("Configure your Discovery sources and folders in Settings → Discovery to track wanted releases, Bandcamp carts, and automatic filing.")
                             .foreground(Brush::Solid(TEXT_MUTED))
                             .text_wrapping(TextWrapping::Wrap)
                             .max_width(440.0),
-                        Button::new().content("Open Settings…").on_click(move || {
-                            let _ = s_set.send(AppMessage::OpenSettings);
+                        Button::new().content("Discovery Settings…").on_click(move || {
+                            let _ = s_set.send(AppMessage::DiscoveryOpenSettings);
                         }),
                     )),
             )
@@ -43,15 +81,10 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
     let count_group = |name: &str| -> usize {
         d.rows
             .iter()
-            .filter(|r| {
-                r.get("group")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|g| g.eq_ignore_ascii_case(name))
-            })
+            .filter(|r| row_group(r).eq_ignore_ascii_case(name))
             .count()
     };
 
-    // Header bar: Tabs + Mode toggle + Sync + Actions
     let tab_btn = |tab: DiscoveryTab, label: String| {
         let active = state.discovery_tab == tab;
         let s = sender.clone();
@@ -63,65 +96,108 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             })
     };
 
-    let s_live = sender.clone();
-    let s_add = sender.clone();
-    let s_sync = sender.clone();
-    let s_act = sender.clone();
-
-    let has_sc = d
+    let has_sc_likes = d
         .settings
         .soundcloud
         .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_sc = has_sc_likes
         || d.settings
             .soundcloud_playlist
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
+    let all_wanted_ids = wanted_request_ids(d);
+    let has_cart_items = !cart_ready_jobs(d).is_empty();
 
-    let actions_menu = Menu::new(
-        [
-            MenuItem::item("sync_recent", "Sync SoundCloud (Recent)"),
-            MenuItem::item("sync_older", "Sync Older SoundCloud Likes"),
-            MenuItem::item("sync_all", "Sync All SoundCloud Likes"),
-            MenuItem::separator("d_s1"),
-            MenuItem::item(
-                "toggle_pause",
-                if d.paused {
-                    "Resume Discovery Downloads"
-                } else {
-                    "Pause Discovery Downloads"
-                },
-            ),
-            MenuItem::separator("d_s2"),
-            MenuItem::item("open_cart", "Open Bandcamp Cart in Browser"),
-        ],
-        move |k: Key| match k.as_str() {
-            Some("sync_recent") => {
-                let _ = s_act.send(AppMessage::DiscoveryCommand(
-                    r#"{"action":"sync","older":false}"#.into(),
-                ));
-            }
-            Some("sync_older") => {
-                let _ = s_act.send(AppMessage::DiscoveryCommand(
-                    r#"{"action":"sync","older":true}"#.into(),
-                ));
-            }
-            Some("sync_all") => {
-                let _ = s_act.send(AppMessage::DiscoveryCommand(
-                    r#"{"action":"sync_all"}"#.into(),
-                ));
-            }
-            Some("toggle_pause") => {
-                let _ = s_act.send(AppMessage::DiscoveryCommand(
-                    r#"{"action":"pause"}"#.into(),
-                ));
-            }
-            Some("open_cart") => {
-                let _ = crate::os_win::open_with_default_app("https://bandcamp.com/cart");
-            }
-            _ => {}
-        },
-    );
+    let s_live = sender.clone();
+    let s_sync = sender.clone();
+    let s_rev_all = sender.clone();
+    let s_act = sender.clone();
+    let wanted_for_menu = all_wanted_ids.clone();
+    let wanted_for_btn = all_wanted_ids.clone();
+
+    let mut act_items: Vec<MenuItem> = Vec::new();
+    if !all_wanted_ids.is_empty() {
+        act_items.push(MenuItem::item(
+            "review_all",
+            format!("Review All Wanted ({})…", all_wanted_ids.len()),
+        ));
+    }
+    act_items.push(MenuItem::item("add_links", "Add Music Links…"));
+    if has_sc {
+        act_items.push(MenuItem::item(
+            "sync_recent",
+            format!("Sync {}", d.sync_source_label()),
+        ));
+    } else {
+        act_items.push(MenuItem::disabled("sync_recent", "Sync Sources"));
+    }
+    if has_sc_likes {
+        act_items.push(MenuItem::item("sync_older", "Load Older SoundCloud Likes"));
+        act_items.push(MenuItem::item(
+            "sync_all",
+            "Load All Public SoundCloud Likes",
+        ));
+    }
+    act_items.push(MenuItem::separator("d_s1"));
+    let pause_lbl = if d.paused {
+        "Resume Downloads"
+    } else {
+        "Pause Downloads"
+    };
+    act_items.push(if d.live {
+        MenuItem::item("toggle_pause", pause_lbl)
+    } else {
+        MenuItem::disabled("toggle_pause", pause_lbl)
+    });
+    let cart_lbl = "Add Approved Releases to Cart…";
+    act_items.push(if d.live && !d.cart_busy && has_cart_items {
+        MenuItem::item("cart_review", cart_lbl)
+    } else {
+        MenuItem::disabled("cart_review", cart_lbl)
+    });
+    act_items.push(MenuItem::item("open_cart", "Open Bandcamp Cart"));
+    act_items.push(MenuItem::separator("d_s2"));
+    act_items.push(MenuItem::item("disc_settings", "Discovery Settings…"));
+
+    let actions_menu = Menu::new(act_items, move |k: Key| match k.as_str() {
+        Some("review_all") => {
+            let _ = s_act.send(AppMessage::DiscoveryReviewBatch(wanted_for_menu.clone()));
+        }
+        Some("add_links") => {
+            let _ = s_act.send(AppMessage::DiscoveryOpenAddLinks);
+        }
+        Some("sync_recent") => {
+            let _ = s_act.send(AppMessage::DiscoveryCommand(
+                r#"{"action":"sync","older":false}"#.into(),
+            ));
+        }
+        Some("sync_older") => {
+            let _ = s_act.send(AppMessage::DiscoveryCommand(
+                r#"{"action":"sync","older":true}"#.into(),
+            ));
+        }
+        Some("sync_all") => {
+            let _ = s_act.send(AppMessage::DiscoveryCommand(
+                r#"{"action":"sync_all"}"#.into(),
+            ));
+        }
+        Some("toggle_pause") => {
+            let _ = s_act.send(AppMessage::DiscoveryCommand(
+                r#"{"action":"pause"}"#.into(),
+            ));
+        }
+        Some("cart_review") => {
+            let _ = s_act.send(AppMessage::DiscoveryOpenCartReview);
+        }
+        Some("open_cart") => {
+            let _ = crate::os_win::open_with_default_app("https://bandcamp.com/cart");
+        }
+        Some("disc_settings") => {
+            let _ = s_act.send(AppMessage::DiscoveryOpenSettings);
+        }
+        _ => {}
+    });
 
     let tab_label = |base: &str, n: usize| {
         if n > 0 {
@@ -132,28 +208,38 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
     };
 
     let mut header_right: Vec<View> = Vec::new();
+    if state.discovery_tab == DiscoveryTab::Wanted && !wanted_for_btn.is_empty() {
+        header_right.push(
+            Button::new()
+                .content("Review All…")
+                .on_click(move || {
+                    let _ = s_rev_all.send(AppMessage::DiscoveryReviewBatch(
+                        wanted_for_btn.clone(),
+                    ));
+                })
+                .into(),
+        );
+    }
     if has_sc {
         header_right.push(
             Button::new()
-                .content(if d.syncing { "Syncing…" } else { "Sync SoundCloud" })
+                .content(if d.syncing { "Syncing…" } else { "Sync" })
                 .is_enabled(!d.syncing)
                 .on_click(move || {
                     let _ = s_sync.send(AppMessage::DiscoveryCommand(
                         r#"{"action":"sync","older":false}"#.into(),
                     ));
                 })
+                .tooltip(format!("Sync {}", d.sync_source_label()))
                 .into(),
         );
     }
     header_right.push(
         Button::new()
-            .content("+ Add Links…")
-            .on_click(move || {
-                let _ = s_add.send(AppMessage::DiscoveryOpenAddLinks);
-            })
+            .content("Actions ▾")
+            .menu(actions_menu)
             .into(),
     );
-    header_right.push(DropDownButton::new().content("Actions").menu(actions_menu).into());
     header_right.push(
         ToggleButton::new()
             .content(if d.live { "● Live" } else { "Preview" })
@@ -224,13 +310,19 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 d.rows.len()
             )
         } else if d.syncing {
-            let mut parts = vec!["Fetching SoundCloud feed via yt-dlp (this can take a moment for large libraries)".to_owned()];
+            let mut parts = vec![
+                "Fetching SoundCloud feed via yt-dlp (this can take a moment for large libraries)"
+                    .to_owned(),
+            ];
             if !d.rows.is_empty() {
                 parts.push(format!("{} tracked so far", d.rows.len()));
             }
             parts.join(" · ")
         } else {
-            format!("Resolving artist/title and matching against your library ({} total)", d.rows.len())
+            format!(
+                "Resolving artist/title and matching against your library ({} total)",
+                d.rows.len()
+            )
         };
         top_items.push(
             Border::new()
@@ -258,7 +350,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         );
     }
 
-    // Persistent status strip (last SoundCloud sync summary, downloads mode, library watch status)
+    // Persistent status strip
     {
         let mut status_parts: Vec<String> = Vec::new();
         if !d.status.trim().is_empty() {
@@ -298,123 +390,20 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         top_items.push(callout(le, TONE_WARN));
     }
 
-    // Active Discovery Job banner
-    if let Some(ref job) = d.job {
-        let title = job
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Discovery job running…");
-        let detail = job.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-        let s_cancel = sender.clone();
-        top_items.push(
-            Border::new()
-                .margin(Thickness::xy(10.0, 4.0))
-                .padding(Thickness::uniform(10.0))
-                .corner_radius(6.0)
-                .background(Brush::Solid(BG_ELEVATED))
-                .content(
-                    Grid::new()
-                        .columns([GridLength::Star(1.0), GridLength::Auto])
-                        .children((
-                            StackPanel::new()
-                                .orientation(Orientation::Vertical)
-                                .spacing(4.0)
-                                .grid_column(0)
-                                .children((
-                                    TextBlock::new().text(title).font_size(13.0),
-                                    TextBlock::new()
-                                        .text(detail)
-                                        .font_size(11.5)
-                                        .foreground(Brush::Solid(TEXT_MUTED)),
-                                    ProgressBar::new().is_indeterminate(true),
-                                )),
-                            Button::new()
-                                .content("Cancel")
-                                .grid_column(1)
-                                .on_click(move || {
-                                    let _ = s_cancel.send(AppMessage::DiscoveryCommand(
-                                        r#"{"cmd":"cancel_job"}"#.into(),
-                                    ));
-                                }),
-                        )),
-                )
-                .into(),
-        );
-    }
-
-    // Acquisition Batch Review card (when `plan` or `batch` is present)
-    if let Some(ref batch) = d.plan.as_ref().or(d.batch.as_ref()) {
-        top_items.push(build_batch_review_panel(batch, sender.clone()));
-    }
-
-    // Bandcamp Cart Review card (when `cart_review` is present)
-    if let Some(ref cart) = d.cart_review {
-        top_items.push(build_cart_review_panel(cart, sender.clone()));
-    }
-
-    // ZIP Archives cleanup strip (if archives need attention)
-    if !d.archives.is_empty() {
-        let mut a_rows: Vec<View> = vec![section_header(format!("ZIP Archives ({})", d.archives.len()))];
-        for arch in d.archives.iter().take(6) {
-            let path = arch
-                .as_str()
-                .or_else(|| arch.get("path").and_then(|v| v.as_str()))
-                .or_else(|| arch.get("name").and_then(|v| v.as_str()))
-                .unwrap_or("archive.zip")
-                .to_owned();
-            let name = std::path::Path::new(&path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&path)
-                .to_owned();
-            let path_k = path.clone();
-            let path_v = path.clone();
-            let s_keep = sender.clone();
-            let s_ver = sender.clone();
-            a_rows.push(
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .children((
-                        TextBlock::new()
-                            .text(name)
-                            .font_size(12.0)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .grid_column(0),
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(6.0)
-                            .grid_column(1)
-                            .children((
-                                Button::new().content("Keep ZIP").on_click(move || {
-                                    let _ = s_keep.send(AppMessage::DiscoveryCommand(
-                                        serde_json::json!({"action":"review_archive","path":path_k,"keep":true}).to_string(),
-                                    ));
-                                }),
-                                Button::new().content("Verify for Cleanup").on_click(move || {
-                                    let _ = s_ver.send(AppMessage::DiscoveryCommand(
-                                        serde_json::json!({"action":"review_archive","path":path_v,"keep":false})
-                                            .to_string(),
-                                    ));
-                                }),
-                            )),
-                    ))
-                    .into(),
-            );
-        }
-        top_items.push(
-            Border::new()
-                .margin(Thickness::xy(10.0, 4.0))
-                .padding(Thickness::uniform(10.0))
-                .corner_radius(6.0)
-                .background(Brush::Solid(BG_ELEVATED))
-                .content(
-                    StackPanel::new()
-                        .orientation(Orientation::Vertical)
-                        .spacing(6.0)
-                        .children(a_rows),
-                )
-                .into(),
-        );
+    // When Acquisition Batch Review is open, show it full-width in the Discovery workspace!
+    if state.discovery_batch_ids.is_some() {
+        return Grid::new()
+            .rows([GridLength::Auto, GridLength::Star(1.0)])
+            .children((
+                StackPanel::new()
+                    .orientation(Orientation::Vertical)
+                    .children(top_items)
+                    .grid_row(0),
+                Border::new()
+                    .grid_row(1)
+                    .content(build_batch_review_workspace(state, sender)),
+            ))
+            .into();
     }
 
     // Rows list filtered by active tab (`group`) & search query
@@ -427,17 +416,16 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
     let q = state.discovery_query.to_lowercase();
     let mut list_rows: Vec<View> = Vec::new();
     for (idx, row) in d.rows.iter().enumerate() {
-        let group = row
-            .get("group")
-            .and_then(|v| v.as_str())
-            .or_else(|| row.get("status").and_then(|v| v.as_str()))
-            .unwrap_or("");
+        let group = row_group(row);
         if !group.eq_ignore_ascii_case(tab_group) {
             continue;
         }
         let status = row.get("status").and_then(|v| v.as_str()).unwrap_or(group);
         let loading = row.get("loading").and_then(|v| v.as_bool()).unwrap_or(false);
-        let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("(untitled)");
+        let title = row
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("(untitled)");
         let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
         let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
         let key = row
@@ -452,16 +440,20 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         {
             continue;
         }
-        let is_sel = state.discovery_selected_key.as_deref() == Some(key.as_str());
+        let is_sel = state.discovery_selected_keys.contains(&key)
+            || state.discovery_selected_key.as_deref() == Some(key.as_str());
         let s_sel = sender.clone();
         let key_sel = key.clone();
         let pill_color = if loading {
             TONE_WARN
-        } else if status.eq_ignore_ascii_case("Filed") || status.eq_ignore_ascii_case("Downloaded") {
+        } else if status.eq_ignore_ascii_case("Filed") || status.eq_ignore_ascii_case("Downloaded")
+        {
             TONE_GOOD
         } else {
             ACCENT_BLUE
         };
+
+        let ctx_menu = build_row_context_menu(row, d, sender.clone());
 
         list_rows.push(
             Border::new()
@@ -475,7 +467,11 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 })
                 .on_pointer_pressed(move |p: PointerEventInfo| {
                     if p.is_left_button_pressed {
-                        let _ = s_sel.send(AppMessage::DiscoverySelectRow(key_sel.clone()));
+                        let ctrl = p.modifiers.contains(InputModifiers::CONTROL);
+                        let _ = s_sel.send(AppMessage::DiscoverySelectRow {
+                            key: key_sel.clone(),
+                            ctrl,
+                        });
                     }
                 })
                 .content(
@@ -510,15 +506,17 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                                 .foreground(Brush::Solid(TEXT_MUTED))
                                 .text_trimming(TextTrimming::CharacterEllipsis)
                                 .grid_column(2),
-                            Border::new()
-                                .grid_column(3)
-                                .content(pill(
-                                    if loading { format!("{status}…") } else { status.to_owned() },
-                                    pill_color,
-                                )),
+                            Border::new().grid_column(3).content(pill(
+                                if loading {
+                                    format!("{status}…")
+                                } else {
+                                    status.to_owned()
+                                },
+                                pill_color,
+                            )),
                         )),
                 )
-                .into(),
+                .menu(ctx_menu),
         );
     }
 
@@ -561,181 +559,908 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         .into()
 }
 
-fn build_batch_review_panel(batch: &serde_json::Value, sender: LocalSender<AppMessage>) -> View {
-    let items = batch
-        .get("items")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let total_usd = batch
-        .get("total_usd")
+fn build_row_context_menu(
+    row: &serde_json::Value,
+    d: &DiscoverySnapshot,
+    sender: LocalSender<AppMessage>,
+) -> Menu {
+    let key = row
+        .get("key")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_owned();
+    let title = row
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(untitled)")
+        .to_owned();
+    let group = row_group(row).to_owned();
+    let req_id = row_id(row);
+    let url = row
+        .get("url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let path = row
+        .get("path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let candidate_path = row
+        .get("candidate_path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let has_match = row
+        .get("has_match")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let job_state = req_id
+        .and_then(|id| {
+            d.jobs
+                .iter()
+                .find(|j| j.get("id").and_then(|v| v.as_i64()) == Some(id))
+        })
+        .and_then(|j| j.get("state").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_owned();
 
-    let mut rows: Vec<View> = vec![
-        section_header(format!(
-            "Acquisition Batch Review ({} item(s){})",
-            items.len(),
-            if total_usd.is_empty() {
-                String::new()
-            } else {
-                format!(" · Est. {total_usd}")
+    let mut items: Vec<MenuItem> = Vec::new();
+    if req_id.is_some() && group.eq_ignore_ascii_case("Wanted") {
+        items.push(MenuItem::item("review", "Review Acquisition…"));
+        items.push(MenuItem::separator("rc_s0"));
+    }
+    if url.is_some() {
+        items.push(MenuItem::item("open_url", "Open Original"));
+    }
+    if path.is_some() {
+        items.push(MenuItem::item("reveal", "Reveal File"));
+    }
+    if url.is_some() || path.is_some() {
+        items.push(MenuItem::separator("rc_s1"));
+    }
+    if req_id.is_some() {
+        items.push(MenuItem::item("refresh_offers", "Refresh Offers"));
+        items.push(MenuItem::item("edit_title", "Edit Search Title…"));
+        items.push(MenuItem::item("match_local", "Match Local File…"));
+    }
+    if req_id.is_some() && candidate_path.is_some() {
+        items.push(MenuItem::item("confirm_match", "Confirm Match"));
+    }
+    if has_match {
+        items.push(MenuItem::item("dismiss_match", "Dismiss Candidate"));
+    }
+    if job_state == "pick" {
+        items.push(MenuItem::item("toggle_manual", "Mark Manual Only"));
+    } else if matches!(job_state.as_str(), "skip" | "review" | "failed") {
+        items.push(MenuItem::item("toggle_manual", "Include in Batch"));
+    }
+    if d.live && group.eq_ignore_ascii_case("Downloaded") {
+        items.push(MenuItem::item("approve_filing", "Approve Filing"));
+    }
+    items.push(MenuItem::separator("rc_s2"));
+    items.push(MenuItem::item(
+        "toggle_exclude",
+        if group.eq_ignore_ascii_case("Excluded") {
+            "Restore Discovery"
+        } else {
+            "Exclude"
+        },
+    ));
+
+    Menu::new(items, move |k: Key| match k.as_str() {
+        Some("review") => {
+            if let Some(id) = req_id {
+                let _ = sender.send(AppMessage::DiscoveryReviewBatch(vec![id]));
             }
-        )),
-    ];
+        }
+        Some("open_url") => {
+            if let Some(ref u) = url {
+                let _ = crate::os_win::open_with_default_app(u);
+            }
+        }
+        Some("reveal") => {
+            if let Some(ref p) = path {
+                let _ = crate::os_win::reveal_in_explorer(std::path::Path::new(p));
+            }
+        }
+        Some("refresh_offers") => {
+            if let Some(id) = req_id {
+                let _ = sender.send(AppMessage::DiscoveryCommand(
+                    serde_json::json!({"action":"refresh_offers","id":id}).to_string(),
+                ));
+            }
+        }
+        Some("edit_title") => {
+            if let Some(id) = req_id {
+                let _ = sender.send(AppMessage::DiscoveryOpenEditTitle {
+                    id,
+                    title: title.clone(),
+                });
+            }
+        }
+        Some("match_local") => {
+            if let Some(id) = req_id {
+                let _ = sender.send(AppMessage::DiscoveryOpenMatchLocal {
+                    id,
+                    title: title.clone(),
+                    current_path: path.clone(),
+                });
+            }
+        }
+        Some("confirm_match") => {
+            if let (Some(id), Some(cp)) = (req_id, candidate_path.as_ref()) {
+                let _ = sender.send(AppMessage::DiscoveryCommand(
+                    serde_json::json!({"action":"match","id":id,"path":cp}).to_string(),
+                ));
+            }
+        }
+        Some("dismiss_match") => {
+            let _ = sender.send(AppMessage::DiscoveryCommand(
+                serde_json::json!({"action":"dismiss_match","key":key}).to_string(),
+            ));
+        }
+        Some("toggle_manual") => {
+            if let Some(id) = req_id {
+                let _ = sender.send(AppMessage::DiscoveryCommand(
+                    serde_json::json!({"action":"manual","id":id}).to_string(),
+                ));
+            }
+        }
+        Some("approve_filing") => {
+            let _ = sender.send(AppMessage::DiscoveryCommand(
+                serde_json::json!({"action":"review_file","key":key}).to_string(),
+            ));
+        }
+        Some("toggle_exclude") => {
+            let _ = sender.send(AppMessage::DiscoveryCommand(
+                serde_json::json!({"action":"exclude","key":key}).to_string(),
+            ));
+        }
+        _ => {}
+    })
+}
 
-    for item in items.iter().take(20) {
-        let key = item
-            .get("key")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let title = item
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("(untitled)")
-            .to_owned();
-        let source = item.get("choice").and_then(|v| v.as_str()).unwrap_or("Skip");
-        let price = item
-            .get("price")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let s_amt = sender.clone();
-        let key_amt = key.clone();
-        let title_amt = title.clone();
-        let price_amt = price.clone();
-        rows.push(
+/// Full-width embedded Acquisition Batch Review workspace (1:1 port of macOS `DiscoveryBatch`).
+fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage>) -> View {
+    let d = &state.discovery;
+    let plan = d.plan.as_ref().filter(|p| {
+        p.get("token").and_then(|v| v.as_str()) == Some(state.discovery_batch_token.as_str())
+    });
+    let review_err = d.review_error.as_ref().filter(|e| {
+        e.get("token").and_then(|v| v.as_str()) == Some(state.discovery_batch_token.as_str())
+    });
+
+    // Header row: Title + Apply Source to Batch + Close
+    let mut header_right: Vec<View> = Vec::new();
+    if let Some(p) = plan {
+        let items = p
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let editable_items: Vec<&serde_json::Value> = items
+            .iter()
+            .filter(|i| i.get("editable").and_then(|v| v.as_bool()).unwrap_or(false))
+            .collect();
+        if editable_items.len() > 1 {
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for item in &editable_items {
+                if let Some(srcs) = item.get("sources").and_then(|v| v.as_array()) {
+                    for s in srcs.iter().filter_map(|v| v.as_str()) {
+                        *counts.entry(s.to_owned()).or_insert(0) += 1;
+                    }
+                }
+            }
+            if !counts.is_empty() {
+                let total_ed = editable_items.len();
+                let menu_items: Vec<MenuItem> = counts
+                    .iter()
+                    .map(|(src, cnt)| {
+                        MenuItem::item(src.as_str(), format!("{src} ({cnt} of {total_ed})"))
+                    })
+                    .collect();
+                let s_batch = sender.clone();
+                let batch_menu = Menu::new(menu_items, move |k: Key| {
+                    if let Some(src) = k.as_str() {
+                        let _ = s_batch.send(AppMessage::DiscoveryBatchEdit(serde_json::json!({
+                            "kind": "source",
+                            "source": src,
+                        })));
+                    }
+                });
+                header_right.push(
+                    Button::new()
+                        .content("Apply to Batch ▾")
+                        .menu(batch_menu)
+                        .into(),
+                );
+            }
+        }
+    }
+    let s_close = sender.clone();
+    header_right.push(
+        Button::new()
+            .content("Close Review")
+            .on_click(move || {
+                let _ = s_close.send(AppMessage::DiscoveryBatchClose);
+            })
+            .into(),
+    );
+
+    let header = Border::new()
+        .padding(Thickness::xy(14.0, 10.0))
+        .background(Brush::Solid(BG_ELEVATED))
+        .border_brush(Brush::Solid(BORDER_SUBTLE))
+        .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+        .content(
             Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
-                .column_spacing(8.0)
+                .columns([GridLength::Star(1.0), GridLength::Auto])
                 .children((
                     TextBlock::new()
-                        .text(&title)
-                        .font_size(12.5)
-                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .text("Review Acquisition")
+                        .font_size(16.0)
                         .vertical_alignment(VerticalAlignment::Center)
                         .grid_column(0),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .grid_column(1)
+                        .children(header_right),
+                )),
+        );
+
+    // Body: item list with per-item source picker & expandable Offers & Albums
+    let body: View = if let Some(p) = plan {
+        let items = p
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if items.is_empty() {
+            Border::new()
+                .padding(Thickness::uniform(24.0))
+                .content(
                     TextBlock::new()
-                        .text(format!(
-                            "{source}{}",
-                            if price.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" · {price}")
-                            }
-                        ))
-                        .font_size(12.0)
+                        .text("No releases to review.")
+                        .foreground(Brush::Solid(TEXT_MUTED))
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                )
+                .into()
+        } else {
+            let mut item_views: Vec<View> = Vec::new();
+            for item in items {
+                item_views.push(build_batch_item_row(state, item, sender.clone()));
+            }
+            ScrollViewer::new()
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .content(
+                    Border::new()
+                        .padding(Thickness::new(14.0, 10.0, 18.0, 10.0))
+                        .content(
+                            StackPanel::new()
+                                .orientation(Orientation::Vertical)
+                                .spacing(8.0)
+                                .children(item_views),
+                        ),
+                )
+                .into()
+        }
+    } else if let Some(err) = review_err {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Review failed.");
+        let s_retry = sender.clone();
+        Border::new()
+            .padding(Thickness::uniform(20.0))
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Vertical)
+                    .spacing(10.0)
+                    .children((
+                        callout(msg, TONE_BAD),
+                        Button::new().content("Refresh Batch").on_click(move || {
+                            let _ = s_retry.send(AppMessage::DiscoveryBatchRefresh);
+                        }),
+                    )),
+            )
+            .into()
+    } else {
+        Border::new()
+            .padding(Thickness::uniform(24.0))
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Vertical)
+                    .spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .text("Updating offers and Bandcamp prices…")
+                            .foreground(Brush::Solid(TEXT_MUTED)),
+                        ProgressBar::new().is_indeterminate(true),
+                    )),
+            )
+            .into()
+    };
+
+    // Footer: summary, USD total, preview notice, Approve / Add to Cart button
+    let mut footer_items: Vec<View> = Vec::new();
+    if let Some(p) = plan {
+        let price_error = p
+            .get("price_error")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let summary = p.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+        let total = p.get("total").and_then(|v| v.as_str()).unwrap_or("");
+        let ready = p.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+        let cart_count = p.get("cart_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let approval_count = p
+            .get("approval_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+
+        if price_error {
+            let s_retry = sender.clone();
+            footer_items.push(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        TextBlock::new()
+                            .text("Bandcamp price check failed.")
+                            .foreground(Brush::Solid(TONE_WARN))
+                            .vertical_alignment(VerticalAlignment::Center),
+                        Button::new().content("Retry").on_click(move || {
+                            let _ = s_retry.send(AppMessage::DiscoveryBatchRefresh);
+                        }),
+                    ))
+                    .into(),
+            );
+        } else {
+            footer_items.push(
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .children((
+                        TextBlock::new()
+                            .text(summary)
+                            .font_size(12.5)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(0),
+                        TextBlock::new()
+                            .text(total)
+                            .font_size(14.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(1),
+                    ))
+                    .into(),
+            );
+        }
+
+        let adds_to_cart = cart_count > 0;
+        let cart_only = adds_to_cart && approval_count == 0;
+        let bc_ready = bandcamp_cart_configured(state);
+        let action_btn: View = if adds_to_cart && !bc_ready {
+            let s_set = sender.clone();
+            Button::new()
+                .content("Set Up Bandcamp Cart…")
+                .on_click(move || {
+                    let _ = s_set.send(AppMessage::OpenSettings);
+                })
+                .into()
+        } else {
+            let lbl = if cart_only {
+                "Add to Cart"
+            } else if adds_to_cart {
+                "Approve & Add to Cart"
+            } else {
+                "Approve"
+            };
+            let enabled = d.live && ready && !(adds_to_cart && d.cart_busy);
+            let s_app = sender.clone();
+            Button::new()
+                .content(lbl)
+                .is_enabled(enabled)
+                .on_click(move || {
+                    let _ = s_app.send(AppMessage::DiscoveryBatchApprove);
+                })
+                .into()
+        };
+
+        let left_note = if !d.live {
+            "Preview mode · switch to Live to approve downloads or add to cart"
+        } else if adds_to_cart && d.cart_busy {
+            "Bandcamp cart update in progress…"
+        } else {
+            ""
+        };
+        footer_items.push(
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(left_note)
+                        .font_size(11.5)
                         .foreground(Brush::Solid(TEXT_MUTED))
                         .vertical_alignment(VerticalAlignment::Center)
-                        .grid_column(1),
-                    Button::new()
-                        .content("Set Amount…")
-                        .padding(Thickness::xy(6.0, 2.0))
-                        .grid_column(2)
-                        .on_click(move || {
-                            let _ = s_amt.send(AppMessage::DiscoveryOpenBandcampAmount {
-                                key: key_amt.clone(),
-                                title: title_amt.clone(),
-                                current: price_amt.clone(),
-                            });
-                        }),
+                        .grid_column(0),
+                    Border::new().grid_column(1).content(action_btn),
                 ))
                 .into(),
         );
     }
 
-    let s_app = sender.clone();
-    let s_can = sender;
-    rows.push(
-        StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(8.0)
+    let footer = Border::new()
+        .padding(Thickness::xy(14.0, 10.0))
+        .background(Brush::Solid(BG_ELEVATED))
+        .border_brush(Brush::Solid(BORDER_SUBTLE))
+        .border_thickness(Thickness::new(0.0, 1.0, 0.0, 0.0))
+        .content(
+            StackPanel::new()
+                .orientation(Orientation::Vertical)
+                .spacing(8.0)
+                .children(footer_items),
+        );
+
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+        .children((
+            header.grid_row(0),
+            Border::new().grid_row(1).content(body),
+            footer.grid_row(2),
+        ))
+        .into()
+}
+
+fn build_batch_item_row(
+    state: &AppState,
+    item: &serde_json::Value,
+    sender: LocalSender<AppMessage>,
+) -> View {
+    let d = &state.discovery;
+    let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+    let title = item
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(untitled)")
+        .to_owned();
+    let provider = item.get("provider").and_then(|v| v.as_str());
+    let offer = item.get("offer").and_then(|v| v.as_str());
+    let price = item.get("price").and_then(|v| v.as_str()).unwrap_or("");
+    let covered = item.get("covered").and_then(|v| v.as_bool()).unwrap_or(false);
+    let included = item
+        .get("included")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let approved = item
+        .get("approved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let editable = item
+        .get("editable")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let page = item.get("page").and_then(|v| v.as_str()).map(str::to_owned);
+    let sources: Vec<String> = item
+        .get("sources")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut left_col: Vec<View> = vec![
+        TextBlock::new()
+            .text(&title)
+            .font_size(13.0)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+    ];
+    if let Some(off) = offer {
+        left_col.push(
+            TextBlock::new()
+                .text(off)
+                .font_size(11.5)
+                .foreground(Brush::Solid(TEXT_MUTED))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+    if approved {
+        let mut st_row: Vec<View> = vec![pill("Approved", TONE_GOOD)];
+        if let Some(ref url) = page {
+            let u = url.clone();
+            st_row.push(
+                Button::new()
+                    .content("Open Release")
+                    .padding(Thickness::xy(6.0, 2.0))
+                    .on_click(move || {
+                        let _ = crate::os_win::open_with_default_app(&u);
+                    })
+                    .into(),
+            );
+        }
+        left_col.push(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children(st_row)
+                .into(),
+        );
+    } else if covered {
+        left_col.push(pill("Covered by album", TONE_GOOD));
+    } else if !included {
+        left_col.push(
+            TextBlock::new()
+                .text(if sources.is_empty() {
+                    "No offers · not included"
+                } else {
+                    "Choose a source to include"
+                })
+                .font_size(11.5)
+                .foreground(Brush::Solid(TONE_WARN))
+                .into(),
+        );
+    }
+
+    let mut right_col: Vec<View> = Vec::new();
+    if !price.is_empty() {
+        right_col.push(
+            TextBlock::new()
+                .text(price)
+                .font_size(12.5)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into(),
+        );
+    }
+    if editable {
+        let src_title = if sources.is_empty() {
+            "No offers".to_owned()
+        } else if approved || included || covered {
+            format!("{} ▾", provider.unwrap_or("Selected"))
+        } else {
+            "Choose Source ▾".to_owned()
+        };
+        let menu_items: Vec<MenuItem> = sources
+            .iter()
+            .map(|s| MenuItem::item(s.as_str(), s.as_str()))
+            .collect();
+        let s_src = sender.clone();
+        let src_menu = Menu::new(menu_items, move |k: Key| {
+            if let Some(src) = k.as_str() {
+                let _ = s_src.send(AppMessage::DiscoveryBatchEdit(serde_json::json!({
+                    "kind": "source",
+                    "source": src,
+                    "target": id,
+                })));
+            }
+        });
+        right_col.push(
+            Button::new()
+                .content(src_title)
+                .is_enabled(!sources.is_empty() && !(approved && d.cart_busy))
+                .menu(src_menu)
+                .into(),
+        );
+    }
+
+    let mut card_children: Vec<View> = vec![
+        Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(10.0)
             .children((
-                Button::new().content("Approve & Run Batch").on_click(move || {
-                    let _ = s_app.send(AppMessage::DiscoveryCommand(
-                        r#"{"cmd":"approve_batch"}"#.into(),
-                    ));
-                }),
-                Button::new().content("Cancel Batch").on_click(move || {
-                    let _ = s_can.send(AppMessage::DiscoveryCommand(
-                        r#"{"cmd":"cancel_batch"}"#.into(),
-                    ));
-                }),
+                StackPanel::new()
+                    .orientation(Orientation::Vertical)
+                    .spacing(3.0)
+                    .grid_column(0)
+                    .children(left_col),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(1)
+                    .children(right_col),
             ))
             .into(),
-    );
+    ];
+
+    if editable {
+        let expanded = state.discovery_batch_expanded_id == Some(id);
+        let s_exp = sender.clone();
+        let mut toggle_row: Vec<View> = vec![
+            Button::new()
+                .content(if expanded {
+                    "▾ Offers and Albums"
+                } else {
+                    "▸ Offers and Albums"
+                })
+                .padding(Thickness::xy(8.0, 3.0))
+                .on_click(move || {
+                    let _ = s_exp.send(AppMessage::DiscoveryBatchToggleOffers(id));
+                })
+                .into(),
+        ];
+        if (included || approved) && provider == Some("Bandcamp") {
+            let s_amt = sender.clone();
+            let t_amt = title.clone();
+            toggle_row.push(
+                Button::new()
+                    .content("Set Bandcamp Amount…")
+                    .padding(Thickness::xy(8.0, 3.0))
+                    .on_click(move || {
+                        let _ = s_amt.send(AppMessage::DiscoveryOpenBandcampAmount {
+                            id,
+                            title: t_amt.clone(),
+                        });
+                    })
+                    .into(),
+            );
+        }
+        card_children.push(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children(toggle_row)
+                .into(),
+        );
+
+        if expanded {
+            if d.inspected == Some(id) {
+                if d.offers.is_empty() {
+                    card_children.push(
+                        TextBlock::new()
+                            .text("No offers available")
+                            .font_size(12.0)
+                            .foreground(Brush::Solid(TEXT_MUTED))
+                            .into(),
+                    );
+                } else {
+                    for offer_val in &d.offers {
+                        card_children.push(build_offer_card(offer_val, id, true, sender.clone()));
+                    }
+                }
+            } else {
+                card_children.push(ProgressBar::new().is_indeterminate(true).into());
+            }
+        }
+    }
 
     Border::new()
-        .margin(Thickness::xy(10.0, 6.0))
         .padding(Thickness::uniform(10.0))
         .corner_radius(6.0)
         .background(Brush::Solid(BG_ELEVATED))
-        .border_brush(Brush::Solid(ACCENT_BLUE))
+        .border_brush(Brush::Solid(BORDER_SUBTLE))
         .border_thickness(Thickness::uniform(1.0))
         .content(
             StackPanel::new()
                 .orientation(Orientation::Vertical)
                 .spacing(6.0)
-                .children(rows),
+                .children(card_children),
         )
         .into()
 }
 
-fn build_cart_review_panel(cart: &serde_json::Value, sender: LocalSender<AppMessage>) -> View {
-    let summary = cart
-        .get("summary")
+fn build_offer_card(
+    offer: &serde_json::Value,
+    req_id: i64,
+    in_batch: bool,
+    sender: LocalSender<AppMessage>,
+) -> View {
+    let idx = offer.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let source = offer.get("source").and_then(|v| v.as_str()).unwrap_or("");
+    let label = offer.get("label").and_then(|v| v.as_str()).unwrap_or("");
+    let detail = offer.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+    let peer = offer.get("peer").and_then(|v| v.as_str());
+    let url = offer
+        .get("url")
         .and_then(|v| v.as_str())
-        .unwrap_or("Bandcamp cart ready to review.");
-    let s_go = sender.clone();
-    let s_can = sender;
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let can_album = offer
+        .get("can_album")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let can_choose = offer
+        .get("can_choose")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let tracklist: Vec<&str> = offer
+        .get("tracklist")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+
+    let mut lines: Vec<View> = vec![
+        TextBlock::new()
+            .text(label)
+            .font_size(12.5)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        TextBlock::new()
+            .text(if detail.is_empty() {
+                source.to_owned()
+            } else {
+                format!("{source} · {detail}")
+            })
+            .font_size(11.5)
+            .foreground(Brush::Solid(TEXT_MUTED))
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+    ];
+    if let Some(p) = peer {
+        lines.push(
+            TextBlock::new()
+                .text(p)
+                .font_size(11.0)
+                .foreground(Brush::Solid(TEXT_MUTED))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+    if !tracklist.is_empty() {
+        let preview = tracklist
+            .iter()
+            .take(6)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let suffix = if tracklist.len() > 6 {
+            format!("\n… +{} more", tracklist.len() - 6)
+        } else {
+            String::new()
+        };
+        lines.push(
+            TextBlock::new()
+                .text(format!("{} tracks:\n{preview}{suffix}", tracklist.len()))
+                .font_size(11.0)
+                .foreground(Brush::Solid(TEXT_MUTED))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+
+    let mut btns: Vec<View> = Vec::new();
+    if can_choose {
+        let s_choose = sender.clone();
+        btns.push(
+            Button::new()
+                .content(if in_batch {
+                    "Select Offer"
+                } else {
+                    "Select & Review…"
+                })
+                .padding(Thickness::xy(8.0, 3.0))
+                .on_click(move || {
+                    if in_batch {
+                        let _ = s_choose.send(AppMessage::DiscoveryBatchEdit(serde_json::json!({
+                            "kind": "offer",
+                            "target": req_id,
+                            "option": idx,
+                        })));
+                    } else {
+                        let _ = s_choose.send(AppMessage::DiscoverySelectOfferDirect {
+                            id: req_id,
+                            option: idx,
+                        });
+                    }
+                })
+                .into(),
+        );
+    }
+    if can_album {
+        let s_alb = sender.clone();
+        btns.push(
+            Button::new()
+                .content("View Album")
+                .padding(Thickness::xy(8.0, 3.0))
+                .on_click(move || {
+                    let _ = s_alb.send(AppMessage::DiscoveryCommand(
+                        serde_json::json!({"action":"album","id":req_id,"option":idx}).to_string(),
+                    ));
+                })
+                .into(),
+        );
+    }
+    if let Some(u) = url {
+        btns.push(
+            Button::new()
+                .content("Open Page")
+                .padding(Thickness::xy(8.0, 3.0))
+                .on_click(move || {
+                    let _ = crate::os_win::open_with_default_app(&u);
+                })
+                .into(),
+        );
+    }
+    if !btns.is_empty() {
+        lines.push(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children(btns)
+                .into(),
+        );
+    }
+
     Border::new()
-        .margin(Thickness::xy(10.0, 6.0))
-        .padding(Thickness::uniform(10.0))
-        .corner_radius(6.0)
-        .background(Brush::Solid(BG_ELEVATED))
-        .border_brush(Brush::Solid(TONE_GOOD))
+        .padding(Thickness::uniform(8.0))
+        .corner_radius(5.0)
+        .background(Brush::Solid(BG_SURFACE))
+        .border_brush(Brush::Solid(BORDER_SUBTLE))
         .border_thickness(Thickness::uniform(1.0))
         .content(
             StackPanel::new()
                 .orientation(Orientation::Vertical)
-                .spacing(6.0)
-                .children((
-                    section_header("Bandcamp Cart Review"),
-                    TextBlock::new()
-                        .text(summary)
-                        .font_size(12.5)
-                        .text_wrapping(TextWrapping::Wrap),
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
-                        .children((
-                            Button::new().content("Add to Bandcamp Cart").on_click(move || {
-                                let _ = s_go.send(AppMessage::DiscoveryCommand(
-                                    r#"{"cmd":"confirm_cart"}"#.into(),
-                                ));
-                            }),
-                            Button::new().content("Cancel").on_click(move || {
-                                let _ = s_can.send(AppMessage::DiscoveryCommand(
-                                    r#"{"cmd":"cancel_cart"}"#.into(),
-                                ));
-                            }),
-                        )),
-                )),
+                .spacing(4.0)
+                .children(lines),
         )
         .into()
 }
 
 pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessage>) -> View {
-    let selected = state.discovery_selected_key.as_deref().and_then(|k| {
-        state
-            .discovery
-            .rows
-            .iter()
-            .find(|r| r.get("key").and_then(|v| v.as_str()) == Some(k))
-    });
+    let d = &state.discovery;
+    if !d.configured {
+        return inspector_shell(
+            Border::new()
+                .padding(Thickness::uniform(24.0))
+                .content(
+                    TextBlock::new()
+                        .text("Configure Discovery in Settings")
+                        .foreground(Brush::Solid(TEXT_MUTED))
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                )
+                .into(),
+        );
+    }
 
-    let inner: View = if let Some(row) = selected {
+    let tab_group = match state.discovery_tab {
+        DiscoveryTab::Wanted => "Wanted",
+        DiscoveryTab::Downloaded => "Downloaded",
+        DiscoveryTab::Filed => "Filed",
+        DiscoveryTab::Excluded => "Excluded",
+    };
+
+    let selected_rows: Vec<&serde_json::Value> = d
+        .rows
+        .iter()
+        .filter(|r| {
+            let k = r.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            row_group(r).eq_ignore_ascii_case(tab_group)
+                && (state.discovery_selected_keys.contains(k)
+                    || state.discovery_selected_key.as_deref() == Some(k))
+        })
+        .collect();
+    let selected_ids: Vec<i64> = selected_rows.iter().filter_map(|r| row_id(r)).collect();
+    let all_wanted_ids = wanted_request_ids(d);
+
+    let active_jobs: Vec<&serde_json::Value> = d
+        .jobs
+        .iter()
+        .filter(|j| {
+            matches!(
+                j.get("state").and_then(|v| v.as_str()).unwrap_or(""),
+                "queued" | "running" | "browser" | "opened" | "failed"
+            )
+        })
+        .collect();
+    let archives: Vec<String> = if state.discovery_tab == DiscoveryTab::Downloaded {
+        d.archives
+            .iter()
+            .filter_map(|a| {
+                a.as_str()
+                    .or_else(|| a.get("path").and_then(|v| v.as_str()))
+                    .map(str::to_owned)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut sections: Vec<View> = Vec::new();
+
+    if selected_rows.len() == 1 {
+        let row = selected_rows[0];
         let key = row
             .get("key")
             .and_then(|v| v.as_str())
@@ -746,75 +1471,45 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
             .and_then(|v| v.as_str())
             .unwrap_or("(untitled)")
             .to_owned();
-        let group = row.get("group").and_then(|v| v.as_str()).unwrap_or("");
+        let group = row_group(row).to_owned();
         let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
         let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
         let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-        let url = row.get("url").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let url = row
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let path = row
+            .get("path")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let local_title = row
+            .get("local_title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let candidate_title = row
+            .get("candidate_title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let candidate_path = row
+            .get("candidate_path")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let req_id = row_id(row);
 
-        let s_match = sender.clone();
-        let s_exc = sender.clone();
-        let s_want = sender.clone();
-        let key_m = key.clone();
-        let title_m = title.clone();
-        let key_e = key.clone();
-        let key_w = key.clone();
-
-        let mut btns: Vec<View> = vec![
-            Button::new()
-                .content("Match Local Track…")
-                .on_click(move || {
-                    let _ = s_match.send(AppMessage::DiscoveryOpenMatchLocal {
-                        key: key_m.clone(),
-                        title: title_m.clone(),
-                    });
-                })
-                .into(),
-        ];
-        if group.eq_ignore_ascii_case("Excluded") {
-            btns.push(
-                Button::new()
-                    .content("Restore to Wanted")
-                    .on_click(move || {
-                        let _ = s_want.send(AppMessage::DiscoveryCommand(
-                            serde_json::json!({"action":"exclude","key":key_w}).to_string(),
-                        ));
-                    })
-                    .into(),
-            );
-        } else {
-            btns.push(
-                Button::new()
-                    .content("Exclude")
-                    .on_click(move || {
-                        let _ = s_exc.send(AppMessage::DiscoveryCommand(
-                            serde_json::json!({"action":"exclude","key":key_e}).to_string(),
-                        ));
-                    })
-                    .into(),
-            );
-        }
-        if !url.is_empty() {
-            btns.push(
-                Button::new()
-                    .content("Open Link")
-                    .on_click(move || {
-                        let _ = crate::os_win::open_with_default_app(&url);
-                    })
-                    .into(),
-            );
-        }
-
-        let mut insp_items: Vec<View> = vec![
+        sections.push(
             TextBlock::new()
                 .text(&title)
                 .font_size(15.0)
                 .text_wrapping(TextWrapping::Wrap)
                 .is_text_selection_enabled(true)
                 .into(),
-        ];
+        );
         if !source.is_empty() {
-            insp_items.push(
+            sections.push(
                 TextBlock::new()
                     .text(source)
                     .font_size(12.0)
@@ -823,7 +1518,7 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
             );
         }
         if !detail.is_empty() {
-            insp_items.push(
+            sections.push(
                 TextBlock::new()
                     .text(detail)
                     .font_size(12.0)
@@ -832,40 +1527,468 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                     .into(),
             );
         }
-        insp_items.push(pill(status, ACCENT_BLUE));
-        insp_items.push(
+        sections.push(pill(status, ACCENT_BLUE));
+
+        if let Some(id) = req_id
+            && let Some(job) = d
+                .jobs
+                .iter()
+                .find(|j| j.get("id").and_then(|v| v.as_i64()) == Some(id))
+            && let Some(off) = job.get("offer").and_then(|v| v.as_str())
+            && !off.is_empty()
+        {
+            sections.push(
+                TextBlock::new()
+                    .text(format!("Selected offer: {off}"))
+                    .font_size(11.5)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
+
+        // Candidate match or Excluded library match callouts
+        if group.eq_ignore_ascii_case("Excluded")
+            && let Some(matched) = local_title
+        {
+            let s_rest = sender.clone();
+            let k_rest = key.clone();
+            sections.push(
+                Border::new()
+                    .padding(Thickness::uniform(8.0))
+                    .corner_radius(5.0)
+                    .background(Brush::Solid(BG_ELEVATED))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Vertical)
+                            .spacing(6.0)
+                            .children((
+                                TextBlock::new()
+                                    .text(format!("Matched in library: {matched}"))
+                                    .font_size(12.0)
+                                    .foreground(Brush::Solid(TEXT_MUTED))
+                                    .text_wrapping(TextWrapping::Wrap),
+                                Button::new().content("Move to Filed").on_click(move || {
+                                    let _ = s_rest.send(AppMessage::DiscoveryCommand(
+                                        serde_json::json!({"action":"exclude","key":k_rest})
+                                            .to_string(),
+                                    ));
+                                }),
+                            )),
+                    )
+                    .into(),
+            );
+        } else if let (Some(ct), Some(cp), Some(id)) = (candidate_title, candidate_path, req_id) {
+            let s_ok = sender.clone();
+            let s_no = sender.clone();
+            let k_no = key.clone();
+            sections.push(
+                Border::new()
+                    .padding(Thickness::uniform(8.0))
+                    .corner_radius(5.0)
+                    .background(Brush::Solid(BG_ELEVATED))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Vertical)
+                            .spacing(6.0)
+                            .children((
+                                TextBlock::new()
+                                    .text(format!("Candidate: {ct}"))
+                                    .font_size(12.0)
+                                    .foreground(Brush::Solid(TEXT_MUTED))
+                                    .text_wrapping(TextWrapping::Wrap),
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(6.0)
+                                    .children((
+                                        Button::new().content("Confirm Match").on_click(
+                                            move || {
+                                                let _ = s_ok.send(AppMessage::DiscoveryCommand(
+                                                    serde_json::json!({"action":"match","id":id,"path":cp}).to_string(),
+                                                ));
+                                            },
+                                        ),
+                                        Button::new().content("Dismiss").on_click(move || {
+                                            let _ = s_no.send(AppMessage::DiscoveryCommand(
+                                                serde_json::json!({"action":"dismiss_match","key":k_no}).to_string(),
+                                            ));
+                                        }),
+                                    )),
+                            )),
+                    )
+                    .into(),
+            );
+        }
+
+        // Primary acquisition button for Wanted items
+        if let Some(id) = req_id
+            && group.eq_ignore_ascii_case("Wanted")
+        {
+            let s_rev = sender.clone();
+            sections.push(
+                Button::new()
+                    .content("Review Acquisition…")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .on_click(move || {
+                        let _ = s_rev.send(AppMessage::DiscoveryReviewBatch(vec![id]));
+                    })
+                    .into(),
+            );
+        }
+
+        // Review Actions menu + quick links
+        let mut quick_links: Vec<View> = Vec::new();
+        if let Some(u) = url {
+            quick_links.push(
+                Button::new()
+                    .content("Open Original")
+                    .on_click(move || {
+                        let _ = crate::os_win::open_with_default_app(&u);
+                    })
+                    .into(),
+            );
+        }
+        if let Some(p) = path {
+            quick_links.push(
+                Button::new()
+                    .content("Reveal File")
+                    .on_click(move || {
+                        let _ = crate::os_win::reveal_in_explorer(std::path::Path::new(&p));
+                    })
+                    .into(),
+            );
+        }
+        quick_links.push(
+            Button::new()
+                .content("Review Actions ▾")
+                .menu(build_row_context_menu(row, d, sender.clone()))
+                .into(),
+        );
+        sections.push(
             StackPanel::new()
-                .orientation(Orientation::Vertical)
+                .orientation(Orientation::Horizontal)
                 .spacing(6.0)
-                .children(btns)
+                .children(quick_links)
                 .into(),
         );
 
+        // Inline Offers & Albums for a Wanted track
+        if let Some(id) = req_id
+            && group.eq_ignore_ascii_case("Wanted")
+        {
+            let s_ref = sender.clone();
+            sections.push(
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .children((
+                        Border::new()
+                            .grid_column(0)
+                            .content(section_header("Offers & Albums")),
+                        Button::new()
+                            .content("Refresh")
+                            .padding(Thickness::xy(8.0, 2.0))
+                            .grid_column(1)
+                            .on_click(move || {
+                                let _ = s_ref.send(AppMessage::DiscoveryCommand(
+                                    serde_json::json!({"action":"refresh_offers","id":id})
+                                        .to_string(),
+                                ));
+                            }),
+                    ))
+                    .into(),
+            );
+            if d.inspected == Some(id) {
+                if d.offers.is_empty() {
+                    sections.push(
+                        TextBlock::new()
+                            .text("No offers found yet — click Refresh or check Sources in Settings.")
+                            .font_size(11.5)
+                            .foreground(Brush::Solid(TEXT_MUTED))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into(),
+                    );
+                } else {
+                    for offer_val in &d.offers {
+                        sections.push(build_offer_card(offer_val, id, false, sender.clone()));
+                    }
+                }
+            } else {
+                sections.push(ProgressBar::new().is_indeterminate(true).into());
+            }
+        }
+    } else if selected_rows.len() > 1 {
+        sections.push(
+            TextBlock::new()
+                .text(format!("{} selected", selected_rows.len()))
+                .font_size(15.0)
+                .into(),
+        );
+        if !selected_ids.is_empty() && state.discovery_tab == DiscoveryTab::Wanted {
+            let s_rev = sender.clone();
+            let ids_c = selected_ids.clone();
+            sections.push(
+                Button::new()
+                    .content(format!("Review Selected Batch ({})…", selected_ids.len()))
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .on_click(move || {
+                        let _ = s_rev.send(AppMessage::DiscoveryReviewBatch(ids_c.clone()));
+                    })
+                    .into(),
+            );
+        }
+    } else {
+        sections.push(
+            TextBlock::new()
+                .text("Select a Discovery track to inspect offers and acquisition options.")
+                .font_size(12.5)
+                .foreground(Brush::Solid(TEXT_MUTED))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+
+    if state.discovery_tab == DiscoveryTab::Wanted && !all_wanted_ids.is_empty() {
+        let s_all = sender.clone();
+        let n = all_wanted_ids.len();
+        sections.push(
+            Button::new()
+                .content(format!("Review All Wanted ({n})…"))
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .on_click(move || {
+                    let _ = s_all.send(AppMessage::DiscoveryReviewBatch(all_wanted_ids.clone()));
+                })
+                .into(),
+        );
+    }
+
+    // Archives to Review (Downloaded tab)
+    if !archives.is_empty() {
+        sections.push(section_header(format!(
+            "Archives to Review ({})",
+            archives.len()
+        )));
+        for path in archives {
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&path)
+                .to_owned();
+            let p_k = path.clone();
+            let p_v = path.clone();
+            let s_k = sender.clone();
+            let s_v = sender.clone();
+            sections.push(
+                Border::new()
+                    .padding(Thickness::uniform(8.0))
+                    .corner_radius(5.0)
+                    .background(Brush::Solid(BG_ELEVATED))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Vertical)
+                            .spacing(4.0)
+                            .children((
+                                TextBlock::new()
+                                    .text(name)
+                                    .font_size(12.0)
+                                    .text_wrapping(TextWrapping::Wrap),
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(6.0)
+                                    .children((
+                                        Button::new()
+                                            .content("Keep ZIP")
+                                            .padding(Thickness::xy(8.0, 2.0))
+                                            .on_click(move || {
+                                                let _ = s_k.send(AppMessage::DiscoveryCommand(
+                                                    serde_json::json!({"action":"review_archive","path":p_k,"keep":true}).to_string(),
+                                                ));
+                                            }),
+                                        Button::new()
+                                            .content("Verify for Cleanup")
+                                            .padding(Thickness::xy(8.0, 2.0))
+                                            .is_enabled(d.live)
+                                            .on_click(move || {
+                                                let _ = s_v.send(AppMessage::DiscoveryCommand(
+                                                    serde_json::json!({"action":"review_archive","path":p_v,"keep":false}).to_string(),
+                                                ));
+                                            }),
+                                    )),
+                            )),
+                    )
+                    .into(),
+            );
+        }
+    }
+
+    // Active Acquisition Jobs (1:1 port of macOS `DiscoveryJobView`)
+    if !active_jobs.is_empty() {
+        sections.push(section_header(format!(
+            "Acquisition ({})",
+            active_jobs.len()
+        )));
+        let bc_ready = bandcamp_cart_configured(state);
+        for job in active_jobs {
+            let jid = job.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            let name = job.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let jstate = job.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let note = job.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let price = job.get("price").and_then(|v| v.as_str()).unwrap_or("");
+            let url = job
+                .get("url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let cart_item = job.get("cart_item").filter(|v| !v.is_null()).cloned();
+
+            let state_label = if cart_item.is_some() {
+                "Approved"
+            } else {
+                jstate
+            };
+            let sub = if note.is_empty() {
+                state_label.to_owned()
+            } else {
+                format!("{state_label} · {note}")
+            };
+
+            let mut jbtns: Vec<View> = Vec::new();
+            if let Some(u) = url
+                && matches!(jstate, "browser" | "opened")
+            {
+                jbtns.push(
+                    Button::new()
+                        .content("Open Release")
+                        .padding(Thickness::xy(8.0, 2.0))
+                        .on_click(move || {
+                            let _ = crate::os_win::open_with_default_app(&u);
+                        })
+                        .into(),
+                );
+            }
+            if d.live
+                && let Some(ci) = cart_item
+            {
+                if bc_ready {
+                    let s_c = sender.clone();
+                    jbtns.push(
+                        Button::new()
+                            .content(if price.is_empty() {
+                                "Add to Cart".to_owned()
+                            } else {
+                                format!("Add to Cart ({price})")
+                            })
+                            .padding(Thickness::xy(8.0, 2.0))
+                            .is_enabled(!d.cart_busy)
+                            .on_click(move || {
+                                let _ = s_c.send(AppMessage::DiscoveryCommand(
+                                    serde_json::json!({"action":"add_to_cart","items":[ci]})
+                                        .to_string(),
+                                ));
+                            })
+                            .into(),
+                    );
+                } else {
+                    let s_s = sender.clone();
+                    jbtns.push(
+                        Button::new()
+                            .content("Set Up Bandcamp Cart…")
+                            .padding(Thickness::xy(8.0, 2.0))
+                            .on_click(move || {
+                                let _ = s_s.send(AppMessage::OpenSettings);
+                            })
+                            .into(),
+                    );
+                }
+            }
+            if d.live && jstate == "failed" {
+                let s_r = sender.clone();
+                jbtns.push(
+                    Button::new()
+                        .content("Retry")
+                        .padding(Thickness::xy(8.0, 2.0))
+                        .on_click(move || {
+                            let _ = s_r.send(AppMessage::DiscoveryCommand(
+                                serde_json::json!({"action":"retry","id":jid}).to_string(),
+                            ));
+                        })
+                        .into(),
+                );
+            }
+            if d.live && matches!(jstate, "queued" | "running") {
+                let s_x = sender.clone();
+                jbtns.push(
+                    Button::new()
+                        .content("Cancel")
+                        .padding(Thickness::xy(8.0, 2.0))
+                        .on_click(move || {
+                            let _ = s_x.send(AppMessage::DiscoveryCommand(
+                                serde_json::json!({"action":"cancel","id":jid}).to_string(),
+                            ));
+                        })
+                        .into(),
+                );
+            }
+
+            let mut jrows: Vec<View> = vec![
+                TextBlock::new()
+                    .text(name)
+                    .font_size(12.5)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+                TextBlock::new()
+                    .text(sub)
+                    .font_size(11.5)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            ];
+            if !jbtns.is_empty() {
+                jrows.push(
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children(jbtns)
+                        .into(),
+                );
+            }
+            sections.push(
+                Border::new()
+                    .padding(Thickness::uniform(8.0))
+                    .corner_radius(5.0)
+                    .background(Brush::Solid(BG_ELEVATED))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Vertical)
+                            .spacing(4.0)
+                            .children(jrows),
+                    )
+                    .into(),
+            );
+        }
+    }
+
+    inspector_shell(
         Border::new()
-            .padding(Thickness::uniform(14.0))
+            .padding(Thickness::new(14.0, 14.0, 18.0, 14.0))
             .content(
                 StackPanel::new()
                     .orientation(Orientation::Vertical)
                     .spacing(10.0)
-                    .children(insp_items),
+                    .children(sections),
             )
-            .into()
-    } else {
-        Border::new()
-            .padding(Thickness::uniform(24.0))
-            .content(
-                TextBlock::new()
-                    .text("Select a Discovery track")
-                    .foreground(Brush::Solid(TEXT_MUTED))
-                    .horizontal_alignment(HorizontalAlignment::Center),
-            )
-            .into()
-    };
+            .into(),
+    )
+}
 
+fn inspector_shell(inner: View) -> View {
     Border::new()
         .background(Brush::Solid(BG_SURFACE))
         .border_brush(Brush::Solid(BORDER_SUBTLE))
         .border_thickness(Thickness::new(1.0, 0.0, 0.0, 0.0))
-        .content(ScrollViewer::new().content(inner))
+        .content(
+            ScrollViewer::new()
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .content(inner),
+        )
         .into()
 }

@@ -419,17 +419,23 @@ pub enum ActiveDialog {
         text: String,
     },
     LiveModeConfirm,
+    EditDiscoveryTitle {
+        id: i64,
+        title: String,
+    },
     SetBandcampAmount {
-        key: String,
+        id: i64,
         title: String,
         amount: String,
     },
     MatchLocalTrack {
-        key: String,
+        id: i64,
         title: String,
+        current_path: Option<String>,
         query: String,
-        selected_id: Option<String>,
+        selected_path: Option<String>,
     },
+    DiscoveryCartReview,
 }
 
 /// Editable Discovery settings mirrored from `Discovery::snapshot()["settings"]`.
@@ -466,9 +472,13 @@ pub struct DiscoverySnapshot {
     pub error: Option<DiscoveryError>,
     pub rows: Vec<serde_json::Value>,
     pub jobs: Vec<serde_json::Value>,
+    pub offers: Vec<serde_json::Value>,
+    pub inspected: Option<i64>,
     pub archives: Vec<serde_json::Value>,
+    pub local_search: Option<serde_json::Value>,
     pub job: Option<serde_json::Value>,
     pub plan: Option<serde_json::Value>,
+    pub review_error: Option<serde_json::Value>,
     pub batch: Option<serde_json::Value>,
     pub cart_review: Option<serde_json::Value>,
 }
@@ -606,6 +616,10 @@ pub struct AppState {
     pub discovery_tab: DiscoveryTab,
     pub discovery_query: String,
     pub discovery_selected_key: Option<String>,
+    pub discovery_selected_keys: HashSet<String>,
+    pub discovery_batch_ids: Option<Vec<i64>>,
+    pub discovery_batch_token: String,
+    pub discovery_batch_expanded_id: Option<i64>,
 
     pub active_dialog: Option<ActiveDialog>,
     pub text_input_focused: bool,
@@ -679,6 +693,10 @@ impl AppState {
             discovery_tab: DiscoveryTab::Wanted,
             discovery_query: String::new(),
             discovery_selected_key: None,
+            discovery_selected_keys: HashSet::new(),
+            discovery_batch_ids: None,
+            discovery_batch_token: String::new(),
+            discovery_batch_expanded_id: None,
             active_dialog: None,
             text_input_focused: false,
             playhead_label: "0:00.00 / 0:00".into(),

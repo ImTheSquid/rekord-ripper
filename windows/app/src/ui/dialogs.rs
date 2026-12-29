@@ -270,11 +270,11 @@ pub fn build_active_dialog(
                 TONE_BAD,
             ))
             .on_closed(on_closed),
-        ActiveDialog::SetBandcampAmount { title, amount, .. } => {
+        ActiveDialog::EditDiscoveryTitle { title, .. } => {
             let s_txt = sender.clone();
             ContentDialog::new()
                 .is_open(true)
-                .title(format!("Bandcamp Amount — {title}"))
+                .title("Edit Search Title")
                 .primary_button_text("Save")
                 .close_button_text("Cancel")
                 .default_button(ContentDialogButton::Primary)
@@ -284,11 +284,38 @@ pub fn build_active_dialog(
                         .spacing(8.0)
                         .children((
                             TextBlock::new()
-                                .text("Enter the amount to pay (e.g. 2.00) or leave blank for minimum price:")
+                                .text("Used when searching Bandcamp, Soulseek, and SoundCloud for offers:")
                                 .foreground(Brush::Solid(TEXT_MUTED))
                                 .text_wrapping(TextWrapping::Wrap),
                             TextBox::new()
-                                .placeholder_text("2.00")
+                                .placeholder_text("Search title")
+                                .text(title.as_str())
+                                .on_text_changed(move |t: std::rc::Rc<str>| {
+                                    let _ = s_txt.send(AppMessage::DialogTextChanged(t.to_string()));
+                                }),
+                        )),
+                )
+                .on_closed(on_closed)
+        }
+        ActiveDialog::SetBandcampAmount { title, amount, .. } => {
+            let s_txt = sender.clone();
+            ContentDialog::new()
+                .is_open(true)
+                .title(format!("Set Bandcamp Amount — {title}"))
+                .primary_button_text("Apply")
+                .close_button_text("Cancel")
+                .default_button(ContentDialogButton::Primary)
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Vertical)
+                        .spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text("Amount in the listing currency (must be at least the listed minimum):")
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .text_wrapping(TextWrapping::Wrap),
+                            TextBox::new()
+                                .placeholder_text("e.g. 2.00")
                                 .text(amount.as_str())
                                 .on_text_changed(move |t: std::rc::Rc<str>| {
                                     let _ = s_txt.send(AppMessage::DialogTextChanged(t.to_string()));
@@ -298,69 +325,198 @@ pub fn build_active_dialog(
                 .on_closed(on_closed)
         }
         ActiveDialog::MatchLocalTrack {
+            id,
             title,
+            current_path,
             query,
-            selected_id,
-            ..
+            selected_path,
         } => {
             let s_txt = sender.clone();
-            let q = query.to_lowercase();
-            let matches: Vec<View> = state
-                .rows
-                .iter()
-                .filter(|r| q.is_empty() || r.row.search_blob.contains(&q))
-                .take(15)
-                .map(|r| {
-                    let id = r.row.id.clone();
-                    let sel = selected_id.as_deref() == Some(id.as_str());
-                    let s_sel = sender.clone();
-                    Border::new()
-                        .padding(Thickness::xy(8.0, 4.0))
-                        .corner_radius(4.0)
-                        .background(if sel {
-                            Brush::Solid(crate::ui::BG_SELECTION)
+            let items_arr: Vec<&serde_json::Value> = state
+                .discovery
+                .local_search
+                .as_ref()
+                .filter(|ls| ls.get("id").and_then(|v| v.as_i64()) == Some(*id))
+                .and_then(|ls| ls.get("matches"))
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().collect())
+                .unwrap_or_default();
+
+            let matches: Vec<View> = if items_arr.is_empty() {
+                vec![
+                    TextBlock::new()
+                        .text(if query.is_empty() {
+                            "No local tracks found in your configured Rekordbox playlist or watched folders."
                         } else {
-                            Brush::Solid(Color::argb(0, 0, 0, 0))
+                            "No matching local tracks."
                         })
-                        .on_pointer_pressed(move |p: PointerEventInfo| {
-                            if p.is_left_button_pressed {
-                                let _ = s_sel.send(AppMessage::DialogSelectOption(id.clone()));
-                            }
-                        })
-                        .content(
-                            TextBlock::new()
-                                .text(format!(
-                                    "{} — {}",
-                                    crate::state::display_title(&r.row),
-                                    r.row.artist
-                                ))
-                                .font_size(12.5),
-                        )
-                        .into()
-                })
-                .collect();
-            ContentDialog::new()
+                        .font_size(12.0)
+                        .foreground(Brush::Solid(TEXT_MUTED))
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                ]
+            } else {
+                items_arr
+                    .into_iter()
+                    .take(40)
+                    .map(|m| {
+                        let path = m
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        let label = m
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&path);
+                        let suggested = m
+                            .get("suggested")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let file_name = std::path::Path::new(&path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&path);
+                        let sel = selected_path.as_deref() == Some(path.as_str());
+                        let s_sel = sender.clone();
+                        let p_sel = path.clone();
+                        Border::new()
+                            .padding(Thickness::xy(8.0, 5.0))
+                            .corner_radius(4.0)
+                            .background(if sel {
+                                Brush::Solid(crate::ui::BG_SELECTION)
+                            } else {
+                                Brush::Solid(Color::argb(0, 0, 0, 0))
+                            })
+                            .on_pointer_pressed(move |p: PointerEventInfo| {
+                                if p.is_left_button_pressed {
+                                    let _ = s_sel.send(AppMessage::DialogSelectOption(p_sel.clone()));
+                                }
+                            })
+                            .content(
+                                StackPanel::new()
+                                    .orientation(Orientation::Vertical)
+                                    .spacing(2.0)
+                                    .children((
+                                        TextBlock::new()
+                                            .text(if suggested {
+                                                format!("{label}  (Suggested)")
+                                            } else {
+                                                label.to_owned()
+                                            })
+                                            .font_size(12.5)
+                                            .text_trimming(TextTrimming::CharacterEllipsis),
+                                        TextBlock::new()
+                                            .text(file_name)
+                                            .font_size(11.0)
+                                            .foreground(Brush::Solid(TEXT_MUTED))
+                                            .text_trimming(TextTrimming::CharacterEllipsis),
+                                    )),
+                            )
+                            .into()
+                    })
+                    .collect()
+            };
+
+            let mut cd = ContentDialog::new()
                 .is_open(true)
                 .title(format!("Match Local Track — {title}"))
-                .primary_button_text("Match Selected")
+                .primary_button_text("Associate")
                 .close_button_text("Cancel")
+                .default_button(ContentDialogButton::Primary)
                 .content(
                     StackPanel::new()
                         .orientation(Orientation::Vertical)
                         .spacing(8.0)
+                        .width(492.0)
                         .children((
                             TextBox::new()
-                                .placeholder_text("Search your Rekordbox library…")
+                                .placeholder_text("Search title, artist, album, or filename…")
                                 .text(query.as_str())
                                 .on_text_changed(move |t: std::rc::Rc<str>| {
                                     let _ = s_txt.send(AppMessage::DialogTextChanged(t.to_string()));
                                 }),
-                            ScrollViewer::new().height(200.0).content(
-                                StackPanel::new()
-                                    .orientation(Orientation::Vertical)
-                                    .spacing(2.0)
-                                    .children(matches),
-                            ),
+                            ScrollViewer::new()
+                                .height(220.0)
+                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                .content(
+                                    StackPanel::new()
+                                        .orientation(Orientation::Vertical)
+                                        .spacing(2.0)
+                                        .children(matches),
+                                ),
+                        )),
+                )
+                .on_closed(on_closed);
+            if current_path.is_some() {
+                cd = cd.secondary_button_text("Clear Match");
+            }
+            cd
+        }
+        ActiveDialog::DiscoveryCartReview => {
+            let jobs: Vec<&serde_json::Value> = state
+                .discovery
+                .jobs
+                .iter()
+                .filter(|j| j.get("cart_item").is_some_and(|v| !v.is_null()))
+                .collect();
+            let rows: Vec<View> = if jobs.is_empty() {
+                vec![
+                    TextBlock::new()
+                        .text("No approved Bandcamp releases are waiting to be added to cart.")
+                        .foreground(Brush::Solid(TEXT_MUTED))
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                ]
+            } else {
+                jobs.iter()
+                    .map(|j| {
+                        let name = j.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let price = j.get("price").and_then(|v| v.as_str()).unwrap_or("");
+                        Grid::new()
+                            .columns([GridLength::Star(1.0), GridLength::Auto])
+                            .column_spacing(8.0)
+                            .children((
+                                TextBlock::new()
+                                    .text(name)
+                                    .font_size(12.5)
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .grid_column(0),
+                                TextBlock::new()
+                                    .text(price)
+                                    .font_size(12.5)
+                                    .foreground(Brush::Solid(TEXT_MUTED))
+                                    .grid_column(1),
+                            ))
+                            .into()
+                    })
+                    .collect()
+            };
+            ContentDialog::new()
+                .is_open(true)
+                .title("Add Approved Releases to Bandcamp")
+                .primary_button_text("Add to Cart")
+                .close_button_text("Cancel")
+                .default_button(ContentDialogButton::Primary)
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Vertical)
+                        .spacing(8.0)
+                        .width(492.0)
+                        .children((
+                            TextBlock::new()
+                                .text("Owned and in-cart items are skipped. Checkout stays on Bandcamp.")
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .text_wrapping(TextWrapping::Wrap),
+                            ScrollViewer::new()
+                                .max_height(240.0)
+                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                .content(
+                                    StackPanel::new()
+                                        .orientation(Orientation::Vertical)
+                                        .spacing(6.0)
+                                        .children(rows),
+                                ),
                         )),
                 )
                 .on_closed(on_closed)
