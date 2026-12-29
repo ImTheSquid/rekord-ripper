@@ -352,6 +352,11 @@ private struct PlaylistRow: View {
                 if node.folder {
                     Button("New Playlist in “\(node.name)”…") { promptNewPlaylist(model, in: node) }
                     Divider()
+                } else if node.editable {
+                    Button("Import Local Files into “\(node.name)”…") {
+                        promptImportLocalFiles(model, into: node)
+                    }
+                    Divider()
                 }
                 Button("Move Up") { model.movePlaylist(node, direction: .up) }
                     .disabled(!canMoveUp)

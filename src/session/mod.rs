@@ -386,6 +386,7 @@ impl Session {
                     let (entry_id, generation, result) = *r;
                     self.on_probed(entry_id, generation, result);
                 }
+                worker::Update::FilesProbed(payload) => self.on_files_probed(*payload),
                 worker::Update::Fingerprinted(r) => {
                     let (entry_id, generation, result) = *r;
                     self.on_fingerprinted(entry_id, generation, result);
