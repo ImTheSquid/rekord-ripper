@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
-use rekord_ripper::acquire::http;
+use rekord_ripper::acquire::{blob, http};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -14,7 +14,7 @@ use std::{
     sync::{Once, OnceLock},
     time::Duration,
 };
-use ureq::Agent;
+use ureq::{Agent, ResponseExt};
 use url::Url;
 
 pub fn release_url(raw: &str) -> Option<Url> {
@@ -33,25 +33,51 @@ pub fn release_url(raw: &str) -> Option<Url> {
     Some(u)
 }
 
-fn fetch_bounded(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<String> {
+fn fetch_bounded_with_uri(
+    url: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(String, String)> {
     let agent: Agent = Agent::config_builder()
         .max_redirects(5)
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .user_agent(http::USER_AGENT)
         .build()
         .into();
-    let resp = agent
-        .get(url)
-        .call()
-        .context("Bandcamp unavailable · try opening the track")?;
-    let mut buf = Vec::new();
-    resp.into_body()
-        .into_reader()
-        .take((max_bytes + 1) as u64)
-        .read_to_end(&mut buf)
-        .context("Bandcamp unavailable · try opening the track")?;
-    ensure!(buf.len() <= max_bytes, "Response exceeded size limit");
-    Ok(String::from_utf8(buf)?)
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match agent.get(url).call() {
+            Ok(resp) => {
+                let final_uri = resp.get_uri().to_string();
+                let mut buf = Vec::new();
+                resp.into_body()
+                    .into_reader()
+                    .take((max_bytes + 1) as u64)
+                    .read_to_end(&mut buf)
+                    .context("Bandcamp read failed")?;
+                ensure!(buf.len() <= max_bytes, "Response exceeded size limit");
+                return Ok((String::from_utf8(buf)?, final_uri));
+            }
+            Err(ureq::Error::StatusCode(429)) if attempt < 2 => {
+                std::thread::sleep(Duration::from_millis(1500 * (attempt as u64 + 1)));
+                last_err = Some("HTTP 429 (rate limited)".to_owned());
+            }
+            Err(ureq::Error::StatusCode(code)) => {
+                anyhow::bail!("HTTP {code}");
+            }
+            Err(e) => {
+                anyhow::bail!("{e}");
+            }
+        }
+    }
+    anyhow::bail!(
+        "{}",
+        last_err.unwrap_or_else(|| "Bandcamp unavailable".to_owned())
+    )
+}
+
+fn fetch_bounded(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<String> {
+    Ok(fetch_bounded_with_uri(url, timeout_secs, max_bytes)?.0)
 }
 
 fn page(url: &Url) -> Result<String> {
@@ -266,7 +292,8 @@ pub fn amount(raw: &str) -> Option<u64> {
 
 pub fn quote(raw: &str) -> Result<Release> {
     let url = release_url(raw).context("Invalid Bandcamp link")?;
-    let mut r = parse_quote(&page(&url)?, raw)?;
+    let (html, final_url) = fetch_bounded_with_uri(url.as_str(), 10, 5_000_000)?;
+    let mut r = parse_quote_with_final(&html, raw, Some(&final_url))?;
     if r.cents == Some(0) && r.nyp {
         r.dollar = one_dollar(&r.currency)
     }
@@ -330,8 +357,88 @@ fn one_dollar(cur: &str) -> Option<u64> {
         (n * 100.).round() as u64
     })
 }
+fn normalize_any_release_url(raw: &str) -> Option<String> {
+    let mut u = Url::parse(&web(raw)?).ok()?;
+    let trimmed_path = u.path().trim_end_matches('/');
+    let mut segments = trimmed_path.split('/').skip(1);
+    if !matches!(segments.next(), Some("album" | "track")) {
+        return None;
+    }
+    let slug = segments.next()?;
+    if slug.is_empty() || segments.next().is_some() {
+        return None;
+    }
+    u.set_scheme("https").ok()?;
+    u.set_query(None);
+    u.set_fragment(None);
+    Some(u.as_str().trim_end_matches('/').to_owned())
+}
+
+fn release_path(normalized: &str) -> Option<&str> {
+    let idx = normalized.find("/track/").or_else(|| normalized.find("/album/"))?;
+    Some(&normalized[idx..])
+}
+
+fn tralbum_fallback(html: &str, raw: &str, existing: Option<Release>) -> Option<Release> {
+    let tralbum: Value = blob::attr_json(html, "data-tralbum").ok()?;
+    let current = &tralbum["current"];
+    let mut info = existing.unwrap_or_default();
+    if info.title.is_empty() {
+        info.title = plain(current["title"].as_str().unwrap_or_default())
+            .trim()
+            .to_owned();
+    }
+    if info.artist.is_empty() {
+        info.artist = plain(tralbum["artist"].as_str().unwrap_or_default())
+            .trim()
+            .to_owned();
+    }
+    if !info.nyp {
+        info.nyp = html.contains("name your price</span>")
+            || current["is_set_price"].as_bool() == Some(false);
+    }
+    if info.cents.is_none() || info.currency.is_empty() {
+        let cur = blob::attr_value(html, "data-band-currency")
+            .or_else(|| {
+                tralbum["packages"]
+                    .as_array()?
+                    .iter()
+                    .find_map(|p| p["currency"].as_str().map(str::to_owned))
+            })
+            .unwrap_or_default();
+        if cur.len() == 3 && cur.bytes().all(|b| b.is_ascii_uppercase()) {
+            let price = current["minimum_price"]
+                .as_f64()
+                .or_else(|| current["set_price"].as_f64())
+                .filter(|n| n.is_finite() && *n >= 0.0);
+            if let Some(p) = price {
+                info.currency = cur;
+                info.cents = Some((p * 100.0).round() as u64);
+            }
+        }
+    }
+    if info.album.is_none()
+        && raw.contains("/track/")
+        && let Some(album_url) = tralbum["album_url"].as_str()
+        && let Ok(base) = Url::parse(raw)
+        && let Ok(joined) = base.join(album_url)
+        && let Some(canon) = canonical(joined.as_str())
+        && canon.contains("/album/")
+    {
+        info.album = Some(canon);
+    }
+    (!info.title.is_empty() || info.cents.is_some()).then_some(info)
+}
+
+#[cfg(test)]
 fn parse_quote(html: &str, raw: &str) -> Result<Release> {
+    parse_quote_with_final(html, raw, None)
+}
+
+fn parse_quote_with_final(html: &str, raw: &str, final_url: Option<&str>) -> Result<Release> {
     let url = canonical(raw).context("Not a release")?;
+    let final_norm = final_url.and_then(normalize_any_release_url);
+    let expected_path = release_path(&url);
     let re = Regex::new(
         r#"(?is)<script\b[^>]*\s+type\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script\s*>"#,
     )?;
@@ -344,14 +451,21 @@ fn parse_quote(html: &str, raw: &str) -> Result<Release> {
             .or_else(|| data["@graph"].as_array())
             .map_or(std::slice::from_ref(&data), Vec::as_slice)
         {
-            let link = |v: &Value| canonical(v["@id"].as_str()?);
-            if link(d).as_ref() != Some(&url) {
-                continue;
-            }
             let album = d["@type"] == "MusicAlbum";
             if !album && d["@type"] != "MusicRecording" {
                 continue;
             }
+            let Some(entity_id) = d["@id"].as_str().and_then(normalize_any_release_url) else {
+                continue;
+            };
+            let matches_entity = entity_id == url
+                || final_norm.as_deref() == Some(entity_id.as_str())
+                || (expected_path.is_some() && release_path(&entity_id) == expected_path);
+            if !matches_entity {
+                continue;
+            }
+            let link = |v: &Value| canonical(v["@id"].as_str()?);
+            let any_link = |v: &Value| normalize_any_release_url(v["@id"].as_str()?);
             let root = if album { d } else { &d["inAlbum"] };
             let mut info = Release {
                 title: name(d),
@@ -379,29 +493,49 @@ fn parse_quote(html: &str, raw: &str) -> Result<Release> {
                 ..Default::default()
             };
             for product in root["albumRelease"].as_array().into_iter().flatten() {
-                if product["@id"].as_str().is_none_or(|s| s.contains('#'))
-                    || link(product).as_ref() != Some(&url)
-                    || product["musicReleaseFormat"] != "DigitalFormat"
+                let prod_raw = product["@id"].as_str().unwrap_or_default();
+                if prod_raw.contains('#') || product["musicReleaseFormat"] != "DigitalFormat" {
+                    continue;
+                }
+                let prod_id = any_link(product);
+                if prod_id.as_deref() != Some(entity_id.as_str())
+                    && prod_id.as_deref() != Some(url.as_str())
                 {
                     continue;
                 }
-                let offer = &product["offers"];
-                if offer["availability"]
-                    .as_str()
-                    .is_some_and(|s| s.ends_with("OutOfStock"))
-                {
-                    continue;
+                let offers_slice = product["offers"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| std::slice::from_ref(&product["offers"]));
+                for offer in offers_slice {
+                    if offer["availability"]
+                        .as_str()
+                        .is_some_and(|s| s.ends_with("OutOfStock"))
+                    {
+                        continue;
+                    }
+                    let currency = offer["priceCurrency"].as_str().unwrap_or_default();
+                    if currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()) {
+                        info.currency = currency.into();
+                        let price = &offer["price"];
+                        info.cents = amount(price.as_str().unwrap_or(&price.to_string()));
+                        break;
+                    }
                 }
-                let currency = offer["priceCurrency"].as_str().unwrap_or_default();
-                if currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()) {
-                    info.currency = currency.into();
-                    let price = &offer["price"];
-                    info.cents = amount(price.as_str().unwrap_or(&price.to_string()));
+                if info.cents.is_some() {
                     break;
                 }
             }
+            if info.cents.is_none()
+                && let Some(filled) = tralbum_fallback(html, raw, Some(info.clone()))
+            {
+                return Ok(filled);
+            }
             return Ok(info);
         }
+    }
+    if let Some(filled) = tralbum_fallback(html, raw, None) {
+        return Ok(filled);
     }
     anyhow::bail!("No matching release data")
 }
@@ -419,6 +553,24 @@ mod prices {
         assert_eq!(amount("2.5"), Some(250));
         assert_eq!(amount("-1"), None);
         assert_eq!(amount("2.999"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn custom_domain_and_tralbum_fallback_still_price_release() -> Result<()> {
+        let custom_html = r#"<script type="application/ld+json">{"@type":"MusicRecording","@id":"https://music.label.example/track/x","name":"X","inAlbum":{"@id":"https://music.label.example/album/y","albumRelease":[{"@id":"https://music.label.example/track/x","musicReleaseFormat":"DigitalFormat","offers":{"price":2,"priceCurrency":"GBP"}}]}}</script>"#;
+        let r = parse_quote_with_final(
+            custom_html,
+            "https://label.bandcamp.com/track/x",
+            Some("https://music.label.example/track/x"),
+        )?;
+        assert_eq!(r.cents, Some(200));
+        assert_eq!(r.currency, "GBP");
+
+        let tralbum_html = r#"<script data-tralbum="{&quot;artist&quot;:&quot;A&quot;,&quot;current&quot;:{&quot;title&quot;:&quot;X&quot;,&quot;minimum_price&quot;:1.5,&quot;is_set_price&quot;:true}}" data-band-currency="EUR"></script>"#;
+        let r2 = parse_quote(tralbum_html, "https://label.bandcamp.com/track/x")?;
+        assert_eq!(r2.cents, Some(150));
+        assert_eq!(r2.currency, "EUR");
         Ok(())
     }
 }

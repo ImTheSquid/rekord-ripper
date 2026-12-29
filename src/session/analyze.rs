@@ -638,22 +638,5 @@ fn resolve_audio_on_disk(
     org_folder_path: Option<&str>,
     cloud_root: Option<&Path>,
 ) -> Option<PathBuf> {
-    for p in [folder_path, org_folder_path].into_iter().flatten() {
-        if (p.starts_with('/') || p.contains(":\\") || p.contains(":/")) && Path::new(p).exists() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    if let Some(root) = cloud_root {
-        for p in [folder_path, org_folder_path].into_iter().flatten() {
-            let rel = p.trim_start_matches('/');
-            if rel.is_empty() {
-                continue;
-            }
-            let joined = root.join(rel);
-            if joined.exists() {
-                return Some(joined);
-            }
-        }
-    }
-    None
+    paths::resolve_audio_path(folder_path, org_folder_path, cloud_root)
 }

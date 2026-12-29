@@ -186,6 +186,7 @@ struct Review {
     plan: Plan,
     items: Vec<Value>,
     price_error: bool,
+    price_error_detail: Option<String>,
     cart_items: Vec<cart::Item>,
 }
 
@@ -196,6 +197,7 @@ impl Review {
         prices: &batch::Prices,
         selected: &HashSet<i64>,
         price_error: bool,
+        price_error_detail: Option<String>,
     ) -> Self {
         let plan = Plan::selected(entries, prices, selected);
         let covered = plan.covered.iter().copied().collect::<HashSet<_>>();
@@ -229,6 +231,7 @@ impl Review {
             plan,
             items,
             price_error,
+            price_error_detail,
             cart_items,
         }
     }
@@ -248,7 +251,7 @@ impl Review {
         };
         json!({
             "token": self.token, "summary": plan.summary(), "total": total,
-            "cart_count":self.cart_items.len(), "approval_count": plan.work.len(), "ready": self.ready(), "price_error": self.price_error, "items": self.items,
+            "cart_count":self.cart_items.len(), "approval_count": plan.work.len(), "ready": self.ready(), "price_error": self.price_error, "price_error_detail": self.price_error_detail, "items": self.items,
         })
     }
 }
@@ -921,7 +924,9 @@ impl Engine {
         // A track quote can suggest its parent release. Price that album too.
         // Keep the source menus usable even if a store fails to return a quote.
         let mut failed = HashSet::new();
+        let mut failure_notes: Vec<String> = Vec::new();
         let cached = batch::prices(&self.db)?;
+        let mut fetched_any = false;
         for _ in 0..2 {
             for entry in batch::entries(&self.db)?
                 .iter()
@@ -930,12 +935,37 @@ impl Engine {
                 if let Some(url) = entry.pick.bc()
                     && (!entry.page() || !cached.contains_key(&url))
                     && !failed.contains(&url)
-                    && self.cache_quote(&url, &entry.req).is_err()
                 {
-                    failed.insert(url);
+                    if fetched_any && !cached.contains_key(&url) {
+                        thread::sleep(Duration::from_millis(120));
+                    }
+                    match self.cache_quote(&url, &entry.req) {
+                        Ok(()) => {
+                            fetched_any = true;
+                        }
+                        Err(e) => {
+                            fetched_any = true;
+                            failure_notes.push(format!("{} ({e:#})", entry.req.label()));
+                            failed.insert(url);
+                        }
+                    }
                 }
             }
         }
+        let price_error_detail = if failure_notes.is_empty() {
+            None
+        } else {
+            let shown: Vec<&str> = failure_notes.iter().take(2).map(String::as_str).collect();
+            let extra = if failure_notes.len() > 2 {
+                format!(" (+{} more)", failure_notes.len() - 2)
+            } else {
+                String::new()
+            };
+            Some(format!(
+                "Bandcamp price check failed: {}{extra}",
+                shown.join("; ")
+            ))
+        };
         let entries = batch::entries(&self.db)?;
         let prices = batch::prices(&self.db)?;
         Ok(Review::build(
@@ -944,6 +974,7 @@ impl Engine {
             &prices,
             selected,
             !failed.is_empty(),
+            price_error_detail,
         ))
     }
 
@@ -1183,6 +1214,7 @@ mod tests {
             &prices,
             &selected,
             false,
+            None,
         );
         let rates = bandcamp::Rates::parse(
             "<Cube currency='USD' rate='1.2'/><Cube currency='GBP' rate='1'/>",
@@ -1217,6 +1249,7 @@ mod tests {
             &prices,
             &selected,
             false,
+            None,
         );
         assert_eq!(changed.plan.work.len(), 1);
         assert_eq!(changed.plan.work[0].id(), first);
@@ -1241,6 +1274,7 @@ mod tests {
             plan: Plan::default(),
             items: vec![json!({"id": 12, "price": "EUR 10.00"})],
             price_error: false,
+            price_error_detail: None,
             cart_items: vec![],
         };
         review.plan.totals.insert("EUR".into(), 1000);

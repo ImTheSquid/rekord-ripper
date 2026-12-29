@@ -6,7 +6,7 @@
 //! same style as the rest of the crate, and it keeps the dependency list short.
 
 use std::env::var;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 
@@ -121,27 +121,42 @@ pub fn fingerprint_cache_path() -> Result<PathBuf> {
 /// The folder Cloud Library Sync keeps its files in, which a cloud row's
 /// `/contents_…` `FolderPath` is relative to. `None` when sync is not set up.
 ///
-/// Rekordbox records only the Dropbox folder, as `DropboxSharingPath` in
-/// `rekordbox3.settings`; the files sit in its `rekordbox` subfolder. That
-/// settings file also holds the Dropbox tokens, so only this one key is read.
+/// Checks both Rekordbox 7 and Rekordbox 6 settings files for Dropbox and
+/// Google Drive Cloud Library Sync roots. That settings file also holds cloud
+/// tokens, so only the sharing-path key is read.
 pub fn cloud_sync_root() -> Option<PathBuf> {
-    let text = std::fs::read_to_string(rekordbox_settings_path()?).ok()?;
-    Some(PathBuf::from(dropbox_sharing_path(&text)?).join("rekordbox"))
+    for settings_path in rekordbox_settings_paths() {
+        let Ok(text) = std::fs::read_to_string(&settings_path) else {
+            continue;
+        };
+        if let Some(root) = cloud_sharing_root(&text) {
+            return Some(root);
+        }
+    }
+    None
 }
 
-fn rekordbox_settings_path() -> Option<PathBuf> {
+fn rekordbox_settings_paths() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    let base = PathBuf::from(var("HOME").ok()?).join("Library/Application Support");
+    let Some(base) = var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join("Library/Application Support"))
+    else {
+        return Vec::new();
+    };
     #[cfg(target_os = "windows")]
-    let base = PathBuf::from(var("APPDATA").ok()?);
-    Some(base.join("Pioneer/rekordbox6/rekordbox3.settings"))
+    let Some(base) = var("APPDATA").ok().map(PathBuf::from) else {
+        return Vec::new();
+    };
+    vec![
+        base.join("Pioneer/rekordbox7/rekordbox3.settings"),
+        base.join("Pioneer/rekordbox6/rekordbox3.settings"),
+    ]
 }
 
-/// The `val` of `<VALUE name="DropboxSharingPath" val="…"/>`, unescaped.
-fn dropbox_sharing_path(settings: &str) -> Option<String> {
-    let line = settings
-        .lines()
-        .find(|l| l.contains(r#"name="DropboxSharingPath""#))?;
+fn settings_value(settings: &str, key: &str) -> Option<String> {
+    let needle = format!(r#"name="{key}""#);
+    let line = settings.lines().find(|l| l.contains(&needle))?;
     let val = line.split(r#"val=""#).nth(1)?.split('"').next()?;
     let val = val
         .replace("&quot;", "\"")
@@ -149,7 +164,55 @@ fn dropbox_sharing_path(settings: &str) -> Option<String> {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&");
-    (!val.trim().is_empty()).then_some(val)
+    let trimmed = val.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(test)]
+fn dropbox_sharing_path(settings: &str) -> Option<String> {
+    settings_value(settings, "DropboxSharingPath")
+}
+
+fn cloud_sharing_root(settings: &str) -> Option<PathBuf> {
+    for key in ["DropboxSharingPath", "GoogleDriveSharingPath"] {
+        if let Some(val) = settings_value(settings, key) {
+            let p = PathBuf::from(&val);
+            let sub = p.join("rekordbox");
+            if sub.is_dir() {
+                return Some(sub);
+            }
+            return Some(sub);
+        }
+    }
+    None
+}
+
+/// Resolve a Rekordbox track's `FolderPath` / `OrgFolderPath` to an existing
+/// file on disk, checking both direct local paths and the Cloud Library Sync
+/// root (for `/contents_…` relative cloud paths).
+pub fn resolve_audio_path(
+    folder_path: Option<&str>,
+    org_folder_path: Option<&str>,
+    cloud_root: Option<&Path>,
+) -> Option<PathBuf> {
+    for p in [folder_path, org_folder_path].into_iter().flatten() {
+        if (p.starts_with('/') || p.contains(":\\") || p.contains(":/")) && Path::new(p).is_file() {
+            return Some(PathBuf::from(p));
+        }
+    }
+    if let Some(root) = cloud_root {
+        for p in [folder_path, org_folder_path].into_iter().flatten() {
+            let rel = p.trim_start_matches(['/', '\\']);
+            if rel.is_empty() {
+                continue;
+            }
+            let joined = root.join(rel);
+            if joined.is_file() {
+                return Some(joined);
+            }
+        }
+    }
+    None
 }
 
 /// Expand a leading `~/` only. No shell globbing, no `$VAR` interpolation —
