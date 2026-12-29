@@ -277,12 +277,21 @@ pub fn build_review_dialog(
             ContentDialogButton::Primary
         })
         .content(
-            ScrollViewer::new().max_height(460.0).min_width(540.0).content(
-                StackPanel::new()
-                    .orientation(Orientation::Vertical)
-                    .spacing(10.0)
-                    .children(body_items),
-            ),
+            ScrollViewer::new()
+                .width(492.0)
+                .max_height(460.0)
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .content(
+                    Border::new()
+                        .width(476.0)
+                        .padding(Thickness::new(0.0, 0.0, 14.0, 0.0))
+                        .content(
+                            StackPanel::new()
+                                .orientation(Orientation::Vertical)
+                                .spacing(10.0)
+                                .children(body_items),
+                        ),
+                ),
         )
         .on_closed(move |res: ContentDialogResult| match res {
             ContentDialogResult::Primary => {

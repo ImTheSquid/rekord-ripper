@@ -1,6 +1,7 @@
 //! 6-tab Settings panel (`General`, `Analysis`, `Search`, `Sources`,
 //! `Matching`, `Discovery`) with write-only credentials, PhaseIt ONNX model
-//! download/reveal, and Chromium App-Bound Encryption guidance.
+//! download/reveal, Discovery folder configuration, and Chromium App-Bound
+//! Encryption guidance.
 
 use rekord_ripper::settings::Kind;
 use windows_reactor::*;
@@ -8,29 +9,56 @@ use windows_reactor::*;
 use crate::messages::AppMessage;
 use crate::state::AppState;
 use crate::ui::{
-    BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TONE_BAD, TONE_GOOD, TONE_WARN, callout,
-    section_header,
+    BG_ELEVATED, TEXT_MUTED, TONE_BAD, TONE_GOOD, TONE_WARN, callout, section_header,
 };
 
-pub fn build_settings_dialog(state: &AppState, sender: LocalSender<AppMessage>) -> ContentDialog {
-    let groups = [
-        ("General", "General"),
-        ("Analysis", "Analysis"),
-        ("Search", "Search"),
-        ("Sources", "Sources"),
-        ("Matching", "Matching"),
-        ("Discovery", "Discovery"),
-    ];
+const TABS: &[&str] = &[
+    "General",
+    "Analysis",
+    "Search",
+    "Sources",
+    "Matching",
+    "Discovery",
+];
 
-    let mut tabs: Vec<PivotItem> = Vec::new();
-    for (id, label) in groups {
-        let content = build_tab_body(state, id, sender.clone());
-        tabs.push(
-            PivotItem::new()
-                .header(label)
-                .content(ScrollViewer::new().max_height(440.0).content(content)),
+// WinUI 3 ContentDialog has a default MaxWidth of 548px (500px inner width after
+// 24px left/right padding). Keep all dialog content strictly within 492px so
+// text and right-aligned buttons never clip.
+const DIALOG_CONTENT_WIDTH: f64 = 492.0;
+const SCROLL_INNER_WIDTH: f64 = 474.0;
+
+pub fn build_settings_dialog(state: &AppState, sender: LocalSender<AppMessage>) -> ContentDialog {
+    let active_idx = state.settings_tab.min(TABS.len() - 1);
+    let active_group = TABS[active_idx];
+
+    let mut tab_buttons: Vec<View> = Vec::with_capacity(TABS.len());
+    for (idx, label) in TABS.iter().enumerate() {
+        let s_tab = sender.clone();
+        let selected = idx == active_idx;
+        tab_buttons.push(
+            ToggleButton::new()
+                .content(TextBlock::new().text(*label).font_size(12.0))
+                .is_checked(Some(selected))
+                .height(30.0)
+                .on_is_checked_changed(move |_| {
+                    let _ = s_tab.send(AppMessage::SetSettingsTab(idx));
+                })
+                .into(),
         );
     }
+
+    let tab_bar = ScrollViewer::new()
+        .width(DIALOG_CONTENT_WIDTH)
+        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+        .content(
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children(tab_buttons),
+        );
+
+    let body = build_tab_body(state, active_group, sender.clone());
 
     let mut root_children: Vec<View> = Vec::new();
     if let Some(ref err) = state.setting_error
@@ -38,7 +66,15 @@ pub fn build_settings_dialog(state: &AppState, sender: LocalSender<AppMessage>) 
     {
         root_children.push(callout(err, TONE_BAD));
     }
-    root_children.push(Pivot::new().items(tabs).into());
+    root_children.push(tab_bar.into());
+    root_children.push(
+        ScrollViewer::new()
+            .width(DIALOG_CONTENT_WIDTH)
+            .max_height(430.0)
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .content(body)
+            .into(),
+    );
 
     let s_close = sender;
     ContentDialog::new()
@@ -48,8 +84,8 @@ pub fn build_settings_dialog(state: &AppState, sender: LocalSender<AppMessage>) 
         .content(
             StackPanel::new()
                 .orientation(Orientation::Vertical)
-                .spacing(8.0)
-                .min_width(620.0)
+                .spacing(10.0)
+                .width(DIALOG_CONTENT_WIDTH)
                 .children(root_children),
         )
         .on_closed(move |_| {
@@ -61,6 +97,71 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
     let mut rows: Vec<View> = Vec::new();
 
     if group == "General" {
+        let s_rep = sender.clone();
+        let cur_lock = state.copy_lock;
+        let s_lck = sender.clone();
+        let cur_rep = state.copy_replace;
+        let s_adv = sender.clone();
+
+        rows.push(section_header("Copying Analysis"));
+        rows.push(
+            StackPanel::new()
+                .orientation(Orientation::Vertical)
+                .spacing(2.0)
+                .children((
+                    TextBlock::new()
+                        .text("Replace existing cues")
+                        .font_size(12.5)
+                        .text_wrapping(TextWrapping::Wrap),
+                    ToggleSwitch::new()
+                        .is_on(state.copy_replace)
+                        .on_toggled(move |on: bool| {
+                            let _ = s_rep.send(AppMessage::SetCopyOpts {
+                                replace: on,
+                                lock: cur_lock,
+                            });
+                        }),
+                ))
+                .into(),
+        );
+        rows.push(
+            StackPanel::new()
+                .orientation(Orientation::Vertical)
+                .spacing(2.0)
+                .children((
+                    TextBlock::new()
+                        .text("Lock analysis after copying")
+                        .font_size(12.5)
+                        .text_wrapping(TextWrapping::Wrap),
+                    ToggleSwitch::new()
+                        .is_on(state.copy_lock)
+                        .on_toggled(move |on: bool| {
+                            let _ = s_lck.send(AppMessage::SetCopyOpts {
+                                replace: cur_rep,
+                                lock: on,
+                            });
+                        }),
+                ))
+                .into(),
+        );
+        rows.push(
+            StackPanel::new()
+                .orientation(Orientation::Vertical)
+                .spacing(2.0)
+                .children((
+                    TextBlock::new()
+                        .text("Auto-import and check downloads")
+                        .font_size(12.5)
+                        .text_wrapping(TextWrapping::Wrap),
+                    ToggleSwitch::new()
+                        .is_on(state.prefs.auto_advance)
+                        .on_toggled(move |on: bool| {
+                            let _ = s_adv.send(AppMessage::SetAutoAdvance(on));
+                        }),
+                ))
+                .into(),
+        );
+
         if let Some(ref cp) = state.config_path {
             let p_rev = cp.clone();
             let s_rev = sender.clone();
@@ -76,6 +177,7 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                             .children((
                                 StackPanel::new()
                                     .orientation(Orientation::Vertical)
+                                    .spacing(2.0)
                                     .grid_column(0)
                                     .children((
                                         TextBlock::new().text("Config file").font_size(12.5),
@@ -83,10 +185,12 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                                             .text(cp.display().to_string())
                                             .font_size(11.5)
                                             .foreground(Brush::Solid(TEXT_MUTED))
+                                            .text_wrapping(TextWrapping::Wrap)
                                             .is_text_selection_enabled(true),
                                     )),
                                 Button::new()
-                                    .content("Reveal in Explorer")
+                                    .content("Reveal")
+                                    .vertical_alignment(VerticalAlignment::Center)
                                     .grid_column(1)
                                     .on_click(move || {
                                         let _ = s_rev.send(AppMessage::RevealPath(p_rev.clone()));
@@ -178,119 +282,120 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
         ));
     }
 
-    if group == "Discovery" && state.discovery.live {
-        rows.push(callout(
-            "Discovery is currently in Live mode. Switch to Preview mode before editing Discovery folders.",
-            TONE_WARN,
-        ));
-    }
-
-    // Dynamic settings fields matching `Field.group`
-    let locked_discovery = group == "Discovery" && state.discovery.live;
-    for (field, value) in &state.settings {
-        let matches_group = field_group_matches(field.group, group);
-        if !matches_group {
-            continue;
-        }
-        let key = field.key.to_owned();
-        let s = sender.clone();
-        let control: View = match field.kind {
-            Kind::Bool => {
-                let checked = value == "true";
-                ToggleSwitch::new()
-                    .is_on(checked)
-                    .is_enabled(!locked_discovery)
-                    .on_toggled(move |on: bool| {
-                        let _ = s.send(AppMessage::SetSetting {
-                            key: key.clone(),
-                            value: if on { "true".into() } else { "false".into() },
-                        });
-                    })
-                    .into()
+    if group == "Discovery" {
+        build_discovery_settings_rows(state, sender.clone(), &mut rows);
+    } else {
+        // Dynamic settings fields matching `Field.group`
+        for (field, value) in &state.settings {
+            if !field_group_matches(field.group, group) {
+                continue;
             }
-            Kind::Choice(choices) => {
-                let list = choices();
-                let labels: Vec<String> = list.iter().map(|(_, lbl)| lbl.clone()).collect();
-                let values: Vec<String> = list.iter().map(|(val, _)| val.clone()).collect();
-                let sel_idx = values.iter().position(|v| v == value);
-                ComboBox::new()
-                    .items_source(labels)
-                    .selected_index(sel_idx)
-                    .is_enabled(!locked_discovery)
-                    .on_selection_changed(move |idx: Option<usize>| {
-                        if let Some(i) = idx
-                            && let Some(v) = values.get(i)
-                        {
+            let key = field.key.to_owned();
+            let s = sender.clone();
+            let control: View = match field.kind {
+                Kind::Bool => {
+                    let checked = value == "true";
+                    ToggleSwitch::new()
+                        .is_on(checked)
+                        .on_toggled(move |on: bool| {
                             let _ = s.send(AppMessage::SetSetting {
                                 key: key.clone(),
-                                value: v.clone(),
+                                value: if on { "true".into() } else { "false".into() },
                             });
-                        }
-                    })
-                    .into()
-            }
-            Kind::Path => {
-                let k_pick = key.clone();
-                let label_pick = field.label.to_owned();
-                let s_pick = sender.clone();
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(6.0)
-                    .children((
-                        TextBox::new()
-                            .text(value.as_str())
-                            .is_enabled(!locked_discovery)
-                            .grid_column(0)
-                            .on_text_changed(move |t: std::rc::Rc<str>| {
+                        })
+                        .into()
+                }
+                Kind::Choice(choices) => {
+                    let list = choices();
+                    let labels: Vec<String> = list.iter().map(|(_, lbl)| lbl.clone()).collect();
+                    let values: Vec<String> = list.iter().map(|(val, _)| val.clone()).collect();
+                    let sel_idx = values.iter().position(|v| v == value);
+                    ComboBox::new()
+                        .items_source(labels)
+                        .selected_index(sel_idx)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .on_selection_changed(move |idx: Option<usize>| {
+                            if let Some(i) = idx
+                                && let Some(v) = values.get(i)
+                            {
                                 let _ = s.send(AppMessage::SetSetting {
                                     key: key.clone(),
-                                    value: t.to_string(),
+                                    value: v.clone(),
                                 });
-                            }),
-                        Button::new()
-                            .content("Browse…")
-                            .is_enabled(!locked_discovery)
-                            .grid_column(1)
-                            .on_click(move || {
-                                if let Ok(Some(folder)) =
-                                    crate::os_win::pick_folder(None, &label_pick)
-                                {
-                                    let _ = s_pick.send(AppMessage::SetSetting {
-                                        key: k_pick.clone(),
-                                        value: folder.to_string_lossy().into_owned(),
+                            }
+                        })
+                        .into()
+                }
+                Kind::Path => {
+                    let k_pick = key.clone();
+                    let label_pick = field.label.to_owned();
+                    let s_pick = sender.clone();
+                    Grid::new()
+                        .columns([GridLength::Star(1.0), GridLength::Auto])
+                        .column_spacing(6.0)
+                        .children((
+                            TextBox::new()
+                                .text(value.as_str())
+                                .grid_column(0)
+                                .on_text_changed(move |t: std::rc::Rc<str>| {
+                                    let _ = s.send(AppMessage::SetSetting {
+                                        key: key.clone(),
+                                        value: t.to_string(),
                                     });
-                                }
-                            }),
-                    ))
-                    .into()
-            }
-            _ => TextBox::new()
-                .text(value.as_str())
-                .is_enabled(!locked_discovery)
-                .on_text_changed(move |t: std::rc::Rc<str>| {
-                    let _ = s.send(AppMessage::SetSetting {
-                        key: key.clone(),
-                        value: t.to_string(),
-                    });
-                })
-                .into(),
-        };
+                                }),
+                            Button::new()
+                                .content("Browse…")
+                                .grid_column(1)
+                                .on_click(move || {
+                                    if let Ok(Some(folder)) =
+                                        crate::os_win::pick_folder(None, &label_pick)
+                                    {
+                                        let _ = s_pick.send(AppMessage::SetSetting {
+                                            key: k_pick.clone(),
+                                            value: folder.to_string_lossy().into_owned(),
+                                        });
+                                    }
+                                }),
+                        ))
+                        .into()
+                }
+                _ => TextBox::new()
+                    .text(value.as_str())
+                    .on_text_changed(move |t: std::rc::Rc<str>| {
+                        let _ = s.send(AppMessage::SetSetting {
+                            key: key.clone(),
+                            value: t.to_string(),
+                        });
+                    })
+                    .into(),
+            };
 
-        rows.push(
-            StackPanel::new()
-                .orientation(Orientation::Vertical)
-                .spacing(3.0)
-                .children((
-                    TextBlock::new().text(field.label).font_size(12.5),
-                    control,
+            let mut item_children: Vec<View> = vec![
+                TextBlock::new()
+                    .text(field.label)
+                    .font_size(12.5)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+                control,
+            ];
+            if !field.help.is_empty() {
+                item_children.push(
                     TextBlock::new()
                         .text(field.help)
                         .font_size(11.0)
                         .foreground(Brush::Solid(TEXT_MUTED))
-                        .text_wrapping(TextWrapping::Wrap),
-                ))
-                .into(),
-        );
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                );
+            }
+            rows.push(
+                StackPanel::new()
+                    .orientation(Orientation::Vertical)
+                    .spacing(3.0)
+                    .children(item_children)
+                    .into(),
+            );
+        }
     }
 
     // Write-only credentials on Sources tab
@@ -334,12 +439,14 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                     .children((
                         TextBlock::new()
                             .text(format!("{} · {}", cred.group, cred.label))
-                            .font_size(12.5),
+                            .font_size(12.5)
+                            .text_wrapping(TextWrapping::Wrap),
                         input,
                         TextBlock::new()
                             .text(status_note)
                             .font_size(11.0)
-                            .foreground(Brush::Solid(TEXT_MUTED)),
+                            .foreground(Brush::Solid(TEXT_MUTED))
+                            .text_wrapping(TextWrapping::Wrap),
                     ))
                     .into(),
             );
@@ -347,7 +454,8 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
     }
 
     Border::new()
-        .padding(Thickness::uniform(10.0))
+        .width(SCROLL_INNER_WIDTH)
+        .padding(Thickness::new(2.0, 4.0, 14.0, 8.0))
         .content(
             StackPanel::new()
                 .orientation(Orientation::Vertical)
@@ -357,10 +465,234 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
         .into()
 }
 
+fn build_discovery_settings_rows(
+    state: &AppState,
+    sender: LocalSender<AppMessage>,
+    rows: &mut Vec<View>,
+) {
+    let locked = state.discovery.live;
+    let draft = &state.discovery_settings_draft;
+
+    if locked {
+        let s_prev = sender.clone();
+        rows.push(callout(
+            "Settings are locked while Discovery is in Live mode. Return to Preview mode before editing Discovery folders.",
+            TONE_WARN,
+        ));
+        rows.push(
+            Button::new()
+                .content("Return to Preview")
+                .on_click(move || {
+                    let _ = s_prev.send(AppMessage::DiscoveryToggleLive);
+                })
+                .into(),
+        );
+    }
+
+    if !state.discovery.settings_error.is_empty() {
+        rows.push(callout(&state.discovery.settings_error, TONE_BAD));
+    }
+
+    rows.push(section_header("SoundCloud"));
+    rows.push(discovery_text_field(
+        "Likes profile",
+        "@handle",
+        draft.soundcloud.as_deref().unwrap_or(""),
+        "soundcloud",
+        "",
+        locked,
+        sender.clone(),
+    ));
+    rows.push(discovery_text_field(
+        "Playlist URL",
+        "https://soundcloud.com/artist/sets/playlist",
+        draft.soundcloud_playlist.as_deref().unwrap_or(""),
+        "soundcloud_playlist",
+        "Leave blank to use saved links only.",
+        locked,
+        sender.clone(),
+    ));
+
+    rows.push(section_header("Music URL Inbox"));
+    rows.push(discovery_folder_field(
+        "Music URL inbox",
+        "Optional folder of .txt link lists",
+        draft.link_inbox.as_deref().unwrap_or(""),
+        "link_inbox",
+        "Imports one URL per line from .txt files and moves them to Recycle Bin in Live mode.",
+        locked,
+        sender.clone(),
+    ));
+
+    rows.push(section_header("Folders"));
+    rows.push(discovery_folder_field(
+        "Browser downloads",
+        "Downloads",
+        &draft.downloads,
+        "downloads",
+        "",
+        locked,
+        sender.clone(),
+    ));
+    rows.push(discovery_folder_field(
+        "Singles",
+        "Documents\\dj",
+        &draft.singles,
+        "singles",
+        "",
+        locked,
+        sender.clone(),
+    ));
+    rows.push(discovery_folder_field(
+        "Albums",
+        "Documents\\albums",
+        &draft.albums,
+        "albums",
+        "",
+        locked,
+        sender.clone(),
+    ));
+
+    rows.push(section_header("Rekordbox"));
+    rows.push(discovery_text_field(
+        "Playlist or prefix",
+        "Collection only",
+        draft.playlist_prefix.as_deref().unwrap_or("").trim(),
+        "playlist_prefix",
+        "Optional regular playlist or numbered series prefix, such as All or DJ/All. Rolls over to … 2 at 1,000 tracks.",
+        locked,
+        sender.clone(),
+    ));
+
+    let s_save = sender;
+    rows.push(
+        Button::new()
+            .content("Save Discovery Settings")
+            .is_enabled(!locked)
+            .on_click(move || {
+                let _ = s_save.send(AppMessage::SaveDiscoverySettings);
+            })
+            .into(),
+    );
+}
+
+fn discovery_text_field(
+    label: &'static str,
+    placeholder: &'static str,
+    value: &str,
+    field: &'static str,
+    help: &'static str,
+    locked: bool,
+    sender: LocalSender<AppMessage>,
+) -> View {
+    let mut children: Vec<View> = vec![
+        TextBlock::new()
+            .text(label)
+            .font_size(12.5)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        TextBox::new()
+            .placeholder_text(placeholder)
+            .text(value)
+            .is_enabled(!locked)
+            .on_text_changed(move |t: std::rc::Rc<str>| {
+                let _ = sender.send(AppMessage::UpdateDiscoverySetting {
+                    field,
+                    value: t.to_string(),
+                });
+            })
+            .into(),
+    ];
+    if !help.is_empty() {
+        children.push(
+            TextBlock::new()
+                .text(help)
+                .font_size(11.0)
+                .foreground(Brush::Solid(TEXT_MUTED))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+    StackPanel::new()
+        .orientation(Orientation::Vertical)
+        .spacing(3.0)
+        .children(children)
+        .into()
+}
+
+fn discovery_folder_field(
+    label: &'static str,
+    placeholder: &'static str,
+    value: &str,
+    field: &'static str,
+    help: &'static str,
+    locked: bool,
+    sender: LocalSender<AppMessage>,
+) -> View {
+    let s_txt = sender.clone();
+    let s_pick = sender;
+    let mut children: Vec<View> = vec![
+        TextBlock::new()
+            .text(label)
+            .font_size(12.5)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .column_spacing(6.0)
+            .children((
+                TextBox::new()
+                    .placeholder_text(placeholder)
+                    .text(value)
+                    .is_enabled(!locked)
+                    .grid_column(0)
+                    .on_text_changed(move |t: std::rc::Rc<str>| {
+                        let _ = s_txt.send(AppMessage::UpdateDiscoverySetting {
+                            field,
+                            value: t.to_string(),
+                        });
+                    }),
+                Button::new()
+                    .content("Browse…")
+                    .is_enabled(!locked)
+                    .grid_column(1)
+                    .on_click(move || {
+                        if let Ok(Some(folder)) = crate::os_win::pick_folder(None, label) {
+                            let _ = s_pick.send(AppMessage::UpdateDiscoverySetting {
+                                field,
+                                value: folder.to_string_lossy().into_owned(),
+                            });
+                        }
+                    }),
+            ))
+            .into(),
+    ];
+    if !help.is_empty() {
+        children.push(
+            TextBlock::new()
+                .text(help)
+                .font_size(11.0)
+                .foreground(Brush::Solid(TEXT_MUTED))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        );
+    }
+    StackPanel::new()
+        .orientation(Orientation::Vertical)
+        .spacing(3.0)
+        .children(children)
+        .into()
+}
+
 fn field_group_matches(field_group: &str, tab: &str) -> bool {
     let fg = field_group.to_lowercase();
     match tab {
-        "General" => fg.contains("general") || fg.contains("download") || fg.contains("library"),
+        "General" => {
+            fg.contains("general")
+                || fg.contains("download")
+                || fg.contains("library")
+                || fg.contains("tools")
+        }
         "Analysis" => fg.contains("phaseit") || fg.contains("analysis") || fg.contains("grid"),
         "Search" => fg.contains("search") || fg.contains("shop"),
         "Sources" => {
@@ -373,12 +705,6 @@ fn field_group_matches(field_group: &str, tab: &str) -> bool {
                 || fg.contains("browser")
         }
         "Matching" => fg.contains("match") || fg.contains("fingerprint"),
-        "Discovery" => fg.contains("discovery"),
         _ => false,
     }
-}
-
-#[allow(dead_code)]
-fn _keep_tokens() {
-    let _ = (BG_SURFACE, BORDER_SUBTLE);
 }

@@ -405,6 +405,7 @@ pub enum ActiveDialog {
     },
     BypassRekordbox,
     SearchHelp,
+    Acknowledgments,
     QuitWarning {
         detail: String,
     },
@@ -425,6 +426,19 @@ pub enum ActiveDialog {
     },
 }
 
+/// Editable Discovery settings mirrored from `Discovery::snapshot()["settings"]`.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DiscoverySettingsData {
+    pub soundcloud: Option<String>,
+    pub soundcloud_playlist: Option<String>,
+    pub link_inbox: Option<String>,
+    pub singles: String,
+    pub albums: String,
+    pub downloads: String,
+    pub playlist_prefix: Option<String>,
+}
+
 /// Discovery snapshot parsed directly from `Discovery::snapshot()` JSON.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -435,6 +449,8 @@ pub struct DiscoverySnapshot {
     pub downloads: String,
     pub library_status: String,
     pub library_error: Option<String>,
+    pub settings_error: String,
+    pub settings: DiscoverySettingsData,
     pub cart_status: String,
     pub cart_busy: bool,
     pub cart_completed: u64,
@@ -523,8 +539,11 @@ pub struct AppState {
     pub inspector_shown: bool,
     pub activity_shown: bool,
     pub settings_open: bool,
+    pub settings_tab: usize,
 
     pub discovery: DiscoverySnapshot,
+    pub discovery_settings_draft: DiscoverySettingsData,
+    pub discovery_settings_dirty: bool,
     pub discovery_tab: DiscoveryTab,
     pub discovery_query: String,
     pub discovery_selected_key: Option<String>,
@@ -589,7 +608,10 @@ impl AppState {
             inspector_shown,
             activity_shown: false,
             settings_open: false,
+            settings_tab: 0,
             discovery: DiscoverySnapshot::default(),
+            discovery_settings_draft: DiscoverySettingsData::default(),
+            discovery_settings_dirty: false,
             discovery_tab: DiscoveryTab::Wanted,
             discovery_query: String::new(),
             discovery_selected_key: None,
@@ -888,6 +910,9 @@ impl AppState {
         {
             if parsed.cart_completed > self.discovery.cart_completed {
                 self.activity_shown = true;
+            }
+            if !self.discovery_settings_dirty {
+                self.discovery_settings_draft = parsed.settings.clone();
             }
             self.discovery = parsed;
         }

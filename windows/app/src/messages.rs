@@ -124,11 +124,13 @@ pub enum AppMessage {
 
     // Beat Grid Deck interactive controls (M4)
     DetailMetrics {
+        binding: windows_reactor::SwapChainPanelBinding,
         width: f64,
         height: f64,
         scale: f32,
     },
     OverviewMetrics {
+        binding: windows_reactor::SwapChainPanelBinding,
         width: f64,
         height: f64,
         scale: f32,
@@ -198,6 +200,8 @@ pub enum AppMessage {
     CoverCancel,
 
     // Settings
+    SetSettingsTab(usize),
+    SetAutoAdvance(bool),
     SetSetting {
         key: String,
         value: String,
@@ -206,6 +210,11 @@ pub enum AppMessage {
         key: String,
         value: String,
     },
+    UpdateDiscoverySetting {
+        field: &'static str,
+        value: String,
+    },
+    SaveDiscoverySettings,
 
     // Discovery (M6)
     DiscoveryTabSelected(DiscoveryTab),

@@ -165,6 +165,32 @@ pub fn build_active_dialog(
                     .is_text_selection_enabled(true),
             )
             .on_closed(on_closed),
+        ActiveDialog::Acknowledgments => {
+            const NOTICES: &str = include_str!("../../../../THIRD_PARTY_NOTICES.md");
+            ContentDialog::new()
+                .is_open(true)
+                .title("Acknowledgments")
+                .close_button_text("Done")
+                .content(
+                    ScrollViewer::new()
+                        .width(492.0)
+                        .max_height(440.0)
+                        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                        .content(
+                            Border::new()
+                                .width(476.0)
+                                .padding(Thickness::new(0.0, 0.0, 14.0, 0.0))
+                                .content(
+                                    TextBlock::new()
+                                        .text(NOTICES)
+                                        .font_size(12.0)
+                                        .text_wrapping(TextWrapping::Wrap)
+                                        .is_text_selection_enabled(true),
+                                ),
+                        ),
+                )
+                .on_closed(on_closed)
+        }
         ActiveDialog::QuitWarning { detail } => ContentDialog::new()
             .is_open(true)
             .title("Quit Rekord Ripper?")

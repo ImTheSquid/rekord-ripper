@@ -49,6 +49,8 @@ struct RekordRipperApp {
     overview_ref: ElementRef<SwapChainPanel>,
     detail_renderer: Rc<RefCell<Option<Arc<WaveformRenderer>>>>,
     overview_renderer: Rc<RefCell<Option<Arc<WaveformRenderer>>>>,
+    detail_binding: Option<SwapChainPanelBinding>,
+    overview_binding: Option<SwapChainPanelBinding>,
     _detail_obs: ElementObservation,
     _overview_obs: ElementObservation,
     detail_width_pt: f64,
@@ -70,8 +72,9 @@ impl RekordRipperApp {
     }
 
     fn ensure_renderer(
-        &self,
+        &mut self,
         is_overview: bool,
+        binding: SwapChainPanelBinding,
         width: f64,
         height: f64,
         scale: f32,
@@ -79,6 +82,14 @@ impl RekordRipperApp {
     ) {
         let px_w = (width * scale as f64).round().max(2.0) as u32;
         let px_h = (height * scale as f64).round().max(2.0) as u32;
+        let saved_binding = if is_overview {
+            &mut self.overview_binding
+        } else {
+            &mut self.detail_binding
+        };
+        let needs_bind = *saved_binding != Some(binding);
+        *saved_binding = Some(binding);
+
         let slot = if is_overview {
             &self.overview_renderer
         } else {
@@ -87,6 +98,23 @@ impl RekordRipperApp {
 
         if let Some(existing) = slot.borrow().as_ref() {
             existing.resize(px_w, px_h, scale);
+            if needs_bind {
+                let unknown = existing.swap_chain_as_reactor_unknown();
+                let panel_ref = if is_overview {
+                    &self.overview_ref
+                } else {
+                    &self.detail_ref
+                };
+                let label = if is_overview { "overview" } else { "detail" };
+                let sender = context.sender();
+                let _ = panel_ref.request_set_swap_chain(unknown, move |res| {
+                    let _ = sender.send(AppMessage::SwapChainBound(
+                        label,
+                        res.map_err(|e| format!("{e:?}")),
+                    ));
+                });
+                existing.request_render();
+            }
             return;
         }
 
@@ -125,6 +153,13 @@ impl RekordRipperApp {
                 ));
             }
         }
+    }
+
+    fn detach_deck_swap_chains(&mut self) {
+        let _ = self.detail_ref.request_clear_swap_chain(|_| {});
+        let _ = self.overview_ref.request_clear_swap_chain(|_| {});
+        self.detail_binding = None;
+        self.overview_binding = None;
     }
 
     fn push_deck_data_to_renderers(&self) {
@@ -357,6 +392,7 @@ impl Component for RekordRipperApp {
         let s1 = context.sender();
         let detail_obs = detail_ref.observe_surface_metrics(move |ev| {
             if let SwapChainPanelEvent::Metrics {
+                binding,
                 width,
                 height,
                 scale_x,
@@ -364,6 +400,7 @@ impl Component for RekordRipperApp {
             } = ev
             {
                 let _ = s1.send(AppMessage::DetailMetrics {
+                    binding,
                     width,
                     height,
                     scale: scale_x,
@@ -374,6 +411,7 @@ impl Component for RekordRipperApp {
         let s2 = context.sender();
         let overview_obs = overview_ref.observe_surface_metrics(move |ev| {
             if let SwapChainPanelEvent::Metrics {
+                binding,
                 width,
                 height,
                 scale_x,
@@ -381,6 +419,7 @@ impl Component for RekordRipperApp {
             } = ev
             {
                 let _ = s2.send(AppMessage::OverviewMetrics {
+                    binding,
                     width,
                     height,
                     scale: scale_x,
@@ -400,6 +439,8 @@ impl Component for RekordRipperApp {
             overview_ref,
             detail_renderer: Rc::new(RefCell::new(None)),
             overview_renderer: Rc::new(RefCell::new(None)),
+            detail_binding: None,
+            overview_binding: None,
             _detail_obs: detail_obs,
             _overview_obs: overview_obs,
             detail_width_pt: 800.0,
@@ -491,6 +532,11 @@ impl Component for RekordRipperApp {
 
             // Navigation & Search
             AppMessage::SelectScope(scope) => {
+                let leaving_deck =
+                    self.state.scope != AppScope::Discovery && scope == AppScope::Discovery;
+                if leaving_deck {
+                    self.detach_deck_swap_chains();
+                }
                 self.state.scope = scope;
                 self.state.selection.clear();
                 self.state.primary_selection = None;
@@ -513,8 +559,9 @@ impl Component for RekordRipperApp {
                 self.state.deck_shown = !self.state.deck_shown;
                 self.state.prefs.deck_shown = self.state.deck_shown;
                 self.state.prefs.save();
-                if self.state.deck_shown
-                    && self.state.deck.loaded_track_id.is_none()
+                if !self.state.deck_shown {
+                    self.detach_deck_swap_chains();
+                } else if self.state.deck.loaded_track_id.is_none()
                     && let Some(id) = self.state.primary_selection.clone()
                 {
                     self.core.send(CoreCommand::DeckLoad(id));
@@ -548,14 +595,8 @@ impl Component for RekordRipperApp {
                 self.state.status_level = StatusLevel::Info;
             }
             AppMessage::OpenAcknowledgments => {
-                if let Ok(exe) = std::env::current_exe()
-                    && let Some(dir) = exe.parent()
-                {
-                    let p = dir.join("THIRD_PARTY_NOTICES.md");
-                    if p.exists() {
-                        let _ = os_win::open_with_default_app(&p.to_string_lossy());
-                    }
-                }
+                self.state.settings_open = false;
+                self.state.active_dialog = Some(ActiveDialog::Acknowledgments);
             }
             AppMessage::ShowSearchHelp => {
                 self.state.active_dialog = Some(ActiveDialog::SearchHelp);
@@ -819,22 +860,29 @@ impl Component for RekordRipperApp {
 
             // Beat Grid Deck (M4)
             AppMessage::DetailMetrics {
+                binding,
                 width,
                 height,
                 scale,
             } => {
                 self.detail_width_pt = width.max(1.0);
-                self.ensure_renderer(false, width, height, scale, context);
+                self.ensure_renderer(false, binding, width, height, scale, context);
             }
             AppMessage::OverviewMetrics {
+                binding,
                 width,
                 height,
                 scale,
             } => {
                 self.overview_width_pt = width.max(1.0);
-                self.ensure_renderer(true, width, height, scale, context);
+                self.ensure_renderer(true, binding, width, height, scale, context);
             }
-            AppMessage::SwapChainBound(_, Err(e)) => {
+            AppMessage::SwapChainBound(label, Err(e)) => {
+                if label == "overview" {
+                    self.overview_binding = None;
+                } else {
+                    self.detail_binding = None;
+                }
                 self.state.status_text = format!("Waveform D3D11 error: {e}");
                 self.state.status_level = StatusLevel::Err;
             }
@@ -1369,11 +1417,50 @@ impl Component for RekordRipperApp {
             }
 
             // Settings
+            AppMessage::SetSettingsTab(idx) => {
+                self.state.settings_tab = idx;
+            }
+            AppMessage::SetAutoAdvance(on) => {
+                self.state.prefs.auto_advance = on;
+                self.state.prefs.save();
+                self.core.send(CoreCommand::SetAutoAdvance(on));
+            }
             AppMessage::SetSetting { key, value } => {
                 self.core.send(CoreCommand::SetSetting { key, value });
             }
             AppMessage::SetCredential { key, value } => {
                 self.core.send(CoreCommand::SetCredential { key, value });
+            }
+            AppMessage::UpdateDiscoverySetting { field, value } => {
+                let d = &mut self.state.discovery_settings_draft;
+                let opt = (!value.trim().is_empty()).then_some(value.clone());
+                match field {
+                    "soundcloud" => d.soundcloud = opt,
+                    "soundcloud_playlist" => d.soundcloud_playlist = opt,
+                    "link_inbox" => d.link_inbox = opt,
+                    "downloads" => d.downloads = value,
+                    "singles" => d.singles = value,
+                    "albums" => d.albums = value,
+                    "playlist_prefix" => d.playlist_prefix = opt,
+                    _ => {}
+                }
+                self.state.discovery_settings_dirty = true;
+            }
+            AppMessage::SaveDiscoverySettings => {
+                let d = &self.state.discovery_settings_draft;
+                let cmd = serde_json::json!({
+                    "action": "save_settings",
+                    "profile": d.soundcloud.as_deref().unwrap_or(""),
+                    "soundcloud_playlist": d.soundcloud_playlist.as_deref().unwrap_or(""),
+                    "link_inbox": d.link_inbox.as_deref().unwrap_or(""),
+                    "singles": d.singles,
+                    "albums": d.albums,
+                    "downloads": d.downloads,
+                    "playlist": d.playlist_prefix.as_deref().unwrap_or("").trim(),
+                })
+                .to_string();
+                self.state.discovery_settings_dirty = false;
+                self.core.send(CoreCommand::DiscoveryCommand(cmd));
             }
 
             // Discovery
@@ -1392,7 +1479,7 @@ impl Component for RekordRipperApp {
             AppMessage::DiscoveryToggleLive => {
                 if self.state.discovery.live {
                     self.core.send(CoreCommand::DiscoveryCommand(
-                        r#"{"cmd":"set_live","live":false}"#.into(),
+                        r#"{"action":"set_live","enabled":false}"#.into(),
                     ));
                 } else {
                     self.state.active_dialog = Some(ActiveDialog::LiveModeConfirm);
@@ -1524,7 +1611,7 @@ impl Component for RekordRipperApp {
                     }
                     ActiveDialog::LiveModeConfirm => {
                         self.core.send(CoreCommand::DiscoveryCommand(
-                            r#"{"cmd":"set_live","live":true}"#.into(),
+                            r#"{"action":"set_live","enabled":true}"#.into(),
                         ));
                     }
                     ActiveDialog::SetBandcampAmount { key, amount, .. } => {
@@ -1549,7 +1636,7 @@ impl Component for RekordRipperApp {
                             self.core.send(CoreCommand::DiscoveryCommand(cmd));
                         }
                     }
-                    ActiveDialog::SearchHelp => {}
+                    ActiveDialog::SearchHelp | ActiveDialog::Acknowledgments => {}
                 }
             }
             AppMessage::DialogSecondary => {

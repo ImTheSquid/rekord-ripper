@@ -191,16 +191,21 @@ fn build_single_inspector(
 
             let mut row_items: Vec<View> = vec![
                 Border::new()
-                    .width(34.0)
-                    .padding(Thickness::xy(4.0, 1.0))
+                    .width(36.0)
+                    .height(22.0)
+                    .padding(Thickness::xy(4.0, 0.0))
+                    .vertical_alignment(VerticalAlignment::Center)
                     .corner_radius(3.0)
                     .background(Brush::Solid(col))
                     .content(
                         TextBlock::new()
                             .text(badge)
                             .font_size(11.0)
+                            .max_lines(1)
                             .foreground(Brush::Solid(Color::argb(255, 16, 18, 22)))
-                            .horizontal_alignment(HorizontalAlignment::Center),
+                            .horizontal_alignment(HorizontalAlignment::Center)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_alignment(TextAlignment::Center),
                     )
                     .into(),
                 Button::new()
@@ -209,6 +214,7 @@ fn build_single_inspector(
                     } else {
                         time_str
                     })
+                    .vertical_alignment(VerticalAlignment::Center)
                     .padding(Thickness::xy(6.0, 2.0))
                     .on_click(move || {
                         let _ = s_jump.send(AppMessage::DeckJumpToCue {
@@ -223,6 +229,7 @@ fn build_single_inspector(
                 row_items.push(
                     Button::new()
                         .content("✕")
+                        .vertical_alignment(VerticalAlignment::Center)
                         .padding(Thickness::xy(5.0, 1.0))
                         .on_click(move || {
                             let _ = s_del.send(AppMessage::DeckDeleteCueAt(c_kind, c_ms));
