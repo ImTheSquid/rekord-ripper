@@ -361,12 +361,46 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                                 .content("Browse…")
                                 .grid_column(1)
                                 .on_click(move || {
-                                    if let Ok(Some(folder)) =
-                                        crate::os_win::pick_folder(None, &label_pick)
-                                    {
+                                    let picked = match k_pick.as_str() {
+                                        k if k.ends_with("_dir") => {
+                                            crate::os_win::pick_folder(None, &label_pick)
+                                        }
+                                        "soundcloud.cookies_file" => crate::os_win::pick_file(
+                                            None,
+                                            &label_pick,
+                                            &[
+                                                ("Cookie Files", "*.txt"),
+                                                ("All Files", "*.*"),
+                                            ],
+                                        ),
+                                        "phaseit.model_path" => crate::os_win::pick_file(
+                                            None,
+                                            &label_pick,
+                                            &[
+                                                ("ONNX Models", "*.onnx"),
+                                                ("All Files", "*.*"),
+                                            ],
+                                        ),
+                                        "tools.ffmpeg_path"
+                                        | "tools.ffprobe_path"
+                                        | "soundcloud.yt_dlp_path" => crate::os_win::pick_file(
+                                            None,
+                                            &label_pick,
+                                            &[
+                                                ("Executables", "*.exe;*.cmd;*.bat"),
+                                                ("All Files", "*.*"),
+                                            ],
+                                        ),
+                                        _ => crate::os_win::pick_file(
+                                            None,
+                                            &label_pick,
+                                            &[("All Files", "*.*")],
+                                        ),
+                                    };
+                                    if let Ok(Some(path)) = picked {
                                         let _ = s_pick.send(AppMessage::SetSetting {
                                             key: k_pick.clone(),
-                                            value: folder.to_string_lossy().into_owned(),
+                                            value: path.to_string_lossy().into_owned(),
                                         });
                                     }
                                 }),
