@@ -68,9 +68,7 @@ fn incoming(root: &Path, baseline: u64, depth: usize, paths: &mut Vec<PathBuf>) 
 type Download = (PathBuf, String);
 
 pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
-        .with_context(|| format!("Cannot move {} to {}", from.display(), to.display()))
+    crate::platform::rename_exclusive(from, to)
 }
 
 // Also check nested singles so we don't pull one track out of a mixed folder.
@@ -122,7 +120,7 @@ fn move_download(db: &Inbox, home: &Path, linked: &LinkedFiles, tracks: &[Downlo
     for (source, signature) in tracks {
         ensure!(stamp(source)? == *signature, "Download still changing");
         ensure!(
-            !linked.contains(&identity(&fs::metadata(source)?)),
+            !linked.contains(&identity(source)?),
             "Already linked in Rekordbox: {}",
             source.display()
         );
@@ -419,7 +417,7 @@ mod tests {
         fs::write(source.join("unrelated.wav"), b"other")?;
         assert!(attempt().is_err());
         fs::remove_file(source.join("unrelated.wav"))?;
-        let referenced = LinkedFiles::from([identity(&fs::metadata(&tracks[1].0)?)]);
+        let referenced = LinkedFiles::from([identity(&tracks[1].0)?]);
         assert!(move_download(&db, home, &referenced, &tracks).is_err());
         assert_eq!(
             db.0.query_row("SELECT count(*) FROM copied", [], |r| r.get::<_, i64>(0))?,

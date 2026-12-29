@@ -7,7 +7,6 @@ use serde::Serialize;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs, io,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -192,7 +191,11 @@ fn collection(
          LEFT JOIN djmdSongPlaylist s ON s.ContentID=c.ID AND coalesce(s.rb_local_deleted,0)=0
          LEFT JOIN djmdPlaylist p ON p.ID=s.PlaylistID AND coalesce(p.rb_local_deleted,0)=0
             AND coalesce(p.Attribute,0)<>1 AND coalesce(p.SmartList,'')=''
-         WHERE coalesce(c.rb_local_deleted,0)=0 AND (c.FolderPath LIKE '/%' OR (coalesce(c.FolderPath,'')='' AND c.OrgFolderPath LIKE '/%'))
+         WHERE coalesce(c.rb_local_deleted,0)=0
+            AND (
+                c.FolderPath LIKE '/%' OR c.FolderPath LIKE '_:/%' OR c.FolderPath LIKE '_:\\%'
+                OR (coalesce(c.FolderPath,'')='' AND (c.OrgFolderPath LIKE '/%' OR c.OrgFolderPath LIKE '_:/%' OR c.OrgFolderPath LIKE '_:\\%'))
+            )
             AND coalesce(c.FileType,0) NOT IN (19,21,25,26)",
     )?;
     let mut rows = stmt.query([])?;
@@ -230,8 +233,8 @@ fn collection(
     Ok(by_id.into_values().collect())
 }
 
-pub fn identity(m: &fs::Metadata) -> (u64, u64) {
-    (m.dev(), m.ino())
+pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    crate::platform::file_identity(path)
 }
 
 fn move_key(path: &Path, size: u64) -> Option<(String, u64)> {
@@ -245,7 +248,10 @@ fn file_id(path: &Path) -> Result<Option<(u64, u64)>> {
         return Ok(None);
     }
     match fs::metadata(path) {
-        Ok(m) => Ok(m.is_file().then(|| identity(&m))),
+        Ok(m) if m.is_file() => Ok(Some(identity(path).with_context(|| {
+            format!("checking {}", path.display())
+        })?)),
+        Ok(_) => Ok(None),
         Err(e)
             if matches!(
                 e.kind(),
@@ -267,7 +273,10 @@ pub fn references(conn: &rusqlite::Connection, id: &str, path: &Path) -> Result<
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if !current.is_empty() && !Path::new(&current).is_absolute() {
+    if !current.is_empty()
+        && !current.starts_with("/contents_")
+        && !Path::new(&current).is_absolute()
+    {
         return Ok(false);
     }
     let Some(expected) = file_id(path)? else {
@@ -333,7 +342,7 @@ fn classify_with_prefix(
     let mut seen_ids = HashSet::with_capacity(audio.len());
     let mut files = Vec::with_capacity(audio.len());
     for Audio { path, meta } in audio {
-        let id = identity(&meta);
+        let id = identity(&path)?;
         seen_ids.insert(id);
         let mut old_path = None;
         let mut playlists = BTreeSet::new();
@@ -430,6 +439,7 @@ mod tests {
         ] {
             fs::write(dir.join(path), b"abcd")?;
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir, dir.join("loop"))?;
         let mut files = vec![];
         walk(dir, &mut files)?;
@@ -535,7 +545,7 @@ mod tests {
         assert_eq!(get("original").status, View::Elsewhere);
         assert!(get("original").playlists.contains("all 1"));
         assert_eq!(get("original").track.as_ref().unwrap().id, "a");
-        assert!(linked.contains(&identity(&fs::metadata(path("original"))?)));
+        assert!(linked.contains(&identity(Path::new(&path("original")))?));
         assert_eq!(get("other/original").status, View::Unimported);
         assert_eq!(get("ignored").status, View::Unimported);
         assert_eq!(get("no-current").status, View::Unlisted);
@@ -586,7 +596,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(get(1).status, View::Filed);
-        assert!(linked.contains(&identity(&fs::metadata(&get(1).path)?)));
+        assert!(linked.contains(&identity(&get(1).path)?));
         assert_eq!(get(1).playlists.len(), 2);
         assert_eq!(get(2).status, View::Elsewhere);
         assert_eq!(get(3).status, View::Unlisted);

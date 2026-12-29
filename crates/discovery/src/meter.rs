@@ -2,7 +2,6 @@
 //! SoundCloud runs with --no-progress, but yt-dlp writes a fragment journal.
 use std::{
     fs::{self, File},
-    os::unix::fs::FileExt,
     path::Path,
     time::{Duration, Instant},
 };
@@ -10,7 +9,7 @@ use std::{
 pub fn tail(log: &File) -> std::io::Result<String> {
     let mut buf = [0; 8192];
     let offset = log.metadata()?.len().saturating_sub(buf.len() as u64);
-    let n = log.read_at(&mut buf, offset)?;
+    let n = crate::platform::read_at(log, &mut buf, offset)?;
     Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
 }
 

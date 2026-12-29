@@ -392,7 +392,7 @@ fn copied_library_album() -> Result<()> {
         inbox::Link,
         queue::{Group, snapshot},
     };
-    let home = PathBuf::from(std::env::var("HOME")?).canonicalize()?;
+    let home = crate::platform::user_home()?;
     anyhow::ensure!(
         home.starts_with("/private/tmp")
             && home.join(".magpie-test").is_file()

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use rekord_ripper::{
     audio,
-    db::{self, MasterDb},
+    db::MasterDb,
     import,
     playlist_edit::{self as edit, Edit},
     playlists::{self, PlaylistNode},
@@ -12,7 +12,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 const CAP: usize = 1000;
@@ -103,15 +102,7 @@ pub fn latest(db: &MasterDb, prefix: &str) -> Result<(u32, PlaylistNode)> {
 }
 
 pub(crate) fn guard() -> Result<()> {
-    db::safety_preflight(Default::default())?;
-    let result = Command::new("/usr/bin/pgrep")
-        .args(["-ix", "rekordbox"])
-        .output()?;
-    ensure!(
-        result.status.code() == Some(1) && result.stderr.is_empty(),
-        "Close Rekordbox before importing. Could not confirm it is closed."
-    );
-    Ok(())
+    crate::platform::confirm_rekordbox_closed()
 }
 
 fn write_edit(db: &MasterDb, change: Edit) -> Result<()> {
@@ -181,17 +172,7 @@ fn append_with(
 }
 
 pub fn stamp(path: &Path) -> Result<String> {
-    use std::os::unix::fs::MetadataExt;
-    let m = fs::symlink_metadata(path)?;
-    ensure!(m.is_file(), "Not a regular file");
-    Ok(format!(
-        "{}:{}:{}:{}:{}",
-        m.dev(),
-        m.ino(),
-        m.len(),
-        m.mtime(),
-        m.mtime_nsec()
-    ))
+    crate::platform::file_stamp(path)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -656,7 +637,7 @@ mod tests {
             home.starts_with("/private/tmp") && home.join(".magpie-test").is_file(),
             "test home required"
         );
-        let folder = db::rekordbox_app_dir()?.canonicalize()?;
+        let folder = rekord_ripper::db::rekordbox_app_dir()?.canonicalize()?;
         ensure!(folder.starts_with(&home), "expected a disposable database");
         let db = MasterDb::open()?;
         let prefix =

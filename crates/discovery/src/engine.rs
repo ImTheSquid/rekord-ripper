@@ -28,6 +28,7 @@ use std::{
 const LIVE: &str = "discovery_live";
 const PREFS: &str = "discovery_settings";
 const DB: &str = "library.sqlite";
+#[cfg(target_os = "macos")]
 const LEGACY: &str = "Library/Application Support/Magpie";
 
 #[derive(Deserialize)]
@@ -282,24 +283,31 @@ struct Engine {
 }
 
 fn legacy_lock(home: &Path) -> Result<Option<File>> {
-    let dir = home.join(LEGACY);
-    if !dir.is_dir() {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = home;
         return Ok(None);
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join("session.lock"))?;
-    file.try_lock()
-        .context("Close the other instance before enabling Live.")?;
-    Ok(Some(file))
+    #[cfg(target_os = "macos")]
+    {
+        let dir = home.join(LEGACY);
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("session.lock"))?;
+        file.try_lock()
+            .context("Close the other instance before enabling Live.")?;
+        Ok(Some(file))
+    }
 }
 
 fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> {
-    let home = PathBuf::from(std::env::var_os("HOME").context("Home directory unavailable")?)
-        .canonicalize()?;
+    let home = crate::platform::user_home()?;
     let dir = state_dir(&home);
     fs::create_dir_all(&dir)?;
     let lock = fs::OpenOptions::new()
@@ -576,14 +584,17 @@ impl Engine {
     }
 
     fn scan(&mut self) -> Result<()> {
-        let shortcuts = self
-            .home
-            .join("Library/Mobile Documents/com~apple~CloudDocs/Shortcuts/Magpie");
         let inbox = config::get().link_inbox;
-        if inbox.as_deref() != Some(shortcuts.as_path())
-            && let Err(e) = session::ingest(&mut self.db, &shortcuts)
+        #[cfg(target_os = "macos")]
         {
-            self.record_error(format!("Shortcuts · {e:#}"));
+            let shortcuts = self
+                .home
+                .join("Library/Mobile Documents/com~apple~CloudDocs/Shortcuts/Magpie");
+            if inbox.as_deref() != Some(shortcuts.as_path())
+                && let Err(e) = session::ingest(&mut self.db, &shortcuts)
+            {
+                self.record_error(format!("Shortcuts · {e:#}"));
+            }
         }
         if self.live
             && let Some(dir) = inbox

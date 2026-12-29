@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
     path::{Path, PathBuf},
-    process::Command,
 };
 
 const RECENT: usize = 10;
@@ -122,14 +121,8 @@ fn prune(dir: &Path, sets: &[Set]) -> Result<()> {
                 moved.push((src, dst));
             }
         }
-        ensure!(
-            Command::new("/usr/bin/trash")
-                .arg(&group)
-                .status()?
-                .success()
-                && !group.try_exists()?,
-            "Could not move backup group to Trash"
-        );
+        crate::platform::move_to_trash(&group)
+            .context("Could not move backup group to Trash")?;
         Ok(())
     })();
     if result.is_err() && group.exists() {
@@ -148,7 +141,12 @@ fn lock(dir: &Path) -> Result<File> {
         fs::symlink_metadata(dir)?.is_dir(),
         "Check backup directory"
     );
-    let f = File::open(dir)?;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".backup.lock"))?;
     f.try_lock().context("Another backup operation is active")?;
     Ok(f)
 }

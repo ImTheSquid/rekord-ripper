@@ -171,7 +171,7 @@ fn resolve_lookup(
 
 /// True when a row already references this path, so we never create a duplicate.
 pub fn existing_row_for_path(db: &MasterDb, path: &Path) -> Result<Option<String>> {
-    let p = path.to_string_lossy().to_string();
+    let p = crate::paths::rekordbox_folder_path(path);
     Ok(db
         .conn
         .query_row(
@@ -286,7 +286,7 @@ pub fn plan_insert(
     Ok(NewContent {
         id: fresh_content_id(db)?,
         uuid: uuid::Uuid::new_v4().to_string(),
-        folder_path: abs.to_string_lossy().into_owned(),
+        folder_path: crate::paths::rekordbox_folder_path(&abs),
         file_name,
         title,
         artist_id,
@@ -803,7 +803,7 @@ pub fn scan_file_types(db: &MasterDb) -> Result<Vec<FileTypeFix>> {
     let mut stmt = db.conn.prepare(
         "SELECT ID, FolderPath, FileType, ServiceID FROM djmdContent
          WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
-           AND FolderPath LIKE '/%'",
+           AND (FolderPath LIKE '/%' OR FolderPath LIKE '_:/%' OR FolderPath LIKE '_:\\%')",
     )?;
     let rows: Vec<(String, String, Option<i64>, Option<i64>)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -946,7 +946,7 @@ pub fn scan_artwork(db: &MasterDb) -> Result<ArtworkScan> {
          FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
          WHERE (c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL)
            AND c.ServiceID = 0
-           AND c.FolderPath LIKE '/%'
+           AND (c.FolderPath LIKE '/%' OR c.FolderPath LIKE '_:/%' OR c.FolderPath LIKE '_:\\%')
            AND (c.ImagePath IS NULL OR c.ImagePath = '')",
     )?;
     type Row = (
@@ -1659,5 +1659,43 @@ mod tests {
             Some(5),
             "flac is FileType 5"
         );
+    }
+
+    #[test]
+    fn scan_artwork_includes_windows_drive_paths() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE djmdArtist (ID TEXT PRIMARY KEY, Name TEXT);
+             CREATE TABLE djmdContent (
+                 ID TEXT PRIMARY KEY,
+                 UUID TEXT,
+                 FolderPath TEXT,
+                 Title TEXT,
+                 ArtistID TEXT,
+                 Length INTEGER,
+                 FileSize INTEGER,
+                 ServiceID INTEGER,
+                 ImagePath TEXT,
+                 rb_local_deleted INTEGER
+             );
+             INSERT INTO djmdContent VALUES (
+                 '1', 'u-1', 'C:/Users/Jack/Music/Nonexistent.flac',
+                 'Track', NULL, 200, 1000, 0, NULL, 0
+             );
+             INSERT INTO djmdContent VALUES (
+                 '2', 'u-2', 'soundcloud:tracks:99',
+                 'Stream', NULL, 200, 0, 0, NULL, 0
+             );",
+        )
+        .unwrap();
+        let db = MasterDb {
+            conn,
+            app_dir: PathBuf::from("."),
+        };
+        let scan = scan_artwork(&db).unwrap();
+        // The Windows row matches the SQL filter and is counted as absent
+        // (since C:/Users/Jack/Music/Nonexistent.flac does not exist), while
+        // the SoundCloud stream row is excluded by the SQL filter.
+        assert_eq!(scan.absent, 1);
     }
 }

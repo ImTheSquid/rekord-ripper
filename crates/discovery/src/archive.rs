@@ -158,8 +158,7 @@ impl Archives {
                 } else {
                     tx.execute("UPDATE batch SET note='ZIP kept in Downloads · contains additional files' WHERE id=?1",[id])?;
                 }
-                use rustix::fs::{CWD, RenameFlags, renameat_with};
-                renameat_with(CWD, stage.path(), CWD, &dest, RenameFlags::NOREPLACE)?;
+                crate::platform::rename_exclusive(stage.path(), &dest)?;
                 tx.commit()?;
                 Ok(())
             })();
@@ -290,17 +289,7 @@ fn unpack(zip: &Path, stage: &Path, release: &Release) -> Result<Option<Manifest
 /// Called only after a successful live inventory scan, including on restart.
 /// A changed or missing source revokes this cleanup. Never fall back to unlink.
 pub fn cleanup(home: &Path, db: &Inbox) -> Result<usize> {
-    cleanup_with(home, db, |source| {
-        let out = std::process::Command::new("/usr/bin/trash")
-            .arg(source)
-            .output()?;
-        ensure!(
-            out.status.success(),
-            "Could not move {} to Trash",
-            source.display()
-        );
-        Ok(())
-    })
+    cleanup_with(home, db, crate::platform::move_to_trash)
 }
 
 fn cleanup_with(
@@ -417,7 +406,11 @@ mod tests {
         db.save(&[link])?;
         let home = tempfile::tempdir()?;
         let dir = home.path().join("Downloads");
-        let out = home.path().join("Documents/albums/Artist - Release");
+        let out = home
+            .path()
+            .join("Documents")
+            .join("albums")
+            .join("Artist - Release");
         fs::create_dir_all(out.parent().unwrap())?;
         fs::create_dir(&dir)?;
         let mut watch = Archives::default();

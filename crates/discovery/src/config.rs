@@ -25,9 +25,9 @@ impl Default for Settings {
             soundcloud: None,
             soundcloud_playlist: None,
             link_inbox: None,
-            singles: "Documents/dj".into(),
-            albums: "Documents/albums".into(),
-            downloads: "Downloads".into(),
+            singles: PathBuf::from("Documents").join("dj"),
+            albums: PathBuf::from("Documents").join("albums"),
+            downloads: PathBuf::from("Downloads"),
             playlist_prefix: None,
             ssh_host: None,
         }
@@ -70,9 +70,14 @@ impl Settings {
         }
         if let Some(dir) = &self.link_inbox {
             check_path(dir)?;
+            let in_trash = dir.starts_with(home.join(".Trash"))
+                || dir
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("$recycle.bin");
             ensure!(
                 dir != home
-                    && !dir.starts_with(home.join(".Trash"))
+                    && !in_trash
                     && !overlap(dir, &crate::state_dir(home))
                     && !overlap(dir, &home.join("Library/Application Support/Magpie")),
                 "Choose a dedicated music URL inbox folder"

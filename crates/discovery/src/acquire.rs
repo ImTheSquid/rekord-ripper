@@ -10,7 +10,6 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 use std::{
     fs,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
@@ -241,6 +240,7 @@ pub struct Job {
     selection: Selection,
     temp: Option<TempDir>,
     child: Option<Child>,
+    guard: Option<crate::platform::ProcessGuard>,
     album: Option<crate::peer_album::Run>,
     log: fs::File,
     pub batch: bool,
@@ -315,6 +315,7 @@ impl Job {
             album,
             temp: None,
             child: None,
+            guard: None,
             log: tempfile::tempfile()?,
             batch: false,
             started: std::time::Instant::now(),
@@ -351,14 +352,14 @@ impl Job {
             self.meter = crate::meter::Meter::new();
             self.started = std::time::Instant::now();
         }
-        self.child = Some(
-            command
-                .process_group(0)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(self.log.try_clone()?)
-                .spawn()?,
-        );
+        crate::platform::ProcessGuard::prepare(&mut command);
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(self.log.try_clone()?)
+            .spawn()?;
+        self.guard = Some(crate::platform::ProcessGuard::attach(&child));
+        self.child = Some(child);
         self.temp = Some(temp);
         Ok(())
     }
@@ -537,18 +538,15 @@ impl Job {
     }
 
     fn stop_local(&mut self) {
-        use rustix::process::{Pid, Signal, kill_process_group};
-        // Each fetch has its own group, including yt-dlp / ffmpeg. Never
-        // signal a group after reaping its leader (PID reuse).
-        if let Some(child) = self.child.as_mut()
-            && matches!(child.try_wait(), Ok(None))
-        {
-            if let Some(pid) = Pid::from_raw(child.id() as i32) {
-                let _ = kill_process_group(pid, Signal::KILL);
+        if let Some(child) = self.child.as_mut() {
+            if let Some(guard) = self.guard.as_mut() {
+                guard.kill_tree(child);
+            } else if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let _ = child.wait();
             }
-            let _ = child.kill();
-            let _ = child.wait();
         }
+        self.guard = None;
     }
 }
 impl Drop for Job {
@@ -874,15 +872,12 @@ mod tests {
     fn simulated_peer(s: &Selection, path: &Path) -> Result<Command> {
         if s.target == hit("online").item_ref {
             tone(&path.join("Signal.wav"), &[])?;
-            return Ok(Command::new("/usr/bin/true"));
+            return Ok(crate::platform::test_cmd::succeed());
         }
         fs::write(path.join("partial.wav"), b"incomplete")?;
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args([
-            "-c",
-            "echo 'soulseek: Completed, Errored — peer went away' >&2; exit 1",
-        ]);
-        Ok(cmd)
+        Ok(crate::platform::test_cmd::fail_with_stderr(
+            "soulseek: Completed, Errored — peer went away",
+        ))
     }
     fn step(job: &mut Option<Job>, db: &Inbox, home: &Path) -> Result<String> {
         job.as_mut().unwrap().child.as_mut().unwrap().wait()?;
@@ -912,12 +907,12 @@ mod tests {
         assert!(slot.is_none());
         assert_eq!(state()?, "saved");
         assert_eq!(fs::read_dir(home.path().join("Documents/dj"))?.count(), 1);
-        assert!(
+        assert_eq!(
             queue::requests(&db)?[0]
                 .manual
-                .as_ref()
-                .unwrap()
-                .ends_with("/Signal.wav")
+                .as_deref()
+                .and_then(|p| Path::new(p).file_name()),
+            Some(std::ffi::OsStr::new("Signal.wav"))
         );
         Ok(())
     }
@@ -929,9 +924,7 @@ mod tests {
             let mut s = selection();
             s.backups = vec![hit("other").item_ref];
             let mut job = Job::launch(&db, home.path(), &r, s, |_, _| {
-                let mut cmd = Command::new("/bin/sleep");
-                cmd.arg("60");
-                Ok(cmd)
+                Ok(crate::platform::test_cmd::sleep_60())
             })?;
             job.stall = Some(std::thread::spawn(move || Ok(confirmed)));
             while !job.stall.as_ref().unwrap().is_finished() {
@@ -957,9 +950,7 @@ mod tests {
         });
         entry.set(&db, "running", "")?;
         let mut job = Job::launch(&db, home.path(), &r, selection(), |_, _| {
-            let mut cmd = Command::new("/bin/sleep");
-            cmd.arg("60");
-            Ok(cmd)
+            Ok(crate::platform::test_cmd::sleep_60())
         })?;
         job.batch = true;
         job.stall = Some(std::thread::spawn(|| Ok(true)));
@@ -1147,7 +1138,11 @@ mod tests {
         let stage = tempfile::tempdir()?;
         let p = stage.path().join("Untitled.wav");
         tone(&p, &[])?;
-        let dest = home.path().join("Documents/dj/Untitled.wav");
+        let dest = home
+            .path()
+            .join("Documents")
+            .join("dj")
+            .join("Untitled.wav");
         fs::create_dir_all(dest.parent().unwrap())?;
         fs::write(&dest, b"original")?;
         let save = || publish(&db, home.path(), &r, &selection(), stage.path());
@@ -1192,14 +1187,14 @@ mod tests {
         assert!(s.album.is_none());
         assert!(s.backups.is_empty());
         tone(&temp.join("returned.wav"), &[])?;
-        Ok(Command::new("/usr/bin/true"))
+        Ok(crate::platform::test_cmd::succeed())
     }
     #[test]
     fn peer_album_restarts_on_missing_track_and_binds_the_selected_single() -> Result<()> {
         let (db, r) = request()?;
         let home = tempfile::tempdir()?;
         let home = home.path();
-        let albums = home.join("Documents/albums");
+        let albums = home.join("Documents").join("albums");
         fs::create_dir_all(&albums)?;
         let mut entry = crate::batch::entries(&db)?.remove(0);
         let choice = crate::offers::Choice {

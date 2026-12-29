@@ -336,15 +336,11 @@ mod tests {
     use super::*;
     use crate::{inbox::Link, offers::Choice};
     use rusqlite::Connection;
-    use std::{process::Command, time::Duration};
+    use std::time::Duration;
 
     fn mock(db: &Inbox) -> Result<Scheduler> {
         let mut s = Scheduler::new(db, false)?;
-        s.command = |_, _| {
-            let mut cmd = Command::new("/bin/sleep");
-            cmd.arg("60");
-            Ok(cmd)
-        };
+        s.command = |_, _| Ok(crate::platform::test_cmd::sleep_60());
         s.cancel_peer = |target, reason| {
             assert_eq!(reason, remote::Stop::Manual);
             assert!(target.starts_with("soulseek:"));

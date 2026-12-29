@@ -11,6 +11,7 @@ use std::{
     sync::atomic::{AtomicI64, Ordering},
 };
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn ingest(db: &mut Inbox, dir: &Path) -> Result<usize> {
     let (links, issues) = sources::shortcuts(dir)?;
     let n = db.save(&links)?;

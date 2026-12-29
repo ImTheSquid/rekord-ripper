@@ -166,6 +166,35 @@ pub fn expand_tilde(s: &str) -> Result<PathBuf> {
     }
 }
 
+/// Format a local filesystem path the way Rekordbox stores `djmdContent.FolderPath`.
+///
+/// On Windows, `std::fs::canonicalize` returns verbatim paths (`\\?\C:\Users\…`)
+/// with backslashes, whereas Rekordbox stores forward-slashed paths without the
+/// verbatim prefix (`C:/Users/…`). On macOS/Unix, returns the lossy path as-is.
+pub fn rekordbox_folder_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(target_os = "windows")]
+    {
+        normalize_windows_rekordbox_path(&raw)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        raw.into_owned()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_rekordbox_path(raw: &str) -> String {
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!("//{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.to_owned()
+    };
+    stripped.replace('\\', "/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +250,22 @@ mod tests {
         assert_eq!(
             expand_tilde("~/Music/x").unwrap(),
             PathBuf::from(home).join("Music/x")
+        );
+    }
+
+    #[test]
+    fn normalize_windows_rekordbox_path_strips_verbatim_and_uses_forward_slashes() {
+        assert_eq!(
+            normalize_windows_rekordbox_path(r"\\?\C:\Users\Jack\Music\Track.flac"),
+            "C:/Users/Jack/Music/Track.flac"
+        );
+        assert_eq!(
+            normalize_windows_rekordbox_path(r"C:\Users\Jack\Music\Track.flac"),
+            "C:/Users/Jack/Music/Track.flac"
+        );
+        assert_eq!(
+            normalize_windows_rekordbox_path(r"\\?\UNC\nas\music\Track.wav"),
+            "//nas/music/Track.wav"
         );
     }
 }

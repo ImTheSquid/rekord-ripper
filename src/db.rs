@@ -1,6 +1,7 @@
 use std::env::var;
 use std::io::Read;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 
 use anyhow::{Result, anyhow, bail};
@@ -179,13 +180,41 @@ pub fn rekordbox_running() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        // tasklist prints a header even with /NH unless filter matches nothing.
-        let out = Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq rekordbox.exe", "/NH"])
-            .output();
-        match out {
-            Ok(o) => String::from_utf8_lossy(&o.stdout).contains("rekordbox.exe"),
-            Err(_) => false,
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+
+        // Enumerate processes directly via Win32 ToolHelp so GUI polling never
+        // spawns a subprocess or flashes a console window.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return false;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = false;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                    if name.eq_ignore_ascii_case("rekordbox.exe") {
+                        found = true;
+                        break;
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            found
         }
     }
 }

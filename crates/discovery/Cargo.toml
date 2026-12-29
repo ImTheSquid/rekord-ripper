@@ -18,5 +18,17 @@ url = "2"
 ureq = { version = "3.4", features = ["cookies", "json"] }
 tempfile = "3"
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
-rustix = { version = "1", features = ["fs", "process"] }
 uuid = { version = "1", features = ["v4", "v5"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }

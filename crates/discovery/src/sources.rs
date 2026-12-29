@@ -269,18 +269,15 @@ fn text_files(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn read_links(path: &Path) -> Result<Vec<Link>> {
-    use std::{io::Read, os::unix::fs::OpenOptionsExt};
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)?;
-    ensure!(file.metadata()?.is_file(), "Expected a text file");
+    use std::io::Read;
+    let mut file = crate::platform::open_nofollow_file(path)?;
     let mut text = String::new();
     file.read_to_string(&mut text)
         .context("Expected UTF-8 text")?;
     Link::parse_lines(&text)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn shortcuts(dir: &Path) -> Result<(Vec<Link>, Vec<String>)> {
     if !dir.try_exists()? {
         return Ok((vec![], vec![]));
@@ -306,14 +303,8 @@ pub struct LinkWatch {
 impl LinkWatch {
     pub fn check(&mut self, db: &mut Inbox, dir: &Path) -> Result<usize> {
         self.check_with(db, dir, |source| {
-            let out = std::process::Command::new("/usr/bin/trash")
-                .arg(source)
-                .output()?;
-            ensure!(
-                out.status.success(),
-                "Links saved, but could not move file to Trash"
-            );
-            Ok(())
+            crate::platform::move_to_trash(source)
+                .context("Links saved, but could not move file to Trash")
         })
     }
 
@@ -383,6 +374,7 @@ mod tests {
         fs::write(dir.join("more.csv"), url)?;
         fs::write(dir.join(".hidden.txt"), url)?;
         fs::write(trash.join("nested.txt"), url)?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&input, dir.join("alias.txt"))?;
         let consume = |p: &Path| -> Result<()> {
             assert_eq!(p, input);
@@ -399,9 +391,9 @@ mod tests {
         assert!(db.items()?.is_empty() && input.exists());
         assert!(watch.check_with(&mut db, &dir, consume).is_err());
         assert!(!input.exists() && trash.join("links.TXT").exists());
-        assert!(
-            bad.exists() && dir.join(".hidden.txt").exists() && dir.join("alias.txt").is_symlink()
-        );
+        assert!(bad.exists() && dir.join(".hidden.txt").exists());
+        #[cfg(unix)]
+        assert!(dir.join("alias.txt").is_symlink());
         let rows = db.items()?;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].url, url);

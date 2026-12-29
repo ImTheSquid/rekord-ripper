@@ -15,6 +15,7 @@ mod library;
 mod meter;
 mod offers;
 mod peer_album;
+mod platform;
 mod queue;
 mod remote;
 mod session;
@@ -28,15 +29,43 @@ use std::{
 };
 
 fn state_dir(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/rekord-ripper/discovery")
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support/rekord-ripper/discovery")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Prefer `data_dir()` when running under the real user profile, falling
+        // back to a `home`-relative path for isolated test tempdirs.
+        if let Ok(real_home) = platform::user_home()
+            && home == real_home
+            && let Ok(dir) = rekord_ripper::paths::data_dir()
+        {
+            return dir.join("discovery");
+        }
+        home.join("AppData/Local/rekord-ripper/discovery")
+    }
 }
 
 fn cli() -> Command {
+    #[cfg(target_os = "macos")]
     let bundled = std::env::current_exe().ok().and_then(|path| {
         let cli = path.parent()?.parent()?.join("Helpers/rekord-ripper");
         cli.is_file().then_some(cli)
     });
-    Command::new(bundled.unwrap_or_else(|| "rekord-ripper".into()))
+    #[cfg(target_os = "windows")]
+    let bundled = std::env::current_exe().ok().and_then(|path| {
+        let cli = path.parent()?.join("helpers/rekord-ripper.exe");
+        cli.is_file().then_some(cli)
+    });
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(bundled.unwrap_or_else(|| "rekord-ripper".into()));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
 }
 
 mod engine;

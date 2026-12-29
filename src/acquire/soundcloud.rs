@@ -1249,10 +1249,16 @@ mod tests {
     #[test]
     fn a_cookie_jar_path_expands_a_leading_tilde() {
         // Every other path in the config does, and yt-dlp is not a shell.
-        let home = std::env::var("HOME").unwrap();
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap();
+        let expected = std::path::PathBuf::from(home)
+            .join("sc_cookies.txt")
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(
             Cookies::from_config("", "~/sc_cookies.txt"),
-            Cookies::File(format!("{home}/sc_cookies.txt"))
+            Cookies::File(expected)
         );
     }
 
