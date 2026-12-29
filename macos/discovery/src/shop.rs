@@ -305,6 +305,17 @@ pub fn search(r: &Request) -> Result<Offer> {
     Ok(rank(results, &q, r.meta.as_ref().map_or(0, |m| m.seconds)))
 }
 
+/// Search Soulseek directly with an alternate user-supplied query.
+pub fn search_soulseek(query: &str, seconds: i64) -> Result<Offer> {
+    let clean = plain(query);
+    let clean = clean.trim();
+    ensure!(!clean.is_empty(), "Enter a Soulseek search query.");
+    let mut cmd = crate::cli();
+    cmd.args(["shop", "--json", "--backend", "soulseek"]);
+    let results = run_shop(cmd, clean)?;
+    Ok(rank(results, clean, seconds))
+}
+
 pub fn store_search(base: &str, key: &str, q: &str) -> String {
     let mut url = Url::parse(base).expect("static store search URL");
     url.query_pairs_mut().append_pair(key, q);
