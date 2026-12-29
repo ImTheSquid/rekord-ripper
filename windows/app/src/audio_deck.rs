@@ -341,8 +341,10 @@ fn diag_log_path() -> Option<PathBuf> {
     Some(base.join("rekord-ripper").join("audio-diag.log"))
 }
 
-fn write_diag_line(line: &str) {
+pub(crate) fn write_diag_line(line: &str) {
+    static START: OnceLock<Instant> = OnceLock::new();
     static INIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed().as_secs_f64();
     let Some(path) = INIT.get_or_init(|| {
         let p = diag_log_path()?;
         if let Some(parent) = p.parent() {
@@ -354,7 +356,7 @@ fn write_diag_line(line: &str) {
         return;
     };
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{line}");
+        let _ = writeln!(f, "[+{elapsed:8.3}s] {line}");
     }
 }
 
@@ -734,9 +736,12 @@ impl AudioDeck {
 
     pub fn update_scrub(&mut self, sec: f64) {
         let clamped = sec.clamp(0.0, self.duration_sec.max(0.0));
+        self.load_gen.fetch_add(1, Ordering::AcqRel);
+        let _ = self.decode_tx.send(DecodeCmd::Stop);
         {
             let mut rt = self.rt.lock().unwrap_or_else(|e| e.into_inner());
             rt.track_pos_sec = clamped;
+            rt.consumer = None;
             rt.scrub.target_sec = clamped;
             rt.scrub.is_scrubbing = true;
             rt.metronome.reset_trigger();
@@ -790,6 +795,34 @@ impl AudioDeck {
         } else {
             cur
         };
+
+        // Fast path: if the decoder & ring buffer are already parked hot at `start`
+        // from a prior `pause()`, resume in place with zero file reopen / seek / resampler reset.
+        let can_resume_hot = {
+            let mut rt = self.rt.lock().unwrap_or_else(|e| e.into_inner());
+            let ready = !rt.eof_reached
+                && rt.consumer.as_ref().is_some_and(|c| c.slots() > 0)
+                && (rt.track_pos_sec - start).abs() < 0.025;
+            if ready {
+                rt.is_playing = true;
+                rt.diag_cb_count = 0;
+                rt.metronome.reset_trigger();
+            }
+            ready
+        };
+        if can_resume_hot {
+            self.is_playing = true;
+            self.display_clock.update(|st| {
+                st.is_playing = true;
+                st.playhead_sec = start;
+                st.smooth_origin_host = None;
+                st.smooth_origin_track_sec = start;
+            });
+            write_diag_line(&format!("resume-hot: start={start:.4}s"));
+            self.notify_scrub_listeners();
+            return;
+        }
+
         self.start_playback_at(start);
     }
 
@@ -797,23 +830,23 @@ impl AudioDeck {
         if !self.is_playing {
             return;
         }
-        let pos = self.playhead_sec();
         self.is_playing = false;
         self.is_cue_previewing = false;
-        self.load_gen.fetch_add(1, Ordering::AcqRel);
-        let _ = self.decode_tx.send(DecodeCmd::Stop);
-        {
+        // Keep the decoder thread & ring buffer parked hot so the next `play()` resumes
+        // on the exact next sample with zero file reopen, seek, or resampler teardown.
+        let pos = {
             let mut rt = self.rt.lock().unwrap_or_else(|e| e.into_inner());
             rt.is_playing = false;
-            rt.track_pos_sec = pos;
-            rt.consumer = None;
             rt.metronome.reset_trigger();
-        }
+            rt.track_pos_sec
+        };
         self.display_clock.update(|st| {
             st.is_playing = false;
             st.playhead_sec = pos;
             st.smooth_origin_host = None;
+            st.smooth_origin_track_sec = pos;
         });
+        write_diag_line(&format!("pause-hot: pos={pos:.4}s"));
         self.notify_scrub_listeners();
     }
 
@@ -843,9 +876,12 @@ impl AudioDeck {
         if self.is_playing() {
             self.start_playback_at(clamped);
         } else {
+            self.load_gen.fetch_add(1, Ordering::AcqRel);
+            let _ = self.decode_tx.send(DecodeCmd::Stop);
             {
                 let mut rt = self.rt.lock().unwrap_or_else(|e| e.into_inner());
                 rt.track_pos_sec = clamped;
+                rt.consumer = None;
                 rt.metronome.reset_trigger();
             }
             self.display_clock.update(|st| {

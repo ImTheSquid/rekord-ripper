@@ -9,6 +9,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use rekord_ripper::analysis::CueMark;
@@ -37,11 +38,11 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGISwapChain2,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
+    CreateEventW, SetEvent, WaitForSingleObject, INFINITE,
 };
 use windows::core::Interface;
 
-use crate::audio_deck::DisplayClock;
+use crate::audio_deck::{DisplayClock, write_diag_line};
 
 /// Compiled DXBC shader bytecode embedded by `build.rs` via `D3DCompile`.
 const VS_BYTECODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/waveform_vs.dxbc"));
@@ -554,6 +555,8 @@ fn render_loop(
     let mut beats_res = create_structured_srv::<BeatGpu>(&device, &[]).ok();
     let mut anchors_res = create_structured_srv::<f32>(&device, &[]).ok();
     let mut cues_res = create_structured_srv::<CueGpu>(&device, &[]).ok();
+    let mut was_playing = false;
+    let mut play_frame_count: u64 = 0;
 
     while !stop_flag.load(Ordering::Acquire) {
         let (
@@ -626,19 +629,29 @@ fn render_loop(
             cur_scale = scale;
         }
 
-        if is_playing {
-            // Wait on DXGI's frame-latency waitable object BEFORE sampling the audio clock
-            // and drawing so bare-metal GPUs never queue stale frames ahead of VSync.
-            let handles = [latency_waitable.0, wake_event.0];
-            unsafe {
-                let _ = WaitForMultipleObjects(&handles, false, 50);
-            }
+        if let Some(ref target) = rtv {
+            // Strict 1:1 DXGI waitable-object discipline: consume EXACTLY ONE
+            // `latency_waitable` token before EVERY `Present()` (playing OR paused!)
+            // and never mix it with `wake_event`. Otherwise every pause/scrub leaks a
+            // semaphore count, letting subsequent plays blast queued frames into DWM!
+            let wait_t0 = Instant::now();
+            let wait_rc = unsafe { WaitForSingleObject(latency_waitable.0, 100) };
+            let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
             if stop_flag.load(Ordering::Acquire) {
                 break;
             }
-        }
+            if wait_rc != WAIT_OBJECT_0 {
+                // Swap chain not yet presented by DWM (e.g. hidden/minimized); never call
+                // `Present()` without consuming a latency token. If paused, sleep on `wake_event`.
+                if !is_playing {
+                    let rc = unsafe { WaitForSingleObject(wake_event.0, INFINITE) };
+                    if rc != WAIT_OBJECT_0 {
+                        break;
+                    }
+                }
+                continue;
+            }
 
-        if let Some(ref target) = rtv {
             let playhead = clock.playhead_sec();
             let temp_cue = clock.cue_sec();
             let width_pt = (w as f64 / scale.max(1.0) as f64).max(1.0);
@@ -670,6 +683,7 @@ fn render_loop(
                 temp_cue_sec: temp_cue as f32,
             };
 
+            let present_t0 = Instant::now();
             unsafe {
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
                 if context
@@ -712,12 +726,33 @@ fn render_loop(
                 // SyncInterval = 1 locks to display VSync (60/120/144 Hz).
                 let _ = swap_chain.Present(1, Default::default());
             }
+            let present_ms = present_t0.elapsed().as_secs_f64() * 1000.0;
+
+            if !is_overview {
+                if is_playing {
+                    if !was_playing {
+                        play_frame_count = 0;
+                    }
+                    play_frame_count += 1;
+                    if play_frame_count == 1 || play_frame_count % 120 == 0 {
+                        write_diag_line(&format!(
+                            "render[detail]: frame={} playhead={:.4}s wait={:.1}ms(rc={}) present={:.1}ms",
+                            play_frame_count, playhead, wait_ms, wait_rc.0, present_ms
+                        ));
+                    }
+                } else if was_playing {
+                    write_diag_line(&format!(
+                        "render[detail]: paused playhead={:.4}s wait={:.1}ms present={:.1}ms",
+                        playhead, wait_ms, present_ms
+                    ));
+                }
+            }
+            was_playing = is_playing;
         }
 
         if !is_playing {
             // While paused, burn 0% CPU/GPU until a scrub, zoom, resize, or edit arrives.
-            let handles = [wake_event.0];
-            let rc = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+            let rc = unsafe { WaitForSingleObject(wake_event.0, INFINITE) };
             if rc != WAIT_OBJECT_0 {
                 break;
             }
