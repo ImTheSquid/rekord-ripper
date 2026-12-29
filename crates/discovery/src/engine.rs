@@ -70,6 +70,7 @@ enum Action {
     RefreshOffers {
         id: i64,
     },
+    RefreshAllOffers,
     Album {
         id: i64,
         option: usize,
@@ -214,6 +215,7 @@ impl Review {
                     "price":if show_price { batch::price_label(&e.pick, prices) } else { String::new() },
                     "covered":covered.contains(&e.id()), "included":included.contains(&e.id()),
                     "approved":e.page(), "editable":e.editable(), "state":e.state,
+                    "offer_warning": e.req.offer.as_ref().and_then(|o| o.warning_summary()),
                     "page": e.page().then(|| e.pick.choice.as_ref().and_then(|c| c.url.as_deref())).flatten()
                 })
             }).collect();
@@ -693,6 +695,16 @@ impl Engine {
                     .store(id, std::sync::atomic::Ordering::Relaxed);
                 self.next_lookup = Instant::now();
             }
+            Action::RefreshAllOffers => {
+                self.db.0.execute(
+                    "UPDATE details SET offer=NULL,checked=NULL",
+                    [],
+                )?;
+                self.offers.clear();
+                self.update_offers()?;
+                self.next_lookup = Instant::now();
+                return Ok(Some("Refreshing offers for all wanted tracks…".into()));
+            }
             Action::Album { id, option } => {
                 let choice = self.choice(id, option)?;
                 let album = if choice.soulseek() {
@@ -1081,6 +1093,7 @@ impl Engine {
             "candidate_title": r.hint.as_ref().and_then(|h| h.candidate.as_ref()).map(|f| f.file.label()),
             "has_match": r.hint.is_some(),
             "loading": r.request.as_ref().is_some_and(queue::Request::loading_metadata),
+            "offer_warning": r.request.as_ref().and_then(|q| q.offer.as_ref()).and_then(|o| o.warning_summary()),
         })).collect::<Vec<_>>();
         let offers = self.offers.iter().enumerate().map(|(index, c)| {
             let release = bandcamp::canonical(c.key()).and_then(|url| prices.get(&url));

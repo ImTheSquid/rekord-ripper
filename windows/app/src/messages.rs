@@ -7,7 +7,10 @@ use rekord_ripper::phaseit::decoder::DecodeMode;
 use rekord_ripper::session::ConfirmKind;
 use rekord_ripper::session::collections::Collection;
 
-use crate::state::{AppScope, DeckCompareMode, DeckEditScope, DiscoveryTab, MoveDir};
+use crate::state::{
+    AppScope, DeckCompareMode, DeckEditScope, DiscoveryBatchSort, DiscoverySort, DiscoveryTab,
+    MoveDir,
+};
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
@@ -224,6 +227,8 @@ pub enum AppMessage {
 
     // Discovery (M6)
     DiscoveryTabSelected(DiscoveryTab),
+    DiscoverySortChanged(DiscoverySort),
+    DiscoveryBatchSortChanged(DiscoveryBatchSort),
     DiscoveryQueryChanged(String),
     DiscoverySelectRow {
         key: String,

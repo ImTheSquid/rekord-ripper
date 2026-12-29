@@ -296,9 +296,14 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
         build_discovery_settings_rows(state, sender.clone(), &mut rows);
     } else {
         // Dynamic settings fields matching `Field.group`
+        let mut last_group: Option<&str> = None;
         for (field, stored_value) in &state.settings {
             if !field_group_matches(field.group, group) {
                 continue;
+            }
+            if last_group != Some(field.group) {
+                rows.push(section_header(field.group));
+                last_group = Some(field.group);
             }
             let value = state
                 .setting_drafts

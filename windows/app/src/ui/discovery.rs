@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use windows_reactor::*;
 
 use crate::messages::AppMessage;
-use crate::state::{AppState, DiscoverySnapshot, DiscoveryTab};
+use crate::state::{
+    AppState, DiscoveryBatchSort, DiscoverySnapshot, DiscoverySort, DiscoveryTab,
+};
 use crate::ui::{
     ACCENT_BLUE, BG_ELEVATED, BG_ROW_ALT, BG_SELECTION, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED,
     TONE_BAD, TONE_GOOD, TONE_WARN, callout, pill, section_header,
@@ -122,6 +124,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             "review_all",
             format!("Review All Wanted ({})…", all_wanted_ids.len()),
         ));
+        act_items.push(MenuItem::item("refresh_all_offers", "Refresh All Offers"));
     }
     act_items.push(MenuItem::item("add_links", "Add Music Links…"));
     if has_sc {
@@ -163,6 +166,11 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
     let actions_menu = Menu::new(act_items, move |k: Key| match k.as_str() {
         Some("review_all") => {
             let _ = s_act.send(AppMessage::DiscoveryReviewBatch(wanted_for_menu.clone()));
+        }
+        Some("refresh_all_offers") => {
+            let _ = s_act.send(AppMessage::DiscoveryCommand(
+                r#"{"action":"refresh_all_offers"}"#.into(),
+            ));
         }
         Some("add_links") => {
             let _ = s_act.send(AppMessage::DiscoveryOpenAddLinks);
@@ -208,6 +216,32 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
     };
 
     let mut header_right: Vec<View> = Vec::new();
+    {
+        let s_sort = sender.clone();
+        let sort_menu = Menu::new(
+            vec![
+                MenuItem::item("default", "Default Order"),
+                MenuItem::item("awaiting_source", "Awaiting Source First"),
+                MenuItem::item("title", "Title (A–Z)"),
+                MenuItem::item("status", "Status"),
+            ],
+            move |k: Key| {
+                let next = match k.as_str() {
+                    Some("awaiting_source") => DiscoverySort::AwaitingSource,
+                    Some("title") => DiscoverySort::Title,
+                    Some("status") => DiscoverySort::Status,
+                    _ => DiscoverySort::Default,
+                };
+                let _ = s_sort.send(AppMessage::DiscoverySortChanged(next));
+            },
+        );
+        header_right.push(
+            Button::new()
+                .content(format!("Sort: {} ▾", state.discovery_sort.label()))
+                .menu(sort_menu)
+                .into(),
+        );
+    }
     if state.discovery_tab == DiscoveryTab::Wanted && !wanted_for_btn.is_empty() {
         header_right.push(
             Button::new()
@@ -414,12 +448,98 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         DiscoveryTab::Excluded => "Excluded",
     };
     let q = state.discovery_query.to_lowercase();
-    let mut list_rows: Vec<View> = Vec::new();
-    for (idx, row) in d.rows.iter().enumerate() {
-        let group = row_group(row);
-        if !group.eq_ignore_ascii_case(tab_group) {
-            continue;
+    let mut filtered_rows: Vec<(usize, &serde_json::Value)> = d
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            let group = row_group(row);
+            if !group.eq_ignore_ascii_case(tab_group) {
+                return false;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+            let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            title.to_lowercase().contains(&q)
+                || detail.to_lowercase().contains(&q)
+                || source.to_lowercase().contains(&q)
+        })
+        .collect();
+
+    match state.discovery_sort {
+        DiscoverySort::Default => {}
+        DiscoverySort::AwaitingSource => {
+            filtered_rows.sort_by(|(ia, a), (ib, b)| {
+                let rank = |row: &serde_json::Value| -> u8 {
+                    let status = row
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let job_state = row_id(row)
+                        .and_then(|id| {
+                            d.jobs
+                                .iter()
+                                .find(|j| j.get("id").and_then(|v| v.as_i64()) == Some(id))
+                        })
+                        .and_then(|j| j.get("state").and_then(|v| v.as_str()))
+                        .unwrap_or("");
+                    if matches!(job_state, "review" | "failed")
+                        || matches!(status, "Check" | "Wanted" | "Loading…" | "Review" | "Retry")
+                    {
+                        0
+                    } else if matches!(status, "Offer ↗" | "Soulseek" | "Artist ↗")
+                        || job_state == "pick"
+                    {
+                        1
+                    } else if matches!(job_state, "queued" | "running" | "browser" | "opened")
+                        || status == "Queued"
+                    {
+                        2
+                    } else {
+                        3
+                    }
+                };
+                rank(a).cmp(&rank(b)).then_with(|| ia.cmp(ib))
+            });
         }
+        DiscoverySort::Title => {
+            filtered_rows.sort_by(|(ia, a), (ib, b)| {
+                let ta = a
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let tb = b
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                ta.cmp(&tb).then_with(|| ia.cmp(ib))
+            });
+        }
+        DiscoverySort::Status => {
+            filtered_rows.sort_by(|(ia, a), (ib, b)| {
+                let sa = a
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let sb = b
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                sa.cmp(&sb).then_with(|| ia.cmp(ib))
+            });
+        }
+    }
+
+    let mut list_rows: Vec<View> = Vec::new();
+    for (idx, (_, row)) in filtered_rows.into_iter().enumerate() {
+        let group = row_group(row);
         let status = row.get("status").and_then(|v| v.as_str()).unwrap_or(group);
         let loading = row.get("loading").and_then(|v| v.as_bool()).unwrap_or(false);
         let title = row
@@ -433,13 +553,6 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned();
-        if !q.is_empty()
-            && !title.to_lowercase().contains(&q)
-            && !detail.to_lowercase().contains(&q)
-            && !source.to_lowercase().contains(&q)
-        {
-            continue;
-        }
         let is_sel = state.discovery_selected_keys.contains(&key)
             || state.discovery_selected_key.as_deref() == Some(key.as_str());
         let s_sel = sender.clone();
@@ -731,8 +844,32 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
         e.get("token").and_then(|v| v.as_str()) == Some(state.discovery_batch_token.as_str())
     });
 
-    // Header row: Title + Apply Source to Batch + Close
+    // Header row: Title + Sort + Apply Source to Batch + Close
     let mut header_right: Vec<View> = Vec::new();
+    {
+        let s_bsort = sender.clone();
+        let bsort_menu = Menu::new(
+            vec![
+                MenuItem::item("default", "Default Order"),
+                MenuItem::item("awaiting_source", "Awaiting Source First"),
+                MenuItem::item("title", "Title (A–Z)"),
+            ],
+            move |k: Key| {
+                let next = match k.as_str() {
+                    Some("awaiting_source") => DiscoveryBatchSort::AwaitingSource,
+                    Some("title") => DiscoveryBatchSort::Title,
+                    _ => DiscoveryBatchSort::Default,
+                };
+                let _ = s_bsort.send(AppMessage::DiscoveryBatchSortChanged(next));
+            },
+        );
+        header_right.push(
+            Button::new()
+                .content(format!("Sort: {} ▾", state.discovery_batch_sort.label()))
+                .menu(bsort_menu)
+                .into(),
+        );
+    }
     if let Some(p) = plan {
         let items = p
             .get("items")
@@ -828,8 +965,56 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
                 )
                 .into()
         } else {
+            let mut ordered: Vec<(usize, &serde_json::Value)> =
+                items.iter().enumerate().collect();
+            match state.discovery_batch_sort {
+                DiscoveryBatchSort::Default => {}
+                DiscoveryBatchSort::AwaitingSource => {
+                    ordered.sort_by(|(ia, a), (ib, b)| {
+                        let tier = |item: &serde_json::Value| -> u8 {
+                            let approved =
+                                item.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let covered =
+                                item.get("covered").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let included =
+                                item.get("included").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let has_sources = item
+                                .get("sources")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|arr| !arr.is_empty());
+                            if !approved && !covered && !included && has_sources {
+                                0
+                            } else if !approved && !covered && !included {
+                                1
+                            } else if included && !approved {
+                                2
+                            } else if covered {
+                                3
+                            } else {
+                                4
+                            }
+                        };
+                        tier(a).cmp(&tier(b)).then_with(|| ia.cmp(ib))
+                    });
+                }
+                DiscoveryBatchSort::Title => {
+                    ordered.sort_by(|(ia, a), (ib, b)| {
+                        let ta = a
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        let tb = b
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        ta.cmp(&tb).then_with(|| ia.cmp(ib))
+                    });
+                }
+            }
             let mut item_views: Vec<View> = Vec::new();
-            for item in items {
+            for (_, item) in ordered {
                 item_views.push(build_batch_item_row(state, item, sender.clone()));
             }
             ScrollViewer::new()
@@ -1040,6 +1225,10 @@ fn build_batch_item_row(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let page = item.get("page").and_then(|v| v.as_str()).map(str::to_owned);
+    let offer_warning = item
+        .get("offer_warning")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
     let sources: Vec<String> = item
         .get("sources")
         .and_then(|v| v.as_array())
@@ -1100,6 +1289,16 @@ fn build_batch_item_row(
                 })
                 .font_size(11.5)
                 .foreground(Brush::Solid(TONE_WARN))
+                .into(),
+        );
+    }
+    if let Some(warn) = offer_warning {
+        left_col.push(
+            TextBlock::new()
+                .text(warn)
+                .font_size(11.0)
+                .foreground(Brush::Solid(TONE_WARN))
+                .text_wrapping(TextWrapping::Wrap)
                 .into(),
         );
     }
@@ -1676,6 +1875,10 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
         if let Some(id) = req_id
             && group.eq_ignore_ascii_case("Wanted")
         {
+            let offer_warning = row
+                .get("offer_warning")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
             let s_ref = sender.clone();
             sections.push(
                 Grid::new()
@@ -1697,6 +1900,9 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                     ))
                     .into(),
             );
+            if let Some(warn) = offer_warning {
+                sections.push(callout(warn, TONE_WARN));
+            }
             if d.inspected == Some(id) {
                 if d.offers.is_empty() {
                     sections.push(

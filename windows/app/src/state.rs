@@ -540,6 +540,44 @@ pub enum DiscoveryTab {
     Excluded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiscoverySort {
+    #[default]
+    Default,
+    AwaitingSource,
+    Title,
+    Status,
+}
+
+impl DiscoverySort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::AwaitingSource => "Awaiting Source",
+            Self::Title => "Title (A–Z)",
+            Self::Status => "Status",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiscoveryBatchSort {
+    #[default]
+    Default,
+    AwaitingSource,
+    Title,
+}
+
+impl DiscoveryBatchSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::AwaitingSource => "Awaiting Source",
+            Self::Title => "Title (A–Z)",
+        }
+    }
+}
+
 /// A sorted row in the virtualized LibraryTable.
 #[derive(Debug, Clone)]
 pub struct TableRowEntry {
@@ -614,6 +652,8 @@ pub struct AppState {
     pub discovery_settings_draft: DiscoverySettingsData,
     pub discovery_settings_dirty: bool,
     pub discovery_tab: DiscoveryTab,
+    pub discovery_sort: DiscoverySort,
+    pub discovery_batch_sort: DiscoveryBatchSort,
     pub discovery_query: String,
     pub discovery_selected_key: Option<String>,
     pub discovery_selected_keys: HashSet<String>,
@@ -691,6 +731,8 @@ impl AppState {
             discovery_settings_draft: DiscoverySettingsData::default(),
             discovery_settings_dirty: false,
             discovery_tab: DiscoveryTab::Wanted,
+            discovery_sort: DiscoverySort::Default,
+            discovery_batch_sort: DiscoveryBatchSort::Default,
             discovery_query: String::new(),
             discovery_selected_key: None,
             discovery_selected_keys: HashSet::new(),

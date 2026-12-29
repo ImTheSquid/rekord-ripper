@@ -594,8 +594,18 @@ impl Component for RekordRipperApp {
             AppMessage::OpenSettings => {
                 self.state.settings_open = !self.state.settings_open;
                 if !self.state.settings_open {
+                    let source_changed = self.state.setting_drafts.keys().any(|k| {
+                        k.starts_with("soulseek.")
+                            || k.starts_with("bandcamp.")
+                            || k.starts_with("soundcloud.")
+                    }) || !self.state.credential_drafts.is_empty();
                     self.state.setting_drafts.clear();
                     self.state.credential_drafts.clear();
+                    if source_changed && self.state.discovery.configured {
+                        self.core.send(CoreCommand::DiscoveryCommand(
+                            r#"{"action":"refresh_all_offers"}"#.into(),
+                        ));
+                    }
                 }
             }
             AppMessage::CheckForUpdates => {
@@ -1557,6 +1567,12 @@ impl Component for RekordRipperApp {
                 self.state.discovery_tab = tab;
                 self.state.discovery_selected_key = None;
                 self.state.discovery_selected_keys.clear();
+            }
+            AppMessage::DiscoverySortChanged(sort) => {
+                self.state.discovery_sort = sort;
+            }
+            AppMessage::DiscoveryBatchSortChanged(sort) => {
+                self.state.discovery_batch_sort = sort;
             }
             AppMessage::DiscoveryQueryChanged(q) => {
                 self.state.discovery_query = q;

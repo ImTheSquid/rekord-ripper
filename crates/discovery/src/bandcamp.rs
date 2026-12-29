@@ -6,12 +6,15 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
+use rekord_ripper::acquire::http;
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    process::Command,
+    io::Read,
     sync::{Once, OnceLock},
+    time::Duration,
 };
+use ureq::Agent;
 use url::Url;
 
 pub fn release_url(raw: &str) -> Option<Url> {
@@ -30,24 +33,29 @@ pub fn release_url(raw: &str) -> Option<Url> {
     Some(u)
 }
 
+fn fetch_bounded(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<String> {
+    let agent: Agent = Agent::config_builder()
+        .max_redirects(5)
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .user_agent(http::USER_AGENT)
+        .build()
+        .into();
+    let resp = agent
+        .get(url)
+        .call()
+        .context("Bandcamp unavailable · try opening the track")?;
+    let mut buf = Vec::new();
+    resp.into_body()
+        .into_reader()
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .context("Bandcamp unavailable · try opening the track")?;
+    ensure!(buf.len() <= max_bytes, "Response exceeded size limit");
+    Ok(String::from_utf8(buf)?)
+}
+
 fn page(url: &Url) -> Result<String> {
-    let out = Command::new("curl")
-        .args([
-            "-q",
-            "-fsS",
-            "--max-time",
-            "10",
-            "--max-filesize",
-            "5000000",
-            "--",
-            url.as_str(),
-        ])
-        .output()?;
-    ensure!(
-        out.status.success(),
-        "Bandcamp unavailable · try opening the track"
-    );
-    Ok(String::from_utf8(out.stdout)?)
+    fetch_bounded(url.as_str(), 10, 5_000_000)
 }
 
 pub fn track_page(raw: &str) -> Result<(Url, String)> {
@@ -287,22 +295,13 @@ impl Rates {
     }
     fn load() -> &'static Self {
         RATES.get_or_init(|| {
-            let out = Command::new("curl")
-                .args([
-                    "-q",
-                    "-fsS",
-                    "--max-time",
-                    "6",
-                    "--max-filesize",
-                    "50000",
-                    "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
-                ])
-                .output();
-            match out {
-                Ok(data) if data.status.success() => {
-                    Self::parse(&String::from_utf8_lossy(&data.stdout))
-                }
-                _ => Self::default(),
+            match fetch_bounded(
+                "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
+                6,
+                50_000,
+            ) {
+                Ok(xml) => Self::parse(&xml),
+                Err(_) => Self::default(),
             }
         })
     }

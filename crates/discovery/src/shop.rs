@@ -179,6 +179,18 @@ fn rank(group: Group, q: &str, seconds: i64) -> Offer {
         .map(|b| format!("{} unavailable", plain(&b.backend)))
         .collect::<Vec<_>>()
         .join(", ");
+    let backend_errors = backends
+        .iter()
+        .filter_map(|b| {
+            let err = plain(b.error.as_deref()?);
+            let err = err.trim();
+            if err.is_empty() {
+                None
+            } else {
+                Some(err.to_owned())
+            }
+        })
+        .collect::<Vec<_>>();
     let key = norm(q);
     let mut seen = std::collections::HashSet::new();
     offers.retain(|h| {
@@ -234,6 +246,7 @@ fn rank(group: Group, q: &str, seconds: i64) -> Offer {
         hits: offers,
         query: Some(q.into()),
         warning,
+        backend_errors,
         text: if text.is_empty() {
             "No ranked offers · Enter for alternatives".into()
         } else {
