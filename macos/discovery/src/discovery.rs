@@ -30,6 +30,20 @@ pub struct Offer {
     pub query: Option<String>,
     #[serde(default)]
     pub warning: String,
+    #[serde(default)]
+    pub backend_errors: Vec<String>,
+}
+
+impl Offer {
+    pub fn warning_summary(&self) -> Option<String> {
+        if !self.backend_errors.is_empty() {
+            Some(self.backend_errors.join(" · "))
+        } else if !self.warning.trim().is_empty() {
+            Some(self.warning.trim().to_owned())
+        } else {
+            None
+        }
+    }
 }
 
 fn field(v: &Value, k: &str) -> String {

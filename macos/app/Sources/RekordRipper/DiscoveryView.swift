@@ -68,6 +68,11 @@ final class DiscoveryModel {
     var showLiveConfirmation = false
     var batch: BatchSelection?
     var matchTarget: MatchTarget?
+    var awaitingSourceFirst = UserDefaults.standard.bool(forKey: "discoveryAwaitingSourceFirst") {
+        didSet {
+            UserDefaults.standard.set(awaitingSourceFirst, forKey: "discoveryAwaitingSourceFirst")
+        }
+    }
     private var savedSorts: [String: [SavedSort]] = [:]
 
     var activeSortOrder: [KeyPathComparator<DiscoverySnapshot.Row>] {
@@ -85,9 +90,32 @@ final class DiscoveryModel {
         }
     }
 
+    private func awaitingSourceRank(_ row: DiscoverySnapshot.Row, jobsByID: [Int64: DiscoverySnapshot.Job]) -> Int {
+        let jobState = row.requestID.flatMap { jobsByID[$0]?.state } ?? ""
+        if ["review", "failed"].contains(jobState)
+            || ["Check", "Wanted", "Loading…", "Review", "Retry"].contains(row.status) {
+            return 0
+        }
+        if ["Offer ↗", "Soulseek", "Artist ↗"].contains(row.status) || jobState == "pick" {
+            return 1
+        }
+        if ["queued", "running", "browser", "opened"].contains(jobState) || row.status == "Queued" {
+            return 2
+        }
+        return 3
+    }
+
     var sortedRows: [DiscoverySnapshot.Row] {
         let order = activeSortOrder
-        return order.isEmpty ? visibleRows : visibleRows.sorted(using: order)
+        let base = order.isEmpty ? visibleRows : visibleRows.sorted(using: order)
+        guard awaitingSourceFirst, group != "Filed" else { return base }
+        let jobsByID = Dictionary(uniqueKeysWithValues: (state?.jobs ?? []).map { ($0.id, $0) })
+        return base.enumerated().sorted { lhs, rhs in
+            let rl = awaitingSourceRank(lhs.element, jobsByID: jobsByID)
+            let rr = awaitingSourceRank(rhs.element, jobsByID: jobsByID)
+            if rl != rr { return rl < rr }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
     private static func savedSort(_ comparator: KeyPathComparator<DiscoverySnapshot.Row>) -> SavedSort? {
@@ -363,6 +391,7 @@ struct DiscoverySnapshot: Decodable {
         let path: String?
         let has_match: Bool
         let loading: Bool
+        let offerWarning: String?
         var searchableText: String {
             [title, localTitle, candidateTitle, url, source, status]
                 .compactMap { $0 }
@@ -387,6 +416,7 @@ struct DiscoverySnapshot: Decodable {
             case localTitle = "local_title"
             case candidatePath = "candidate_path"
             case candidateTitle = "candidate_title"
+            case offerWarning = "offer_warning"
         }
     }
     struct LocalMatch: Decodable, Identifiable {
@@ -453,6 +483,12 @@ struct DiscoverySnapshot: Decodable {
             let editable: Bool
             let state: String
             let page: String?
+            let offerWarning: String?
+
+            enum CodingKeys: String, CodingKey {
+                case id, title, offer, price, provider, sources, covered, included, approved, editable, state, page
+                case offerWarning = "offer_warning"
+            }
 
             var status: String? {
                 if approved { return included ? "Approved" : "Approved · manual download" }
@@ -742,6 +778,7 @@ struct DiscoveryToolbar: ToolbarContent {
     }
 
     private func actionsMenu(_ state: DiscoverySnapshot) -> some View {
+        @Bindable var model = model
         let hasSources = state.settings.soundcloud != nil || state.settings.soundcloud_playlist != nil
         return Menu {
             Button("Add Music Links…") { model.showAdd = true }
@@ -751,6 +788,9 @@ struct DiscoveryToolbar: ToolbarContent {
                 Button("Load Older SoundCloud Likes") { model.send("sync", ["older": true]) }
                 Button("Load All Public SoundCloud Likes") { model.send("sync_all") }
             }
+            Button("Refresh All Offers") { model.send("refresh_all_offers", [:]) }
+            Divider()
+            Toggle("Sort Awaiting Source First", isOn: $model.awaitingSourceFirst)
             Divider()
             Button(state.paused ? "Resume Downloads" : "Pause Downloads") { model.send("pause") }
                 .disabled(!state.live)
@@ -837,6 +877,11 @@ struct DiscoveryInspector: View {
                     }
                     if let source = row.source { Text(source).font(.caption).foregroundStyle(.secondary) }
                     if let detail = row.detail { Text(detail).foregroundStyle(.secondary) }
+                    if let warn = row.offerWarning, !warn.isEmpty {
+                        Label(warn, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                     if row.group == "Excluded", let matched = row.localTitle {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Matched in library: \(matched)")
@@ -1240,6 +1285,13 @@ private struct SourceMenu: View {
     }
 }
 
+private enum BatchSortOrder: String, CaseIterable, Identifiable {
+    case `default` = "Default Order"
+    case awaitingSource = "Awaiting Source First"
+    case title = "Title (A–Z)"
+    var id: String { rawValue }
+}
+
 private struct DiscoveryBatch: View {
     @Environment(\.dismiss) private var dismiss
     let model: DiscoveryModel
@@ -1249,6 +1301,34 @@ private struct DiscoveryBatch: View {
     @State private var amountTarget: Int64?
     @State private var amount = ""
     @State private var previousReview: DiscoverySnapshot.Batch?
+    @State private var sortOrder: BatchSortOrder = .default
+
+    private func sortedItems(_ items: [DiscoverySnapshot.Batch.Item]) -> [DiscoverySnapshot.Batch.Item] {
+        switch sortOrder {
+        case .default:
+            return items
+        case .title:
+            return items.enumerated().sorted { lhs, rhs in
+                let cmp = lhs.element.title.localizedCaseInsensitiveCompare(rhs.element.title)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        case .awaitingSource:
+            func tier(_ item: DiscoverySnapshot.Batch.Item) -> Int {
+                if !item.approved && !item.covered && !item.included && !item.sources.isEmpty { return 0 }
+                if !item.approved && !item.covered && !item.included { return 1 }
+                if item.included && !item.approved { return 2 }
+                if item.covered { return 3 }
+                return 4
+            }
+            return items.enumerated().sorted { lhs, rhs in
+                let tl = tier(lhs.element)
+                let tr = tier(rhs.element)
+                if tl != tr { return tl < tr }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        }
+    }
 
     private var review: DiscoverySnapshot.Batch? {
         guard let plan = model.state?.plan, plan.token == token else { return nil }
@@ -1321,6 +1401,13 @@ private struct DiscoveryBatch: View {
                         Text(item.sources.isEmpty ? "No offers · not included" : "Choose a source to include")
                             .font(.caption).foregroundStyle(.orange)
                     }
+                    if let warn = item.offerWarning, !warn.isEmpty {
+                        Text(warn)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                            .help(warn)
+                    }
                 }
                 Spacer()
                 Text(item.price).monospacedDigit()
@@ -1361,6 +1448,19 @@ private struct DiscoveryBatch: View {
             HStack {
                 Text("Review Acquisition").font(.title2.bold())
                 Spacer()
+                if let plan = review ?? previousReview, plan.items.count > 1 {
+                    Menu {
+                        Picker("Sort", selection: $sortOrder) {
+                            ForEach(BatchSortOrder.allCases) { order in
+                                Text(order.rawValue).tag(order)
+                            }
+                        }
+                    } label: {
+                        Label(sortOrder == .default ? "Sort" : sortOrder.rawValue,
+                              systemImage: "arrow.up.arrow.down")
+                    }
+                    .fixedSize()
+                }
                 if let plan = review ?? previousReview, plan.items.filter(\.editable).count > 1 {
                     SourceMenu(title: "Apply to Batch", options: plan.items.filter(\.editable).map(\.sources)) { source in
                         refresh(edit: ["kind": "source", "source": source])
@@ -1370,6 +1470,7 @@ private struct DiscoveryBatch: View {
                 }
             }
             if let plan = review ?? previousReview {
+                let displayedItems = sortedItems(plan.items)
                 if plan.items.contains(where: \.editable),
                    plan.items.contains(where: \.approved) || plan.items.count > 1 {
                     Text(plan.items.contains(where: \.approved)
@@ -1379,8 +1480,8 @@ private struct DiscoveryBatch: View {
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(plan.items) { item in
-                            if item.id != plan.items.first?.id { Divider() }
+                        ForEach(displayedItems) { item in
+                            if item.id != displayedItems.first?.id { Divider() }
                             reviewRow(item)
                         }
                     }
