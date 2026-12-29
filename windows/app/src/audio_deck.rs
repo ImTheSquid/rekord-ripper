@@ -8,10 +8,11 @@
 //! critically-damped physical vinyl/CDJ scrub servo all run inside one unified
 //! real-time audio callback, guaranteeing sample-exact synchronization.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -309,22 +310,73 @@ impl ScrubServo {
     }
 }
 
+/// Single stereo audio frame stamped with its exact decoded track timestamp.
+///
+/// Carrying `t_sec` alongside every PCM frame through the lock-free ring buffer
+/// guarantees zero L/R split-pop races and zero dead-reckoning drift between the
+/// audio hitting WASAPI, the woodblock metronome, and the visual playhead.
+#[derive(Clone, Copy, Default)]
+struct StereoFrame {
+    l: f32,
+    r: f32,
+    t_sec: f64,
+}
+
+#[derive(Clone, Copy)]
+struct AudioCbDiag {
+    cb_idx: u64,
+    cb_frames: usize,
+    popped_frames: usize,
+    slots_before: usize,
+    cpal_ts_delta_ms: f64,
+    first_t: f64,
+    clock_t: f64,
+    err_ms: f64,
+}
+
+fn diag_log_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("TEMP").map(PathBuf::from))?;
+    Some(base.join("rekord-ripper").join("audio-diag.log"))
+}
+
+fn write_diag_line(line: &str) {
+    static INIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let Some(path) = INIT.get_or_init(|| {
+        let p = diag_log_path()?;
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = File::create(&p);
+        Some(p)
+    }) else {
+        return;
+    };
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// Shared real-time audio engine state touched by the WASAPI callback.
 struct RealtimeState {
     is_playing: bool,
     volume: f32,
     output_sample_rate: f64,
-    /// Current playback track time in seconds, advanced sample-by-sample.
+    /// Current playback track time in seconds, tracked directly from decoded `StereoFrame.t_sec`.
     track_pos_sec: f64,
     duration_sec: f64,
     eof_reached: bool,
     metronome: MetronomeSynth,
     scrub: ScrubServo,
-    /// Interleaved stereo `f32` ring buffer consumer fed by the decoder thread.
-    consumer: Option<rtrb::Consumer<f32>>,
-    /// Scratch mono buffers reused across audio callbacks (zero allocations).
+    /// Timestamped stereo frame ring buffer consumer fed by the decoder thread.
+    consumer: Option<rtrb::Consumer<StereoFrame>>,
+    /// Scratch buffers reused across audio callbacks (zero allocations).
+    frame_buf: Vec<StereoFrame>,
     metro_buf: Vec<f32>,
     scrub_buf: Vec<f32>,
+    diag_cb_count: u64,
+    diag_tx: Option<std::sync::mpsc::SyncSender<AudioCbDiag>>,
 }
 
 enum DecodeCmd {
@@ -332,7 +384,7 @@ enum DecodeCmd {
         path: PathBuf,
         start_sec: f64,
         output_sr: u32,
-        producer: rtrb::Producer<f32>,
+        producer: rtrb::Producer<StereoFrame>,
         generation: u64,
     },
     Stop,
@@ -418,29 +470,59 @@ impl AudioDeck {
                 );
             }
         };
+        let (diag_tx, diag_rx) = std::sync::mpsc::sync_channel::<AudioCbDiag>(32);
+        let _ = thread::Builder::new()
+            .name("rekord-ripper-audio-diag".into())
+            .spawn(move || {
+                while let Ok(d) = diag_rx.recv() {
+                    write_diag_line(&format!(
+                        "cb #{}: frames={} popped={} rtrb_slots={} cpal_ts_delta={:.1}ms frame_t={:.4}s clock_t={:.4}s err={:+.1}ms",
+                        d.cb_idx,
+                        d.cb_frames,
+                        d.popped_frames,
+                        d.slots_before,
+                        d.cpal_ts_delta_ms,
+                        d.first_t,
+                        d.clock_t,
+                        d.err_ms
+                    ));
+                }
+            });
+
         let sr = default_cfg.sample_rate().0;
         let channels = default_cfg.channels() as usize;
+        write_diag_line(&format!(
+            "stream init: device={:?} sr={}Hz channels={} format={:?}",
+            device.name().unwrap_or_else(|_| "unknown".into()),
+            sr,
+            channels,
+            default_cfg.sample_format()
+        ));
         let config = cpal::StreamConfig {
             channels: default_cfg.channels(),
             sample_rate: default_cfg.sample_rate(),
             buffer_size: cpal::BufferSize::Default,
         };
 
-        let rt = Arc::new(Mutex::new(Self::default_rt(sr as f64)));
+        let mut rt_state = Self::default_rt(sr as f64);
+        rt_state.diag_tx = Some(diag_tx);
+        let rt = Arc::new(Mutex::new(rt_state));
         let rt_cb = Arc::clone(&rt);
         let clock_cb = display_clock;
 
         let stream_res = device.build_output_stream(
             &config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                let hw_latency_sec = info
+                // Note: in `cpal 0.15` WASAPI, `playback - callback` is `frames_available / sr`
+                // (free ring buffer space, NOT queued hardware delay). Record for diagnostics only;
+                // never subtract it from the playhead!
+                let cpal_ts_delta_ms = info
                     .timestamp()
                     .playback
                     .duration_since(&info.timestamp().callback)
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 0.5);
-                audio_callback(data, channels, hw_latency_sec, &rt_cb, &clock_cb);
+                    .map(|d| d.as_secs_f64() * 1000.0)
+                    .unwrap_or(0.0);
+                audio_callback(data, channels, cpal_ts_delta_ms, &rt_cb, &clock_cb);
             },
             |err| {
                 eprintln!("WASAPI audio stream error: {err}");
@@ -480,8 +562,11 @@ impl AudioDeck {
             metronome: MetronomeSynth::new(sr),
             scrub: ScrubServo::new(sr),
             consumer: None,
+            frame_buf: Vec::with_capacity(4096),
             metro_buf: Vec::with_capacity(4096),
             scrub_buf: Vec::with_capacity(4096),
+            diag_cb_count: 0,
+            diag_tx: None,
         }
     }
 
@@ -832,9 +917,9 @@ impl AudioDeck {
             return;
         };
         let clamped = from_sec.clamp(0.0, (self.duration_sec - 0.01).max(0.0));
-        // ~1.5 seconds of stereo float32 ring buffer at output sample rate.
-        let cap_samples = (self.output_sr as usize) * 2 * 3 / 2;
-        let (producer, consumer) = rtrb::RingBuffer::<f32>::new(cap_samples.max(8192));
+        // ~0.25 seconds of timestamped stereo frames at output sample rate.
+        let cap_frames = ((self.output_sr as usize) / 4).max(4096);
+        let (producer, consumer) = rtrb::RingBuffer::<StereoFrame>::new(cap_frames);
         let generation = self.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = self.decode_tx.send(DecodeCmd::Load {
             path,
@@ -850,6 +935,7 @@ impl AudioDeck {
             rt.eof_reached = false;
             rt.consumer = Some(consumer);
             rt.is_playing = true;
+            rt.diag_cb_count = 0;
             rt.metronome.reset_trigger();
         }
         self.is_playing = true;
@@ -874,7 +960,7 @@ impl Default for AudioDeck {
 fn audio_callback(
     out: &mut [f32],
     channels: usize,
-    hw_latency_sec: f64,
+    cpal_ts_delta_ms: f64,
     rt_lock: &Mutex<RealtimeState>,
     clock: &DisplayClock,
 ) {
@@ -896,10 +982,7 @@ fn audio_callback(
         rt.scrub_buf.resize(frames, 0.0);
     }
 
-    let start_sec = rt.track_pos_sec;
     let is_playing = rt.is_playing;
-    let has_audio_ready =
-        is_playing && rt.consumer.as_ref().is_some_and(|c| c.slots() >= 2);
     let sr = rt.output_sample_rate.max(1.0);
     let duck = if rt.metronome.enabled {
         1.0 - 0.28 * rt.metronome.volume
@@ -908,34 +991,58 @@ fn audio_callback(
     };
     let track_gain = rt.volume * duck;
 
+    // Pop up to `frames` timestamped stereo frames first so metronome + DisplayClock
+    // lock directly onto the exact `t_sec` of the audio leaving this callback.
+    let mut frame_buf = std::mem::take(&mut rt.frame_buf);
+    frame_buf.clear();
+    if frame_buf.capacity() < frames {
+        frame_buf.reserve(frames - frame_buf.capacity());
+    }
+    let mut hit_eof = false;
+    let mut slots_before = 0usize;
+    if is_playing {
+        if let Some(cons) = rt.consumer.as_mut() {
+            slots_before = cons.slots();
+            for _ in 0..frames {
+                if let Ok(fr) = cons.pop() {
+                    frame_buf.push(fr);
+                } else {
+                    if cons.is_abandoned() {
+                        hit_eof = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    let has_audio = is_playing && !frame_buf.is_empty();
+    let block_start_sec = if has_audio {
+        frame_buf[0].t_sec
+    } else {
+        rt.track_pos_sec
+    };
+
     // Synthesize metronome + scrub in reusable scratch buffers (zero heap allocs).
     let (metro_ptr, scrub_ptr) = {
         let mut metro = std::mem::take(&mut rt.metro_buf);
         let mut scrub = std::mem::take(&mut rt.scrub_buf);
         rt.metronome
-            .render_block(start_sec, has_audio_ready, &mut metro[..frames]);
+            .render_block(block_start_sec, has_audio, &mut metro[..frames]);
         rt.scrub.render_block(&mut scrub[..frames]);
         rt.metro_buf = metro;
         rt.scrub_buf = scrub;
         (rt.metro_buf.as_ptr(), rt.scrub_buf.as_ptr())
     };
 
-    let mut advanced_frames = 0usize;
-    let mut hit_eof = false;
-
+    let popped = frame_buf.len();
     for f in 0..frames {
-        let (mut l, mut r) = (0.0f32, 0.0f32);
-        if is_playing {
-            if let Some(cons) = rt.consumer.as_mut() {
-                if let (Ok(sl), Ok(sr_samp)) = (cons.pop(), cons.pop()) {
-                    l = sl * track_gain;
-                    r = sr_samp * track_gain;
-                    advanced_frames += 1;
-                } else if cons.is_abandoned() {
-                    hit_eof = true;
-                }
-            }
-        }
+        let (l, r) = if f < popped {
+            let fr = frame_buf[f];
+            (fr.l * track_gain, fr.r * track_gain)
+        } else {
+            (0.0, 0.0)
+        };
         // SAFETY: `metro_buf` and `scrub_buf` are owned by `rt` and have length >= `frames`.
         let m = unsafe { *metro_ptr.add(f) };
         let s = unsafe { *scrub_ptr.add(f) };
@@ -947,38 +1054,61 @@ fn audio_callback(
         if channels >= 2 {
             out[base + 1] = out_r;
             for ch in 2..channels {
-                out[base + ch] = 0.5 * (out_l + out_r);
+                out[base + ch] = 0.0;
             }
         }
     }
 
     if is_playing {
-        if advanced_frames > 0 {
-            rt.track_pos_sec = (start_sec + (advanced_frames as f64) / sr)
-                .min(rt.duration_sec.max(start_sec + 1.0));
-            // Anchor the visual playhead to what is actually leaving the speakers right now
-            // (`start_sec - hw_latency_sec`), compensating for WASAPI / Bluetooth / DAC latency.
-            let audible_pos = (start_sec - hw_latency_sec).max(0.0);
+        if let Some(last) = frame_buf.last() {
+            let block_end_sec = (last.t_sec + 1.0 / sr).min(rt.duration_sec.max(last.t_sec + 1.0));
+            rt.track_pos_sec = block_end_sec;
+
             let now = Instant::now();
+            let mut diag_err_ms = 0.0;
+            let mut diag_clock_t = block_start_sec;
             clock.update(|st| {
                 if !st.is_playing {
                     return;
                 }
                 if let Some(prev) = st.smooth_origin_host {
                     let predicted = st.smooth_origin_track_sec + prev.elapsed().as_secs_f64();
-                    let err = audible_pos - predicted;
-                    if err.abs() > 0.08 {
+                    let err = block_start_sec - predicted;
+                    diag_err_ms = err * 1000.0;
+                    if err.abs() > 0.035 {
                         st.smooth_origin_host = Some(now);
-                        st.smooth_origin_track_sec = audible_pos;
+                        st.smooth_origin_track_sec = block_start_sec;
                     } else {
-                        st.smooth_origin_track_sec += err * 0.015;
+                        st.smooth_origin_track_sec += err * 0.12;
                     }
+                    diag_clock_t = st.smooth_origin_track_sec
+                        + st.smooth_origin_host
+                            .map(|o| o.elapsed().as_secs_f64())
+                            .unwrap_or(0.0);
                 } else {
                     st.smooth_origin_host = Some(now);
-                    st.smooth_origin_track_sec = audible_pos;
+                    st.smooth_origin_track_sec = block_start_sec;
+                    diag_clock_t = block_start_sec;
                 }
-                st.playhead_sec = audible_pos;
+                st.playhead_sec = block_start_sec;
             });
+
+            rt.diag_cb_count += 1;
+            let cb_idx = rt.diag_cb_count;
+            if cb_idx == 1 || cb_idx == 5 || cb_idx % 200 == 0 {
+                if let Some(tx) = rt.diag_tx.as_ref() {
+                    let _ = tx.try_send(AudioCbDiag {
+                        cb_idx,
+                        cb_frames: frames,
+                        popped_frames: popped,
+                        slots_before,
+                        cpal_ts_delta_ms,
+                        first_t: block_start_sec,
+                        clock_t: diag_clock_t,
+                        err_ms: diag_err_ms,
+                    });
+                }
+            }
         }
         if hit_eof {
             rt.is_playing = false;
@@ -992,6 +1122,8 @@ fn audio_callback(
             });
         }
     }
+
+    rt.frame_buf = frame_buf;
 }
 
 fn open_symphonia(
@@ -1122,21 +1254,19 @@ fn decoder_loop(
             continue;
         };
 
-        let Ok((mut format, mut decoder, track_id, header_sr, _in_ch, _dur)) =
+        let Ok((mut format, mut decoder, track_id, header_sr, in_ch, probed_dur)) =
             open_symphonia(&path)
         else {
             continue;
         };
-        let time_base = format
-            .tracks()
-            .iter()
-            .find(|t| t.id == track_id)
-            .and_then(|t| t.codec_params.time_base);
+        let track_meta = format.tracks().iter().find(|t| t.id == track_id);
+        let time_base = track_meta.and_then(|t| t.codec_params.time_base);
+        let codec_delay = track_meta.and_then(|t| t.codec_params.delay).unwrap_or(0);
 
-        if start_sec > 0.01 {
+        let seek_info = if start_sec > 0.01 {
             let secs = start_sec.trunc() as u64;
             let frac = start_sec.fract();
-            let _ = format.seek(
+            let res = format.seek(
                 SeekMode::Accurate,
                 SeekTo::Time {
                     time: Time::new(secs, frac),
@@ -1144,15 +1274,25 @@ fn decoder_loop(
                 },
             );
             decoder.reset();
-        }
+            match res {
+                Ok(s) => format!("ok(req={} act={})", s.required_ts, s.actual_ts),
+                Err(e) => format!("err({e})"),
+            }
+        } else {
+            "none(start)".into()
+        };
 
         let mut resampler: Option<FftFixedInOut<f32>> = None;
         let mut resampler_init = false;
         let mut skip_rs_out_frames = 0usize;
+        let mut rs_origin_sec: Option<f64> = None;
+        let mut rs_in_frames_fed: u64 = 0;
+        let mut rs_out_frames_emitted: u64 = 0;
         let mut skip_in_frames = 0usize;
         let mut synced_first_packet = false;
         let mut in_left: Vec<f32> = Vec::new();
         let mut in_right: Vec<f32> = Vec::new();
+        let mut out_frames_scratch: Vec<StereoFrame> = Vec::with_capacity(2048);
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
 
         'decode: while load_gen.load(Ordering::Acquire) == generation {
@@ -1176,6 +1316,12 @@ fn decoder_loop(
             let spec = *decoded.spec();
             let ch = spec.channels.count().max(1);
             let actual_sr = if spec.rate > 0 { spec.rate } else { header_sr };
+            let pkt_sec = if let Some(tb) = time_base {
+                let t = tb.calc_time(pkt_ts);
+                t.seconds as f64 + t.frac
+            } else {
+                pkt_ts as f64 / (actual_sr.max(1) as f64)
+            };
 
             if !resampler_init {
                 resampler_init = true;
@@ -1192,12 +1338,6 @@ fn decoder_loop(
             if !synced_first_packet {
                 synced_first_packet = true;
                 if start_sec > 0.01 {
-                    let pkt_sec = if let Some(tb) = time_base {
-                        let t = tb.calc_time(pkt_ts);
-                        t.seconds as f64 + t.frac
-                    } else {
-                        pkt_ts as f64 / (actual_sr.max(1) as f64)
-                    };
                     if start_sec > pkt_sec {
                         skip_in_frames = ((start_sec - pkt_sec) * actual_sr as f64).round() as usize;
                     } else if pkt_sec - start_sec > 0.005 {
@@ -1215,6 +1355,23 @@ fn decoder_loop(
                         }
                     }
                 }
+                write_diag_line(&format!(
+                    "load: file={:?} start={:.4}s dur={:.2}s hdr_sr={} actual_sr={} out_sr={} in_ch={} delay={} tb={:?} seek={} first_pkt_ts={} first_pkt_sec={:.4}s skip_in={} rs_delay={}",
+                    path.file_name().and_then(|s| s.to_str()).unwrap_or("?"),
+                    start_sec,
+                    probed_dur,
+                    header_sr,
+                    actual_sr,
+                    output_sr,
+                    in_ch,
+                    codec_delay,
+                    time_base,
+                    seek_info,
+                    pkt_ts,
+                    pkt_sec,
+                    skip_in_frames,
+                    skip_rs_out_frames
+                ));
             }
 
             let buf = sample_buf
@@ -1237,13 +1394,30 @@ fn decoder_loop(
                 continue;
             }
 
+            let first_frame_sec = pkt_sec + (start_frame as f64) / (actual_sr.max(1) as f64);
+
             if let Some(rs) = resampler.as_mut() {
+                if let Some(origin) = rs_origin_sec {
+                    let expected_in_sec =
+                        origin + (rs_in_frames_fed as f64) / (actual_sr.max(1) as f64);
+                    let jump = first_frame_sec - expected_in_sec;
+                    if jump.abs() > 0.015 {
+                        rs_origin_sec = Some(origin + jump);
+                    }
+                } else {
+                    rs_origin_sec = Some(first_frame_sec);
+                }
+
                 for f in start_frame..n_frames {
                     let l = samples[f * ch];
                     let r = if ch >= 2 { samples[f * ch + 1] } else { l };
                     in_left.push(l);
                     in_right.push(r);
                 }
+                rs_in_frames_fed += (n_frames - start_frame) as u64;
+
+                let origin = rs_origin_sec.unwrap_or(first_frame_sec);
+                let out_sr_f = output_sr.max(1) as f64;
                 let needed = rs.input_frames_next();
                 while in_left.len() >= needed {
                     let chunk_l: Vec<f32> = in_left.drain(..needed).collect();
@@ -1251,35 +1425,45 @@ fn decoder_loop(
                     if let Ok(out_ch) = rs.process(&[chunk_l, chunk_r], None) {
                         let trim = skip_rs_out_frames.min(out_ch[0].len());
                         skip_rs_out_frames -= trim;
-                        if trim < out_ch[0].len()
-                            && !push_stereo(
+                        if trim < out_ch[0].len() {
+                            out_frames_scratch.clear();
+                            for k in trim..out_ch[0].len() {
+                                let t_sec = origin + (rs_out_frames_emitted as f64) / out_sr_f;
+                                rs_out_frames_emitted += 1;
+                                out_frames_scratch.push(StereoFrame {
+                                    l: out_ch[0][k],
+                                    r: out_ch[1][k],
+                                    t_sec,
+                                });
+                            }
+                            if !push_frames(
                                 &mut producer,
-                                &out_ch[0][trim..],
-                                &out_ch[1][trim..],
+                                &out_frames_scratch,
                                 generation,
                                 &load_gen,
                                 &rx,
                                 &mut active,
-                            )
-                        {
-                            break 'decode;
+                            ) {
+                                break 'decode;
+                            }
                         }
                     }
                 }
             } else {
-                let rem = n_frames - start_frame;
-                let mut left = Vec::with_capacity(rem);
-                let mut right = Vec::with_capacity(rem);
+                let sr_f = actual_sr.max(1) as f64;
+                out_frames_scratch.clear();
                 for f in start_frame..n_frames {
                     let l = samples[f * ch];
                     let r = if ch >= 2 { samples[f * ch + 1] } else { l };
-                    left.push(l);
-                    right.push(r);
+                    out_frames_scratch.push(StereoFrame {
+                        l,
+                        r,
+                        t_sec: pkt_sec + (f as f64) / sr_f,
+                    });
                 }
-                if !push_stereo(
+                if !push_frames(
                     &mut producer,
-                    &left,
-                    &right,
+                    &out_frames_scratch,
                     generation,
                     &load_gen,
                     &rx,
@@ -1292,17 +1476,16 @@ fn decoder_loop(
     }
 }
 
-fn push_stereo(
-    producer: &mut rtrb::Producer<f32>,
-    left: &[f32],
-    right: &[f32],
+fn push_frames(
+    producer: &mut rtrb::Producer<StereoFrame>,
+    frames: &[StereoFrame],
     generation: u64,
     load_gen: &AtomicU64,
     rx: &std::sync::mpsc::Receiver<DecodeCmd>,
     active: &mut Option<DecodeCmd>,
 ) -> bool {
     let mut i = 0usize;
-    let n = left.len().min(right.len());
+    let n = frames.len();
     while i < n {
         if load_gen.load(Ordering::Acquire) != generation {
             return false;
@@ -1311,15 +1494,14 @@ fn push_stereo(
             *active = Some(next_cmd);
             return false;
         }
-        let avail_frames = producer.slots() / 2;
-        if avail_frames == 0 {
+        let avail = producer.slots();
+        if avail == 0 {
             thread::sleep(Duration::from_millis(4));
             continue;
         }
-        let take = avail_frames.min(n - i);
+        let take = avail.min(n - i);
         for k in 0..take {
-            let _ = producer.push(left[i + k]);
-            let _ = producer.push(right[i + k]);
+            let _ = producer.push(frames[i + k]);
         }
         i += take;
     }
@@ -1376,5 +1558,52 @@ mod tests {
             settled_peak < 1e-3,
             "stationary stylus must output silence, got {settled_peak}"
         );
+    }
+
+    #[test]
+    fn resampler_impulse_preserves_exact_timestamp() {
+        for &(in_sr, out_sr) in &[(44_100usize, 48_000usize), (44_100, 96_000), (48_000, 44_100)] {
+            let mut rs = FftFixedInOut::<f32>::new(in_sr, out_sr, 1024, 2).unwrap();
+            let mut skip = rs.output_delay();
+            let origin_sec = 19.47;
+            let impulse_offset_sec = 0.500;
+            let impulse_in_idx = (impulse_offset_sec * in_sr as f64).round() as usize;
+            let total_in = in_sr; // 1.0 second of input
+            let mut in_l = vec![0.0f32; total_in];
+            in_l[impulse_in_idx] = 1.0;
+            let in_r = in_l.clone();
+
+            let needed = rs.input_frames_next();
+            let mut pos = 0usize;
+            let mut out_idx = 0u64;
+            let mut peak_val = 0.0f32;
+            let mut peak_t = 0.0f64;
+
+            while pos + needed <= total_in {
+                let out = rs
+                    .process(
+                        &[in_l[pos..pos + needed].to_vec(), in_r[pos..pos + needed].to_vec()],
+                        None,
+                    )
+                    .unwrap();
+                pos += needed;
+                let trim = skip.min(out[0].len());
+                skip -= trim;
+                for &v in &out[0][trim..] {
+                    let t = origin_sec + (out_idx as f64) / (out_sr as f64);
+                    if v.abs() > peak_val {
+                        peak_val = v.abs();
+                        peak_t = t;
+                    }
+                    out_idx += 1;
+                }
+            }
+            let expected_t = origin_sec + impulse_offset_sec;
+            let err_ms = (peak_t - expected_t).abs() * 1000.0;
+            assert!(
+                peak_val > 0.5 && err_ms < 2.0,
+                "{in_sr}->{out_sr}: peak={peak_val:.3} at {peak_t:.5}s, expected {expected_t:.5}s (err={err_ms:.2}ms)"
+            );
+        }
     }
 }

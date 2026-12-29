@@ -626,6 +626,18 @@ fn render_loop(
             cur_scale = scale;
         }
 
+        if is_playing {
+            // Wait on DXGI's frame-latency waitable object BEFORE sampling the audio clock
+            // and drawing so bare-metal GPUs never queue stale frames ahead of VSync.
+            let handles = [latency_waitable.0, wake_event.0];
+            unsafe {
+                let _ = WaitForMultipleObjects(&handles, false, 50);
+            }
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+        }
+
         if let Some(ref target) = rtv {
             let playhead = clock.playhead_sec();
             let temp_cue = clock.cue_sec();
@@ -702,14 +714,7 @@ fn render_loop(
             }
         }
 
-        if is_playing {
-            // While playing, pace cleanly on DXGI's frame-latency waitable object
-            // (and wake immediately if a seek/resize/stop happens).
-            let handles = [latency_waitable.0, wake_event.0];
-            unsafe {
-                let _ = WaitForMultipleObjects(&handles, false, 33);
-            }
-        } else {
+        if !is_playing {
             // While paused, burn 0% CPU/GPU until a scrub, zoom, resize, or edit arrives.
             let handles = [wake_event.0];
             let rc = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };

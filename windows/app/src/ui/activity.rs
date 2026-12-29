@@ -101,7 +101,7 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                     .content("Stop")
                     .on_click(move || {
                         let _ = s_stop_c.send(AppMessage::DiscoveryCommand(
-                            r#"{"cmd":"stop_cart"}"#.into(),
+                            r#"{"action":"stop_cart"}"#.into(),
                         ));
                     })
                     .into(),
@@ -467,19 +467,22 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
     }
 
     Border::new()
-        .width(390.0)
         .background(Brush::Solid(BG_SURFACE))
         .border_brush(Brush::Solid(BORDER_SUBTLE))
         .border_thickness(Thickness::new(1.0, 0.0, 0.0, 0.0))
         .content(
-            ScrollViewer::new().content(
-                Border::new().padding(Thickness::uniform(12.0)).content(
-                    StackPanel::new()
-                        .orientation(Orientation::Vertical)
-                        .spacing(10.0)
-                        .children(blocks),
+            ScrollViewer::new()
+                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                .content(
+                    Border::new()
+                        .padding(Thickness::new(12.0, 12.0, 18.0, 12.0))
+                        .content(
+                            StackPanel::new()
+                                .orientation(Orientation::Vertical)
+                                .spacing(10.0)
+                                .children(blocks),
+                        ),
                 ),
-            ),
         )
         .into()
 }
