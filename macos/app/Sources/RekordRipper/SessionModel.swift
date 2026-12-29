@@ -1604,6 +1604,11 @@ final class SessionModel {
         Task {
             let refused = await core.run { $0.set_setting(key, value).toString() }
             settingError = refused.isEmpty ? nil : (key, refused)
+            if refused.isEmpty
+                && (key.hasPrefix("soulseek.") || key.hasPrefix("bandcamp.") || key.hasPrefix("soundcloud."))
+                && discovery.state?.configured == true {
+                discovery.send("refresh_all_offers", [:])
+            }
             kick()
         }
     }
@@ -1614,6 +1619,9 @@ final class SessionModel {
         Task {
             let refused = await core.run { $0.set_credential(key, value).toString() }
             settingError = refused.isEmpty ? nil : (key, refused)
+            if refused.isEmpty && discovery.state?.configured == true {
+                discovery.send("refresh_all_offers", [:])
+            }
             kick()
         }
     }
