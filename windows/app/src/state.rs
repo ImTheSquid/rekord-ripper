@@ -514,6 +514,9 @@ pub struct AppState {
 
     pub notices: Vec<Notice>,
     pub toast_notice: Option<Notice>,
+    pub toast_deadline: Option<std::time::Instant>,
+    pub polled_once: bool,
+    pub update_status: Option<String>,
     pub confirmations: Vec<ConfirmSnapshot>,
     pub presented_confirm: Option<ConfirmKind>,
     pub queue_entries: Vec<Entry>,
@@ -585,6 +588,9 @@ impl AppState {
             copied_artwork_track_id: None,
             notices: Vec::new(),
             toast_notice: None,
+            toast_deadline: None,
+            polled_once: false,
+            update_status: None,
             confirmations: Vec::new(),
             presented_confirm: None,
             queue_entries: Vec::new(),
@@ -834,8 +840,15 @@ impl AppState {
             self.inspection = insp;
         }
         if !snap.notices.is_empty() {
-            if let Some(last) = snap.notices.last() {
-                self.toast_notice = Some(last.clone());
+            if self.polled_once
+                && let Some(important) = snap.notices.iter().rev().find(|n| {
+                    matches!(n.level, StatusLevel::Err | StatusLevel::Warn) || n.action.is_some()
+                })
+            {
+                let secs = if important.action.is_some() { 8 } else { 6 };
+                self.toast_notice = Some(important.clone());
+                self.toast_deadline =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
             }
             self.notices.extend(snap.notices);
             if self.notices.len() > 200 {
@@ -843,6 +856,7 @@ impl AppState {
                 self.notices.drain(0..drop_n);
             }
         }
+        self.polled_once = true;
         let prev_kinds: HashSet<ConfirmKind> = self.confirmations.iter().map(|c| c.kind).collect();
         self.confirmations = snap.confirmations;
         // Auto-present newly arrived confirmations if none is currently open.

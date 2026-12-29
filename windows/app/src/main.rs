@@ -487,6 +487,13 @@ impl Component for RekordRipperApp {
                     self.flush_autosave();
                 }
 
+                if let Some(deadline) = self.state.toast_deadline
+                    && Instant::now() >= deadline
+                {
+                    self.state.toast_notice = None;
+                    self.state.toast_deadline = None;
+                }
+
                 let ph = self.audio_deck.borrow().playhead_sec();
                 let dur = self
                     .state
@@ -591,6 +598,7 @@ impl Component for RekordRipperApp {
                     }
                     os_win::UpdateOutcome::Error(why) => format!("Update failed: {why}"),
                 };
+                self.state.update_status = Some(msg.clone());
                 self.state.status_text = msg;
                 self.state.status_level = StatusLevel::Info;
             }
@@ -830,6 +838,7 @@ impl Component for RekordRipperApp {
             }
             AppMessage::DismissToast => {
                 self.state.toast_notice = None;
+                self.state.toast_deadline = None;
             }
 
             // PhaseIt & Locks

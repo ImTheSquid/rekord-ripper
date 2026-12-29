@@ -209,6 +209,16 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                 })
                 .into(),
         );
+        if let Some(ref upd_msg) = state.update_status {
+            rows.push(
+                TextBlock::new()
+                    .text(upd_msg.as_str())
+                    .font_size(11.5)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
     }
 
     if group == "Analysis"
