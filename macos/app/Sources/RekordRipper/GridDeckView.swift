@@ -427,9 +427,10 @@ private struct DeckCueToolbar: View {
             HStack(spacing: 4) {
                 ForEach(Int64(1)...Int64(8), id: \.self) { slot in
                     let cue = model.hotCue(slot: slot)
+                    let kind = CueMark.hotCueKind(forSlot: slot)
                     let letter = String(UnicodeScalar(UInt8(64 + slot)))
-                    let padColor = CueMark.rekordboxColor(kind: slot, isLoop: cue?.isLoop ?? false)
-                    let padFg = CueMark.rekordboxForeground(kind: slot, isLoop: cue?.isLoop ?? false)
+                    let padColor = CueMark.rekordboxColor(kind: kind, isLoop: cue?.isLoop ?? false)
+                    let padFg = CueMark.rekordboxForeground(kind: kind, isLoop: cue?.isLoop ?? false)
                     Button {
                         if NSEvent.modifierFlags.contains(.option), cue != nil {
                             model.deleteHotCue(slot: slot)
