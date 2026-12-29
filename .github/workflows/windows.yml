@@ -10,8 +10,34 @@ on:
 jobs:
   test-windows:
     runs-on: windows-latest
+    outputs:
+      on_main: ${{ steps.check_main.outputs.on_main }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check if ref is on main
+        id: check_main
+        shell: pwsh
+        run: |
+          $onMain = "false"
+          if ("${{ github.ref }}" -eq "refs/heads/main") {
+            $onMain = "true"
+          } elseif ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            if (Test-Path .git/shallow) {
+              git fetch --unshallow --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            } else {
+              git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            }
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+            $isAncestor = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $prevEap
+            if ($isAncestor) {
+              $onMain = "true"
+            }
+          }
+          "on_main=$onMain" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -45,7 +71,11 @@ jobs:
 
   package-windows:
     needs: test-windows
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      success() && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (startsWith(github.ref, 'refs/tags/v') && needs.test-windows.outputs.on_main == 'true')
+      )
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
