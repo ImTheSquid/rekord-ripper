@@ -78,6 +78,7 @@ mod tests {
         RowInput {
             id: id.to_string(),
             title: Some(title.to_string()),
+            mix_name: None,
             artist: Some(artist.to_string()),
             bpm: Some(12000),
             length: Some(200),

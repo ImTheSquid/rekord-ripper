@@ -48,6 +48,7 @@ pub struct TrackHeader {
     pub id: String,
     pub uuid: String,
     pub title: Option<String>,
+    pub subtitle: Option<String>,
     pub artist: Option<String>,
     pub bpm: Option<i64>,
     pub length: Option<i64>,
@@ -306,21 +307,31 @@ fn load_snapshot(db: &MasterDb, id: &str) -> Result<TrackSnapshot> {
         |r| r.get(0),
     )?;
 
+    let has_subtitle = crate::library::table_has_column(&db.conn, "djmdContent", "Subtitle");
+    let subtitle_col = if has_subtitle {
+        "c.Subtitle"
+    } else {
+        "NULL AS Subtitle"
+    };
+    let header_sql = format!(
+        "SELECT c.ID, c.UUID, c.Title, {subtitle_col}, c.BPM, c.Length, c.Analysed,
+                c.AnalysisDataPath, c.FileType, c.FolderPath, c.OrgFolderPath,
+                a.Name AS Artist
+         FROM djmdContent c
+         LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
+         WHERE c.ID = ?1"
+    );
     let header: TrackHeader = db
         .conn
         .query_row(
-            "SELECT c.ID, c.UUID, c.Title, c.BPM, c.Length, c.Analysed,
-                    c.AnalysisDataPath, c.FileType, c.FolderPath, c.OrgFolderPath,
-                    a.Name AS Artist
-             FROM djmdContent c
-             LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
-             WHERE c.ID = ?1",
+            &header_sql,
             params![id],
             |r: &Row<'_>| {
                 Ok(TrackHeader {
                     id: r.get("ID")?,
                     uuid: r.get::<_, String>("UUID")?,
                     title: r.get("Title")?,
+                    subtitle: r.get("Subtitle")?,
                     artist: r.get("Artist")?,
                     bpm: r.get("BPM")?,
                     length: r.get("Length")?,

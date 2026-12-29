@@ -184,8 +184,21 @@ fn collection(
     target: Option<&str>,
 ) -> Result<Vec<Record>> {
     let mut by_id = HashMap::<String, Record>::new();
-    let mut stmt = conn.prepare(
-        "SELECT c.ID,coalesce(c.FolderPath,''),c.FileSize,p.ID,c.Title,a.Name,b.Name,c.Length,coalesce(c.OrgFolderPath,'')
+    let has_subtitle = conn
+        .prepare("PRAGMA table_info(djmdContent)")
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(1))
+                .ok()
+                .map(|rows| {
+                    rows.filter_map(Result::ok)
+                        .any(|c| c.eq_ignore_ascii_case("Subtitle"))
+                })
+        })
+        .unwrap_or(false);
+    let subtitle_col = if has_subtitle { "c.Subtitle" } else { "NULL" };
+    let sql = format!(
+        "SELECT c.ID,coalesce(c.FolderPath,''),c.FileSize,p.ID,c.Title,a.Name,b.Name,c.Length,coalesce(c.OrgFolderPath,''),{subtitle_col}
          FROM djmdContent c
          LEFT JOIN djmdArtist a ON c.ArtistID=a.ID
          LEFT JOIN djmdAlbum b ON c.AlbumID=b.ID
@@ -193,32 +206,41 @@ fn collection(
          LEFT JOIN djmdPlaylist p ON p.ID=s.PlaylistID AND coalesce(p.rb_local_deleted,0)=0
             AND coalesce(p.Attribute,0)<>1 AND coalesce(p.SmartList,'')=''
          WHERE coalesce(c.rb_local_deleted,0)=0 AND (c.FolderPath LIKE '/%' OR (coalesce(c.FolderPath,'')='' AND c.OrgFolderPath LIKE '/%'))
-            AND coalesce(c.FileType,0) NOT IN (19,21,25,26)",
-    )?;
+            AND coalesce(c.FileType,0) NOT IN (19,21,25,26)"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let id = row.get::<_, String>(0)?;
         let rec = match by_id.entry(id) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => e.insert(Record {
-                path: PathBuf::from(row.get::<_, String>(1)?),
-                original: PathBuf::from(row.get::<_, String>(8)?),
-                size: row
-                    .get::<_, Option<i64>>(2)?
-                    .filter(|v| *v > 0)
-                    .map(|v| v as u64),
-                membership: Membership {
-                    in_target: target.is_none(),
-                    track: Some(Track {
-                        id: row.get(0)?,
-                        title: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                        artist: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                        album: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-                        duration: row.get::<_, Option<i64>>(7)?.unwrap_or_default(),
-                    }),
-                    ..Default::default()
-                },
-            }),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let raw_title = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+                let subtitle = row.get::<_, Option<String>>(9)?;
+                let title = rekord_ripper::library::combine_title_and_mix(
+                    &raw_title,
+                    subtitle.as_deref(),
+                );
+                e.insert(Record {
+                    path: PathBuf::from(row.get::<_, String>(1)?),
+                    original: PathBuf::from(row.get::<_, String>(8)?),
+                    size: row
+                        .get::<_, Option<i64>>(2)?
+                        .filter(|v| *v > 0)
+                        .map(|v| v as u64),
+                    membership: Membership {
+                        in_target: target.is_none(),
+                        track: Some(Track {
+                            id: row.get(0)?,
+                            title,
+                            artist: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                            album: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                            duration: row.get::<_, Option<i64>>(7)?.unwrap_or_default(),
+                        }),
+                        ..Default::default()
+                    },
+                })
+            }
         };
         if let Some(pid) = row.get::<_, Option<String>>(3)?
             && let Some(name) = names.get(&pid)

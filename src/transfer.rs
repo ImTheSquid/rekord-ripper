@@ -332,6 +332,7 @@ mod tests {
             id: "1".into(),
             uuid: "u1".into(),
             title: Some("T".into()),
+            subtitle: None,
             artist: Some("A".into()),
             bpm: Some(12800),
             length: Some(200),

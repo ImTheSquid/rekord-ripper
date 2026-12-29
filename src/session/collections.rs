@@ -215,6 +215,7 @@ mod tests {
         TrackRow::from_db(RowInput {
             id: id.into(),
             title: Some(title.into()),
+            mix_name: None,
             artist: Some("Artist".into()),
             bpm: Some(12000),
             length: Some(200),
