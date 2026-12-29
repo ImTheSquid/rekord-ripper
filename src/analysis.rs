@@ -508,14 +508,19 @@ pub fn save_track_cues_with_backup(
         .filter_map(|c| Some(((c.kind.unwrap_or(0), c.in_msec?), c)))
         .collect();
 
-    // Normalize: deduplicate hot cue slots 1..=8 (keep last) and identical memory cues.
+    // Normalize: deduplicate hot cue slots (Rekordbox Kind 1..=3 = A..C,
+    // 5..=9 = D..H; Kind 4 is skipped by Rekordbox) and identical memory cues.
     let mut hot_by_slot: std::collections::BTreeMap<i64, EditableCue> =
         std::collections::BTreeMap::new();
     let mut memory: Vec<EditableCue> = Vec::new();
     for c in cues {
+        let valid_kind = matches!(c.kind, 0 | 1..=3 | 5..=9);
+        if !valid_kind {
+            continue;
+        }
         let in_ms = c.in_msec.max(0);
         let clean = EditableCue {
-            kind: c.kind.clamp(0, 8),
+            kind: c.kind,
             in_msec: in_ms,
             out_msec: c.out_msec.filter(|&e| e > in_ms),
             color: c.color.filter(|&col| col >= 0),

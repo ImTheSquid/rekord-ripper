@@ -1020,7 +1020,9 @@ final class SessionModel {
     }
 
     func hotCue(slot: Int64) -> EditableCue? {
-        deckWorkingCues.first { $0.kind == slot }
+        let kind = CueMark.hotCueKind(forSlot: slot)
+        guard kind != 0 else { return nil }
+        return deckWorkingCues.first { $0.kind == kind }
     }
 
     var memoryCues: [EditableCue] {
@@ -1037,19 +1039,21 @@ final class SessionModel {
     }
 
     func setHotCue(slot: Int64, atMs: Int64? = nil) {
-        guard !deck.trackId.isEmpty, slot >= 1 && slot <= 8 else { return }
+        let kind = CueMark.hotCueKind(forSlot: slot)
+        guard !deck.trackId.isEmpty, kind != 0 else { return }
         let ms = atMs ?? quantizedPlayheadMs()
         pushDeckUndo()
-        deckWorkingCues.removeAll { $0.kind == slot }
-        deckWorkingCues.append(EditableCue(kind: slot, inMsec: ms, outMsec: nil, color: nil, comment: nil))
+        deckWorkingCues.removeAll { $0.kind == kind }
+        deckWorkingCues.append(EditableCue(kind: kind, inMsec: ms, outMsec: nil, color: nil, comment: nil))
         deckWorkingCues.sort { ($0.inMsec, $0.kind) < ($1.inMsec, $1.kind) }
         markDeckEdited(grid: false, cues: true)
     }
 
     func deleteHotCue(slot: Int64) {
-        guard deckWorkingCues.contains(where: { $0.kind == slot }) else { return }
+        let kind = CueMark.hotCueKind(forSlot: slot)
+        guard kind != 0, deckWorkingCues.contains(where: { $0.kind == kind }) else { return }
         pushDeckUndo()
-        deckWorkingCues.removeAll { $0.kind == slot }
+        deckWorkingCues.removeAll { $0.kind == kind }
         markDeckEdited(grid: false, cues: true)
     }
 

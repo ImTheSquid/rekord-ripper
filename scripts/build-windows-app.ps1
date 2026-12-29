@@ -54,6 +54,7 @@ if (Test-Path $Notices) {
 Write-Host "==> Staged self-contained bundle at $Stage"
 
 if ($PackVelopack) {
+    if (Test-Path $Releases) { Remove-Item -Recurse -Force $Releases }
     New-Item -ItemType Directory -Force -Path $Releases | Out-Null
     Write-Host "==> Packing Velopack release v$Version ($Target)"
     $vpkArgs = @(

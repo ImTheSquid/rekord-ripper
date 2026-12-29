@@ -310,9 +310,28 @@ struct CueMark: Equatable {
         kind = v.kind()
     }
 
-    var hot: Bool { kind != 0 }
+    var hot: Bool { Self.hotCueSlot(forKind: kind) != nil }
 
-    /// Exact Rekordbox 7 "Colorful" palette for Hot Cues A–H (slots 1..=8),
+    /// Map 1-based hot cue slot (1..=8 → A..H) to Rekordbox `djmdCue.Kind`
+    /// (1..=3 = A..C, 5..=9 = D..H; Rekordbox skips Kind 4).
+    static func hotCueKind(forSlot slot: Int64) -> Int64 {
+        switch slot {
+        case 1...3: return slot
+        case 4...8: return slot + 1
+        default: return 0
+        }
+    }
+
+    /// Map Rekordbox `djmdCue.Kind` (1..=3, 5..=9) back to 1-based hot cue slot (1..=8 → A..H).
+    static func hotCueSlot(forKind kind: Int64) -> Int64? {
+        switch kind {
+        case 1...3: return kind
+        case 5...9: return kind - 1
+        default: return nil
+        }
+    }
+
+    /// Exact Rekordbox 7 "Colorful" palette for Hot Cues A–H (`djmdCue.Kind` 1..3, 5..9),
     /// classic red for Memory Cues (`kind == 0`), and orange for Loops.
     static func rekordboxColor(kind: Int64, isLoop: Bool = false) -> Color {
         if isLoop { return Color(red: 1.0, green: 0.58, blue: 0.12) }
@@ -320,11 +339,11 @@ struct CueMark: Equatable {
         case 1: return Color(red: 235 / 255, green: 75 / 255, blue: 113 / 255)  // A #EB4B71
         case 2: return Color(red: 98 / 255, green: 170 / 255, blue: 215 / 255)  // B #62AAD7
         case 3: return Color(red: 140 / 255, green: 191 / 255, blue: 82 / 255)  // C #8CBF52
-        case 4: return Color(red: 162 / 255, green: 116 / 255, blue: 247 / 255) // D #A274F7
-        case 5: return Color(red: 104 / 255, green: 207 / 255, blue: 120 / 255) // E #68CF78
-        case 6: return Color(red: 209 / 255, green: 107 / 255, blue: 50 / 255)  // F #D16B32
-        case 7: return Color(red: 58 / 255, green: 89 / 255, blue: 246 / 255)   // G #3A59F6
-        case 8: return Color(red: 192 / 255, green: 176 / 255, blue: 57 / 255)  // H #C0B039
+        case 5: return Color(red: 162 / 255, green: 116 / 255, blue: 247 / 255) // D #A274F7
+        case 6: return Color(red: 104 / 255, green: 207 / 255, blue: 120 / 255) // E #68CF78
+        case 7: return Color(red: 209 / 255, green: 107 / 255, blue: 50 / 255)  // F #D16B32
+        case 8: return Color(red: 58 / 255, green: 89 / 255, blue: 246 / 255)   // G #3A59F6
+        case 9: return Color(red: 192 / 255, green: 176 / 255, blue: 57 / 255)  // H #C0B039
         default: return Color(red: 1.0, green: 0.24, blue: 0.20)                // Memory cue red
         }
     }
@@ -333,7 +352,7 @@ struct CueMark: Equatable {
     static func rekordboxForeground(kind: Int64, isLoop: Bool = false) -> Color {
         if isLoop { return .black.opacity(0.88) }
         switch kind {
-        case 1, 2, 3, 4, 5, 6, 8: return .black.opacity(0.88)
+        case 1, 2, 3, 5, 6, 7, 9: return .black.opacity(0.88)
         default: return .white
         }
     }
@@ -718,7 +737,7 @@ struct AnalyzeReview: Identifiable, Equatable {
 }
 
 struct EditableCue: Codable, Equatable, Identifiable, Sendable {
-    /// `0` = Memory Cue, `1..=8` = Hot Cue A..H.
+    /// Rekordbox `djmdCue.Kind`: `0` = Memory Cue, `1..=3` = A..C, `5..=9` = D..H (4 is skipped).
     var kind: Int64
     var inMsec: Int64
     var outMsec: Int64?
@@ -726,13 +745,13 @@ struct EditableCue: Codable, Equatable, Identifiable, Sendable {
     var comment: String?
 
     var id: String { "\(kind)-\(inMsec)-\(outMsec ?? -1)" }
-    var isHot: Bool { kind >= 1 && kind <= 8 }
+    var isHot: Bool { CueMark.hotCueSlot(forKind: kind) != nil }
     var timeSec: Double { Double(inMsec) / 1000.0 }
     var isLoop: Bool { (outMsec ?? -1) > inMsec }
 
     var slotLetter: String? {
-        guard kind >= 1 && kind <= 8 else { return nil }
-        return String(UnicodeScalar(UInt8(64 + kind)))
+        guard let slot = CueMark.hotCueSlot(forKind: kind) else { return nil }
+        return String(UnicodeScalar(UInt8(64 + slot)))
     }
 
     var asCueMark: CueMark {

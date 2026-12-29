@@ -1336,10 +1336,11 @@ final class MetalWaveformNSView: NSView, CALayerDelegate {
             return
         }
         let gpu = cues.map {
-            CueGPU(
+            let shaderKind = UInt32(CueMark.hotCueSlot(forKind: $0.kind) ?? 0)
+            return CueGPU(
                 startSec: Float(Double($0.ms) / 1000.0),
                 endSec: $0.endMs.map { Float(Double($0) / 1000.0) } ?? -1.0,
-                kind: UInt32(max(0, $0.kind))
+                kind: shaderKind
             )
         }
         let buf = device.makeBuffer(
