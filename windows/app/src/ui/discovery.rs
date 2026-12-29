@@ -40,8 +40,19 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
 
     let mut top_items: Vec<View> = Vec::new();
 
-    // Header bar: Tabs + Mode toggle + Actions
-    let tab_btn = |tab: DiscoveryTab, label: &str| {
+    let count_group = |name: &str| -> usize {
+        d.rows
+            .iter()
+            .filter(|r| {
+                r.get("group")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|g| g.eq_ignore_ascii_case(name))
+            })
+            .count()
+    };
+
+    // Header bar: Tabs + Mode toggle + Sync + Actions
+    let tab_btn = |tab: DiscoveryTab, label: String| {
         let active = state.discovery_tab == tab;
         let s = sender.clone();
         ToggleButton::new()
@@ -54,37 +65,55 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
 
     let s_live = sender.clone();
     let s_add = sender.clone();
+    let s_sync = sender.clone();
     let s_act = sender.clone();
+
+    let has_sc = d
+        .settings
+        .soundcloud
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || d.settings
+            .soundcloud_playlist
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
 
     let actions_menu = Menu::new(
         [
-            MenuItem::item("refresh", "Refresh Discovery"),
-            MenuItem::item("sync_lib", "Sync Library Status"),
+            MenuItem::item("sync_recent", "Sync SoundCloud (Recent)"),
+            MenuItem::item("sync_older", "Sync Older SoundCloud Likes"),
+            MenuItem::item("sync_all", "Sync All SoundCloud Likes"),
             MenuItem::separator("d_s1"),
-            MenuItem::item("acquire", "Acquire Wanted Tracks…"),
-            MenuItem::item("file_all", "File Downloaded Tracks"),
-            MenuItem::item("scan_archives", "Scan ZIP Archives"),
+            MenuItem::item(
+                "toggle_pause",
+                if d.paused {
+                    "Resume Discovery Downloads"
+                } else {
+                    "Pause Discovery Downloads"
+                },
+            ),
             MenuItem::separator("d_s2"),
             MenuItem::item("open_cart", "Open Bandcamp Cart in Browser"),
         ],
         move |k: Key| match k.as_str() {
-            Some("refresh") => {
-                let _ = s_act.send(AppMessage::DiscoveryCommand(r#"{"cmd":"refresh"}"#.into()));
-            }
-            Some("sync_lib") => {
+            Some("sync_recent") => {
                 let _ = s_act.send(AppMessage::DiscoveryCommand(
-                    r#"{"cmd":"sync_library"}"#.into(),
+                    r#"{"action":"sync","older":false}"#.into(),
                 ));
             }
-            Some("acquire") => {
-                let _ = s_act.send(AppMessage::DiscoveryCommand(r#"{"cmd":"acquire"}"#.into()));
-            }
-            Some("file_all") => {
-                let _ = s_act.send(AppMessage::DiscoveryCommand(r#"{"cmd":"file"}"#.into()));
-            }
-            Some("scan_archives") => {
+            Some("sync_older") => {
                 let _ = s_act.send(AppMessage::DiscoveryCommand(
-                    r#"{"cmd":"scan_archives"}"#.into(),
+                    r#"{"action":"sync","older":true}"#.into(),
+                ));
+            }
+            Some("sync_all") => {
+                let _ = s_act.send(AppMessage::DiscoveryCommand(
+                    r#"{"action":"sync_all"}"#.into(),
+                ));
+            }
+            Some("toggle_pause") => {
+                let _ = s_act.send(AppMessage::DiscoveryCommand(
+                    r#"{"action":"pause"}"#.into(),
                 ));
             }
             Some("open_cart") => {
@@ -92,6 +121,47 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             }
             _ => {}
         },
+    );
+
+    let tab_label = |base: &str, n: usize| {
+        if n > 0 {
+            format!("{base} ({n})")
+        } else {
+            base.to_owned()
+        }
+    };
+
+    let mut header_right: Vec<View> = Vec::new();
+    if has_sc {
+        header_right.push(
+            Button::new()
+                .content(if d.syncing { "Syncing…" } else { "Sync SoundCloud" })
+                .is_enabled(!d.syncing)
+                .on_click(move || {
+                    let _ = s_sync.send(AppMessage::DiscoveryCommand(
+                        r#"{"action":"sync","older":false}"#.into(),
+                    ));
+                })
+                .into(),
+        );
+    }
+    header_right.push(
+        Button::new()
+            .content("+ Add Links…")
+            .on_click(move || {
+                let _ = s_add.send(AppMessage::DiscoveryOpenAddLinks);
+            })
+            .into(),
+    );
+    header_right.push(DropDownButton::new().content("Actions").menu(actions_menu).into());
+    header_right.push(
+        ToggleButton::new()
+            .content(if d.live { "● Live" } else { "Preview" })
+            .is_checked(Some(d.live))
+            .on_is_checked_changed(move |_| {
+                let _ = s_live.send(AppMessage::DiscoveryToggleLive);
+            })
+            .into(),
     );
 
     top_items.push(
@@ -109,31 +179,115 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                             .spacing(6.0)
                             .grid_column(0)
                             .children((
-                                tab_btn(DiscoveryTab::Wanted, "Wanted"),
-                                tab_btn(DiscoveryTab::Downloaded, "Downloaded"),
-                                tab_btn(DiscoveryTab::Filed, "Filed"),
-                                tab_btn(DiscoveryTab::Excluded, "Excluded"),
+                                tab_btn(
+                                    DiscoveryTab::Wanted,
+                                    tab_label("Wanted", count_group("Wanted")),
+                                ),
+                                tab_btn(
+                                    DiscoveryTab::Downloaded,
+                                    tab_label("Downloaded", count_group("Downloaded")),
+                                ),
+                                tab_btn(
+                                    DiscoveryTab::Filed,
+                                    tab_label("Filed", count_group("Filed")),
+                                ),
+                                tab_btn(
+                                    DiscoveryTab::Excluded,
+                                    tab_label("Excluded", count_group("Excluded")),
+                                ),
                             )),
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(6.0)
                             .grid_column(1)
-                            .children((
-                                Button::new().content("+ Add Music Links…").on_click(move || {
-                                    let _ = s_add.send(AppMessage::DiscoveryOpenAddLinks);
-                                }),
-                                DropDownButton::new().content("Actions").menu(actions_menu),
-                                ToggleButton::new()
-                                    .content(if d.live { "● Live" } else { "Preview" })
-                                    .is_checked(Some(d.live))
-                                    .on_is_checked_changed(move |_| {
-                                        let _ = s_live.send(AppMessage::DiscoveryToggleLive);
-                                    }),
-                            )),
+                            .children(header_right),
                     )),
             )
             .into(),
     );
+
+    // Live SoundCloud sync / metadata progress banner
+    let loading_count = d.loading_row_count();
+    if d.syncing || loading_count > 0 {
+        let headline = if d.syncing {
+            format!("Syncing {}…", d.sync_source_label())
+        } else {
+            format!(
+                "Loading metadata for {} {}…",
+                loading_count,
+                if loading_count == 1 { "track" } else { "tracks" }
+            )
+        };
+        let sub = if d.syncing && loading_count > 0 {
+            format!(
+                "Fetching SoundCloud feed via yt-dlp · loading metadata for {loading_count} track(s) · {} total in Discovery",
+                d.rows.len()
+            )
+        } else if d.syncing {
+            let mut parts = vec!["Fetching SoundCloud feed via yt-dlp (this can take a moment for large libraries)".to_owned()];
+            if !d.rows.is_empty() {
+                parts.push(format!("{} tracked so far", d.rows.len()));
+            }
+            parts.join(" · ")
+        } else {
+            format!("Resolving artist/title and matching against your library ({} total)", d.rows.len())
+        };
+        top_items.push(
+            Border::new()
+                .margin(Thickness::xy(10.0, 6.0))
+                .padding(Thickness::uniform(10.0))
+                .corner_radius(6.0)
+                .background(Brush::Solid(BG_ELEVATED))
+                .border_brush(Brush::Solid(ACCENT_BLUE))
+                .border_thickness(Thickness::uniform(1.0))
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Vertical)
+                        .spacing(4.0)
+                        .children((
+                            TextBlock::new().text(headline).font_size(13.0),
+                            TextBlock::new()
+                                .text(sub)
+                                .font_size(11.5)
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .text_wrapping(TextWrapping::Wrap),
+                            ProgressBar::new().is_indeterminate(true),
+                        )),
+                )
+                .into(),
+        );
+    }
+
+    // Persistent status strip (last SoundCloud sync summary, downloads mode, library watch status)
+    {
+        let mut status_parts: Vec<String> = Vec::new();
+        if !d.status.trim().is_empty() {
+            status_parts.push(d.status.trim().to_owned());
+        }
+        if !d.downloads.trim().is_empty() {
+            status_parts.push(d.downloads.trim().to_owned());
+        }
+        if !d.library_status.trim().is_empty() {
+            status_parts.push(d.library_status.trim().to_owned());
+        }
+        if !status_parts.is_empty() {
+            top_items.push(
+                Border::new()
+                    .padding(Thickness::xy(12.0, 5.0))
+                    .background(Brush::Solid(BG_SURFACE))
+                    .border_brush(Brush::Solid(BORDER_SUBTLE))
+                    .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+                    .content(
+                        TextBlock::new()
+                            .text(status_parts.join("  ·  "))
+                            .font_size(11.5)
+                            .foreground(Brush::Solid(TEXT_MUTED))
+                            .text_wrapping(TextWrapping::Wrap),
+                    )
+                    .into(),
+            );
+        }
+    }
 
     if let Some(ref err) = d.error {
         top_items.push(callout(&err.message, TONE_BAD));
@@ -188,8 +342,8 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         );
     }
 
-    // Acquisition Batch Review card (when `batch` is present)
-    if let Some(ref batch) = d.batch {
+    // Acquisition Batch Review card (when `plan` or `batch` is present)
+    if let Some(ref batch) = d.plan.as_ref().or(d.batch.as_ref()) {
         top_items.push(build_batch_review_panel(batch, sender.clone()));
     }
 
@@ -202,13 +356,19 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
     if !d.archives.is_empty() {
         let mut a_rows: Vec<View> = vec![section_header(format!("ZIP Archives ({})", d.archives.len()))];
         for arch in d.archives.iter().take(6) {
-            let name = arch.get("name").and_then(|v| v.as_str()).unwrap_or("archive.zip");
-            let id = arch
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(name)
+            let path = arch
+                .as_str()
+                .or_else(|| arch.get("path").and_then(|v| v.as_str()))
+                .or_else(|| arch.get("name").and_then(|v| v.as_str()))
+                .unwrap_or("archive.zip")
                 .to_owned();
-            let id_v = id.clone();
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&path)
+                .to_owned();
+            let path_k = path.clone();
+            let path_v = path.clone();
             let s_keep = sender.clone();
             let s_ver = sender.clone();
             a_rows.push(
@@ -227,12 +387,12 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                             .children((
                                 Button::new().content("Keep ZIP").on_click(move || {
                                     let _ = s_keep.send(AppMessage::DiscoveryCommand(
-                                        serde_json::json!({"cmd":"keep_archive","id":id}).to_string(),
+                                        serde_json::json!({"action":"review_archive","path":path_k,"keep":true}).to_string(),
                                     ));
                                 }),
                                 Button::new().content("Verify for Cleanup").on_click(move || {
                                     let _ = s_ver.send(AppMessage::DiscoveryCommand(
-                                        serde_json::json!({"cmd":"verify_archive","id":id_v})
+                                        serde_json::json!({"action":"review_archive","path":path_v,"keep":false})
                                             .to_string(),
                                     ));
                                 }),
@@ -257,22 +417,28 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         );
     }
 
-    // Rows list filtered by active tab & search query
-    let tab_str = match state.discovery_tab {
-        DiscoveryTab::Wanted => "wanted",
-        DiscoveryTab::Downloaded => "downloaded",
-        DiscoveryTab::Filed => "filed",
-        DiscoveryTab::Excluded => "excluded",
+    // Rows list filtered by active tab (`group`) & search query
+    let tab_group = match state.discovery_tab {
+        DiscoveryTab::Wanted => "Wanted",
+        DiscoveryTab::Downloaded => "Downloaded",
+        DiscoveryTab::Filed => "Filed",
+        DiscoveryTab::Excluded => "Excluded",
     };
     let q = state.discovery_query.to_lowercase();
     let mut list_rows: Vec<View> = Vec::new();
     for (idx, row) in d.rows.iter().enumerate() {
-        let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        if status != tab_str {
+        let group = row
+            .get("group")
+            .and_then(|v| v.as_str())
+            .or_else(|| row.get("status").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        if !group.eq_ignore_ascii_case(tab_group) {
             continue;
         }
+        let status = row.get("status").and_then(|v| v.as_str()).unwrap_or(group);
+        let loading = row.get("loading").and_then(|v| v.as_bool()).unwrap_or(false);
         let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("(untitled)");
-        let artist = row.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+        let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
         let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
         let key = row
             .get("key")
@@ -281,7 +447,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             .to_owned();
         if !q.is_empty()
             && !title.to_lowercase().contains(&q)
-            && !artist.to_lowercase().contains(&q)
+            && !detail.to_lowercase().contains(&q)
             && !source.to_lowercase().contains(&q)
         {
             continue;
@@ -289,6 +455,13 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         let is_sel = state.discovery_selected_key.as_deref() == Some(key.as_str());
         let s_sel = sender.clone();
         let key_sel = key.clone();
+        let pill_color = if loading {
+            TONE_WARN
+        } else if status.eq_ignore_ascii_case("Filed") || status.eq_ignore_ascii_case("Downloaded") {
+            TONE_GOOD
+        } else {
+            ACCENT_BLUE
+        };
 
         list_rows.push(
             Border::new()
@@ -311,18 +484,23 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                             GridLength::Star(2.5),
                             GridLength::Star(1.6),
                             GridLength::Pixel(110.0),
-                            GridLength::Pixel(96.0),
+                            GridLength::Pixel(108.0),
                         ])
                         .column_spacing(8.0)
                         .children((
                             TextBlock::new()
                                 .text(title)
                                 .font_size(13.0)
+                                .foreground(if loading {
+                                    Brush::Solid(TEXT_MUTED)
+                                } else {
+                                    Brush::Solid(Color::rgb(235, 240, 248))
+                                })
                                 .text_trimming(TextTrimming::CharacterEllipsis)
                                 .grid_column(0),
                             TextBlock::new()
-                                .text(artist)
-                                .font_size(12.5)
+                                .text(detail)
+                                .font_size(12.0)
                                 .foreground(Brush::Solid(TEXT_MUTED))
                                 .text_trimming(TextTrimming::CharacterEllipsis)
                                 .grid_column(1),
@@ -330,10 +508,14 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                                 .text(source)
                                 .font_size(12.0)
                                 .foreground(Brush::Solid(TEXT_MUTED))
+                                .text_trimming(TextTrimming::CharacterEllipsis)
                                 .grid_column(2),
                             Border::new()
                                 .grid_column(3)
-                                .content(pill(status, ACCENT_BLUE)),
+                                .content(pill(
+                                    if loading { format!("{status}…") } else { status.to_owned() },
+                                    pill_color,
+                                )),
                         )),
                 )
                 .into(),
@@ -341,13 +523,22 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
     }
 
     if list_rows.is_empty() {
+        let empty_msg = if d.syncing {
+            format!(
+                "Syncing {}… tracks will appear here as soon as SoundCloud responds.",
+                d.sync_source_label()
+            )
+        } else {
+            format!("No {} tracks.", tab_group.to_lowercase())
+        };
         list_rows.push(
             Border::new()
                 .padding(Thickness::uniform(24.0))
                 .content(
                     TextBlock::new()
-                        .text(format!("No {tab_str} tracks."))
+                        .text(empty_msg)
                         .foreground(Brush::Solid(TEXT_MUTED))
+                        .text_wrapping(TextWrapping::Wrap)
                         .horizontal_alignment(HorizontalAlignment::Center),
                 )
                 .into(),
@@ -555,8 +746,10 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
             .and_then(|v| v.as_str())
             .unwrap_or("(untitled)")
             .to_owned();
-        let artist = row.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+        let group = row.get("group").and_then(|v| v.as_str()).unwrap_or("");
         let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+        let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
         let url = row.get("url").and_then(|v| v.as_str()).unwrap_or("").to_owned();
 
         let s_match = sender.clone();
@@ -578,13 +771,13 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                 })
                 .into(),
         ];
-        if status == "excluded" {
+        if group.eq_ignore_ascii_case("Excluded") {
             btns.push(
                 Button::new()
                     .content("Restore to Wanted")
                     .on_click(move || {
                         let _ = s_want.send(AppMessage::DiscoveryCommand(
-                            serde_json::json!({"cmd":"restore","key":key_w}).to_string(),
+                            serde_json::json!({"action":"exclude","key":key_w}).to_string(),
                         ));
                     })
                     .into(),
@@ -595,7 +788,7 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                     .content("Exclude")
                     .on_click(move || {
                         let _ = s_exc.send(AppMessage::DiscoveryCommand(
-                            serde_json::json!({"cmd":"exclude","key":key_e}).to_string(),
+                            serde_json::json!({"action":"exclude","key":key_e}).to_string(),
                         ));
                     })
                     .into(),
@@ -612,28 +805,49 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
             );
         }
 
+        let mut insp_items: Vec<View> = vec![
+            TextBlock::new()
+                .text(&title)
+                .font_size(15.0)
+                .text_wrapping(TextWrapping::Wrap)
+                .is_text_selection_enabled(true)
+                .into(),
+        ];
+        if !source.is_empty() {
+            insp_items.push(
+                TextBlock::new()
+                    .text(source)
+                    .font_size(12.0)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .into(),
+            );
+        }
+        if !detail.is_empty() {
+            insp_items.push(
+                TextBlock::new()
+                    .text(detail)
+                    .font_size(12.0)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
+        insp_items.push(pill(status, ACCENT_BLUE));
+        insp_items.push(
+            StackPanel::new()
+                .orientation(Orientation::Vertical)
+                .spacing(6.0)
+                .children(btns)
+                .into(),
+        );
+
         Border::new()
             .padding(Thickness::uniform(14.0))
             .content(
                 StackPanel::new()
                     .orientation(Orientation::Vertical)
                     .spacing(10.0)
-                    .children((
-                        TextBlock::new()
-                            .text(&title)
-                            .font_size(15.0)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .is_text_selection_enabled(true),
-                        TextBlock::new()
-                            .text(artist)
-                            .font_size(12.5)
-                            .foreground(Brush::Solid(TEXT_MUTED)),
-                        pill(status, ACCENT_BLUE),
-                        StackPanel::new()
-                            .orientation(Orientation::Vertical)
-                            .spacing(6.0)
-                            .children(btns),
-                    )),
+                    .children(insp_items),
             )
             .into()
     } else {

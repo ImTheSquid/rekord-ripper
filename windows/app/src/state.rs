@@ -445,21 +445,69 @@ pub struct DiscoverySettingsData {
 pub struct DiscoverySnapshot {
     pub configured: bool,
     pub live: bool,
+    pub paused: bool,
+    pub syncing: bool,
     pub status: String,
     pub downloads: String,
     pub library_status: String,
     pub library_error: Option<String>,
     pub settings_error: String,
     pub settings: DiscoverySettingsData,
+    pub soundcloud_playlist_title: Option<String>,
     pub cart_status: String,
     pub cart_busy: bool,
     pub cart_completed: u64,
     pub error: Option<DiscoveryError>,
     pub rows: Vec<serde_json::Value>,
+    pub jobs: Vec<serde_json::Value>,
     pub archives: Vec<serde_json::Value>,
     pub job: Option<serde_json::Value>,
+    pub plan: Option<serde_json::Value>,
     pub batch: Option<serde_json::Value>,
     pub cart_review: Option<serde_json::Value>,
+}
+
+impl DiscoverySnapshot {
+    pub fn soundcloud_playlist_label(&self) -> Option<String> {
+        if let Some(title) = self
+            .soundcloud_playlist_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(title.to_owned());
+        }
+        let raw = self.settings.soundcloud_playlist.as_deref()?;
+        let after_sets = raw.split("/sets/").nth(1)?;
+        let slug = after_sets
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .replace('-', " ");
+        let trimmed = slug.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    pub fn sync_source_label(&self) -> String {
+        let has_likes = self
+            .settings
+            .soundcloud
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        match (has_likes, self.soundcloud_playlist_label()) {
+            (true, Some(playlist)) => format!("SoundCloud Likes & “{playlist}”"),
+            (false, Some(playlist)) => format!("SoundCloud “{playlist}”"),
+            (true, None) => "SoundCloud Likes".into(),
+            (false, None) => "Discovery sources".into(),
+        }
+    }
+
+    pub fn loading_row_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.get("loading").and_then(|v| v.as_bool()) == Some(true))
+            .count()
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -974,6 +1022,8 @@ impl AppState {
             )
             || matches!(self.cover_status.kind.as_str(), "searching" | "applying")
             || self.discovery.cart_busy
+            || self.discovery.syncing
+            || self.discovery.loading_row_count() > 0
     }
 
     pub fn has_attention(&self) -> bool {
@@ -991,7 +1041,11 @@ impl AppState {
         self.discovery
             .rows
             .iter()
-            .filter(|r| r.get("status").and_then(|v| v.as_str()) == Some("wanted"))
+            .filter(|r| {
+                r.get("group")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|g| g.eq_ignore_ascii_case("Wanted"))
+            })
             .count()
     }
 

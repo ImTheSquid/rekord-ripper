@@ -1648,8 +1648,8 @@ impl Component for RekordRipperApp {
                         let clean = text.trim();
                         if !clean.is_empty() {
                             let cmd = serde_json::json!({
-                                "cmd": "add_links",
-                                "text": clean,
+                                "action": "add",
+                                "links": clean,
                             })
                             .to_string();
                             self.core.send(CoreCommand::DiscoveryCommand(cmd));

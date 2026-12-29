@@ -51,6 +51,25 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                     .into(),
             );
         }
+        let sc_loading = state.discovery.loading_row_count();
+        if state.discovery.syncing || sc_loading > 0 {
+            let msg = if state.discovery.syncing {
+                format!("Syncing {}…", state.discovery.sync_source_label())
+            } else {
+                format!(
+                    "Loading metadata for {sc_loading} {}…",
+                    if sc_loading == 1 { "track" } else { "tracks" }
+                )
+            };
+            d_items.push(
+                TextBlock::new()
+                    .text(msg)
+                    .font_size(12.0)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+            d_items.push(ProgressBar::new().is_indeterminate(true).into());
+        }
         if let Some(ref err) = state.discovery.error {
             d_items.push(
                 TextBlock::new()
@@ -66,6 +85,16 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                 TextBlock::new()
                     .text(&state.discovery.status)
                     .font_size(12.0)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
+        if !state.discovery.library_status.is_empty() {
+            d_items.push(
+                TextBlock::new()
+                    .text(&state.discovery.library_status)
+                    .font_size(11.5)
                     .foreground(Brush::Solid(TEXT_MUTED))
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
