@@ -188,8 +188,16 @@ fn playlist_row(
             "new_in",
             format!("New Playlist in \"{}\"…", node.name),
         ));
-        items.push(MenuItem::separator("p_sep0"));
     }
+    items.push(MenuItem::item(
+        "rename",
+        if node.folder {
+            "Rename Folder…"
+        } else {
+            "Rename Playlist…"
+        },
+    ));
+    items.push(MenuItem::separator("p_sep0"));
     items.push(if can_up {
         MenuItem::item("up", "Move Up")
     } else {
@@ -246,6 +254,13 @@ fn playlist_row(
                 let _ = s_ctx.send(AppMessage::PromptNewPlaylist {
                     parent_id: Some(id_ctx.clone()),
                     parent_name: Some(name_ctx.clone()),
+                });
+            }
+            "rename" => {
+                let _ = s_ctx.send(AppMessage::PromptRenamePlaylist {
+                    id: id_ctx.clone(),
+                    current_name: name_ctx.clone(),
+                    is_folder,
                 });
             }
             "up" => {

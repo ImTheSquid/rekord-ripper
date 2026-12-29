@@ -62,6 +62,7 @@ pub enum CoreCommand {
 
     // Playlists & library mutations
     CreatePlaylist { name: String, parent: Option<String> },
+    RenamePlaylist { id: String, name: String },
     DeletePlaylist(String),
     MovePlaylist { playlist: String, parent: Option<String>, before: Option<String> },
     AddToPlaylist { playlist: String, tracks: Vec<String>, before: Option<String> },
@@ -386,6 +387,9 @@ fn worker_main(
                         }
                         CoreCommand::CreatePlaylist { name, parent } => {
                             let _ = session.create_playlist(&name, parent);
+                        }
+                        CoreCommand::RenamePlaylist { id, name } => {
+                            let _ = session.rename_playlist(&id, &name);
                         }
                         CoreCommand::DeletePlaylist(id) => {
                             let _ = session.delete_playlist(&id);

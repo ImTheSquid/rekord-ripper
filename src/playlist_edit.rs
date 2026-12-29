@@ -72,6 +72,11 @@ pub enum Edit {
         parent: Option<String>,
         before: Option<String>,
     },
+    /// Rename a playlist or folder in place.
+    RenamePlaylist {
+        playlist: String,
+        name: String,
+    },
 }
 
 impl Edit {
@@ -84,7 +89,8 @@ impl Edit {
             | Edit::Order { playlist, .. }
             | Edit::Delete { playlist, .. }
             | Edit::Discard { playlist, .. }
-            | Edit::MovePlaylist { playlist, .. } => Some(playlist),
+            | Edit::MovePlaylist { playlist, .. }
+            | Edit::RenamePlaylist { playlist, .. } => Some(playlist),
             Edit::Create { parent, .. } | Edit::Recreate { parent, .. } => parent.as_deref(),
         }
     }
@@ -148,6 +154,7 @@ enum Write {
     },
     Seq { id: String, seq: i64 },
     ParentAndSeq { id: String, parent: String, seq: i64 },
+    RenamePlaylist { id: String, name: String },
     DropPlaylist { id: String },
 }
 
@@ -254,6 +261,7 @@ pub fn plan(db: &MasterDb, edit: &Edit) -> Result<Plan> {
             parent,
             before,
         } => plan_move_playlist(db, playlist, parent.as_deref(), before.as_deref()),
+        Edit::RenamePlaylist { playlist, name } => plan_rename_playlist(db, playlist, name),
     }
 }
 
@@ -345,6 +353,14 @@ fn write(tx: &Transaction<'_>, w: &Write, usn: i64, now: &str) -> Result<()> {
                  rb_local_synced = 0, rb_local_usn = ?4, updated_at = ?5
              WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
             params![id, parent, seq, usn, now],
+        )?,
+        Write::RenamePlaylist { id, name } => tx.execute(
+            "UPDATE djmdPlaylist
+             SET Name = ?2,
+                 rb_data_status = CASE rb_data_status WHEN 256 THEN 257 ELSE rb_data_status END,
+                 rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
+             WHERE ID = ?1 AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)",
+            params![id, name, usn, now],
         )?,
         Write::DropPlaylist { id } => tx.execute(
             "UPDATE djmdPlaylist
@@ -895,6 +911,58 @@ fn plan_drop_playlist(db: &MasterDb, playlist: &str, uuid: Option<&str>, with_tr
         xml_failed: None,
         // rekordbox leaves a deleted playlist's node in place.
         xml: None,
+        writes,
+    })
+}
+
+/// Rename a playlist or folder in place.
+fn plan_rename_playlist(db: &MasterDb, playlist: &str, name: &str) -> Result<Plan> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("a playlist needs a name");
+    }
+    let Some(node) = live_node(db, playlist)? else {
+        bail!("playlist {playlist} is not in the library");
+    };
+    let kind = if node.attribute == Some(FOLDER) {
+        "folder"
+    } else {
+        "playlist"
+    };
+    let inverse = Edit::RenamePlaylist {
+        playlist: playlist.to_string(),
+        name: node.name.clone(),
+    };
+    if node.name == name {
+        return Ok(Plan {
+            summary: format!("{kind} is already named {name}"),
+            lines: Vec::new(),
+            inverse,
+            created: None,
+            xml_failed: None,
+            xml: None,
+            writes: Vec::new(),
+        });
+    }
+    let sibs = siblings(db, &node.parent)?;
+    if sibs
+        .iter()
+        .any(|(id, n, _)| id != playlist && n.eq_ignore_ascii_case(name))
+    {
+        bail!("a {kind} named {name} already exists here");
+    }
+    let writes = vec![Write::RenamePlaylist {
+        id: playlist.to_string(),
+        name: name.to_string(),
+    }];
+    let xml = touch(playlist, &writes);
+    Ok(Plan {
+        summary: format!("Renamed {kind} {} to {name}", node.name),
+        lines: Vec::new(),
+        inverse,
+        created: None,
+        xml_failed: None,
+        xml,
         writes,
     })
 }
@@ -1785,5 +1853,39 @@ mod tests {
         apply(&db, &into_f.inverse).unwrap();
         assert_eq!(before_names(ROOT), root_before);
         assert!(!before_names("f").contains(&p_a));
+    }
+
+    #[test]
+    fn rename_playlist_renames_checks_collisions_allows_case_change_and_undoes() {
+        let db = db();
+        let p_a = apply(&db, &Edit::Create { name: "Alpha".into(), parent: None })
+            .unwrap()
+            .created
+            .unwrap();
+        let _p_b = apply(&db, &Edit::Create { name: "Beta".into(), parent: None })
+            .unwrap()
+            .created
+            .unwrap();
+
+        // Reject empty name and sibling collision (case-insensitive).
+        assert!(apply(&db, &Edit::RenamePlaylist { playlist: p_a.clone(), name: "  ".into() }).is_err());
+        assert!(apply(&db, &Edit::RenamePlaylist { playlist: p_a.clone(), name: "beta".into() }).is_err());
+
+        // Case-only rename on the same playlist is allowed.
+        let cased = apply(&db, &Edit::RenamePlaylist { playlist: p_a.clone(), name: "ALPHA".into() }).unwrap();
+        assert!(!cased.is_noop());
+        assert_eq!(live_node(&db, &p_a).unwrap().unwrap().name, "ALPHA");
+
+        // Full rename + undo.
+        let renamed = apply(&db, &Edit::RenamePlaylist { playlist: p_a.clone(), name: "Gamma".into() }).unwrap();
+        assert_eq!(live_node(&db, &p_a).unwrap().unwrap().name, "Gamma");
+        assert!(renamed.summary.contains("Renamed playlist ALPHA to Gamma"));
+
+        apply(&db, &renamed.inverse).unwrap();
+        assert_eq!(live_node(&db, &p_a).unwrap().unwrap().name, "ALPHA");
+
+        // Same-name rename is a no-op.
+        let noop = apply(&db, &Edit::RenamePlaylist { playlist: p_a.clone(), name: "ALPHA".into() }).unwrap();
+        assert!(noop.is_noop());
     }
 }

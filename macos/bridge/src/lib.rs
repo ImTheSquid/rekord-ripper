@@ -180,6 +180,7 @@ mod ffi {
         // The new playlist's id, or empty when refused. An empty `parent` is
         // the top level.
         fn create_playlist(&mut self, name: &str, parent: &str) -> String;
+        fn rename_playlist(&mut self, playlist: &str, name: &str) -> bool;
         fn delete_playlist(&mut self, playlist: &str) -> bool;
         // Empty `parent` = top level; empty `before` = end of parent.
         fn move_playlist(&mut self, playlist: &str, parent: &str, before: &str) -> bool;
@@ -1103,6 +1104,10 @@ impl CoreSession {
         self.0
             .create_playlist(name, non_empty(parent).map(str::to_string))
             .unwrap_or_default()
+    }
+
+    fn rename_playlist(&mut self, playlist: &str, name: &str) -> bool {
+        self.0.rename_playlist(playlist, name)
     }
 
     fn delete_playlist(&mut self, playlist: &str) -> bool {

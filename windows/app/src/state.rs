@@ -387,6 +387,12 @@ pub enum ActiveDialog {
         parent_name: Option<String>,
         name: String,
     },
+    RenamePlaylist {
+        id: String,
+        original_name: String,
+        name: String,
+        is_folder: bool,
+    },
     DeletePlaylist {
         id: String,
         name: String,

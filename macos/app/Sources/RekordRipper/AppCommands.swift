@@ -149,6 +149,26 @@ func promptNewPlaylist(_ model: SessionModel, in folder: PlaylistNode?) {
 }
 
 @MainActor
+func promptRenamePlaylist(_ model: SessionModel, _ node: PlaylistNode) {
+    let kind = node.folder ? "Folder" : "Playlist"
+    let alert = NSAlert()
+    alert.messageText = "Rename \(kind)"
+    alert.informativeText = "Current name: “\(node.name)”"
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+    field.placeholderString = "\(kind) name"
+    field.stringValue = node.name
+    alert.accessoryView = field
+    alert.addButton(withTitle: "Rename")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = field
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !name.isEmpty && name != node.name {
+        model.renamePlaylist(node, to: name)
+    }
+}
+
+@MainActor
 func confirmDeletePlaylist(_ model: SessionModel, _ node: PlaylistNode) {
     let alert = NSAlert()
     alert.messageText = "Delete “\(node.name)”?"

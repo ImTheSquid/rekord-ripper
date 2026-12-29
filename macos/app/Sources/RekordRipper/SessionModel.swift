@@ -1718,6 +1718,11 @@ final class SessionModel {
         send { _ = $0.delete_playlist(id) }
     }
 
+    func renamePlaylist(_ node: PlaylistNode, to name: String) {
+        let id = node.id
+        send { _ = $0.rename_playlist(id, name) }
+    }
+
     func movePlaylist(_ id: String, parent: String?, before: String?) {
         let p = parent ?? ""
         let b = before ?? ""

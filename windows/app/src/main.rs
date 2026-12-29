@@ -723,6 +723,18 @@ impl Component for RekordRipperApp {
                     name: String::new(),
                 });
             }
+            AppMessage::PromptRenamePlaylist {
+                id,
+                current_name,
+                is_folder,
+            } => {
+                self.state.active_dialog = Some(ActiveDialog::RenamePlaylist {
+                    id,
+                    original_name: current_name.clone(),
+                    name: current_name,
+                    is_folder,
+                });
+            }
             AppMessage::PromptDeletePlaylist { id, name } => {
                 self.state.active_dialog = Some(ActiveDialog::DeletePlaylist { id, name });
             }
@@ -1561,6 +1573,7 @@ impl Component for RekordRipperApp {
                 if let Some(ref mut d) = self.state.active_dialog {
                     match d {
                         ActiveDialog::NewPlaylist { name, .. } => *name = txt,
+                        ActiveDialog::RenamePlaylist { name, .. } => *name = txt,
                         ActiveDialog::DefaultFilter { value, .. } => *value = txt,
                         ActiveDialog::AddMusicLinks { text } => *text = txt,
                         ActiveDialog::SetBandcampAmount { amount, .. } => *amount = txt,
@@ -1596,6 +1609,15 @@ impl Component for RekordRipperApp {
                             self.core.send(CoreCommand::CreatePlaylist {
                                 name: clean.to_owned(),
                                 parent: parent_id,
+                            });
+                        }
+                    }
+                    ActiveDialog::RenamePlaylist { id, name, .. } => {
+                        let clean = name.trim();
+                        if !clean.is_empty() {
+                            self.core.send(CoreCommand::RenamePlaylist {
+                                id,
+                                name: clean.to_owned(),
                             });
                         }
                     }

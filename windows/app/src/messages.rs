@@ -59,6 +59,11 @@ pub enum AppMessage {
         parent_id: Option<String>,
         parent_name: Option<String>,
     },
+    PromptRenamePlaylist {
+        id: String,
+        current_name: String,
+        is_folder: bool,
+    },
     PromptDeletePlaylist {
         id: String,
         name: String,

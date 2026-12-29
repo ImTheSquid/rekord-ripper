@@ -57,6 +57,39 @@ pub fn build_active_dialog(
                 )
                 .on_closed(on_closed)
         }
+        ActiveDialog::RenamePlaylist {
+            original_name,
+            name,
+            is_folder,
+            ..
+        } => {
+            let s_txt = sender.clone();
+            let kind = if *is_folder { "Folder" } else { "Playlist" };
+            ContentDialog::new()
+                .is_open(true)
+                .title(format!("Rename {kind}"))
+                .primary_button_text("Rename")
+                .close_button_text("Cancel")
+                .default_button(ContentDialogButton::Primary)
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Vertical)
+                        .spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(format!("Current name: \"{original_name}\""))
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .text_wrapping(TextWrapping::Wrap),
+                            TextBox::new()
+                                .placeholder_text(format!("{kind} name"))
+                                .text(name.as_str())
+                                .on_text_changed(move |t: std::rc::Rc<str>| {
+                                    let _ = s_txt.send(AppMessage::DialogTextChanged(t.to_string()));
+                                }),
+                        )),
+                )
+                .on_closed(on_closed)
+        }
         ActiveDialog::DeletePlaylist { name, .. } => ContentDialog::new()
             .is_open(true)
             .title(format!("Delete \"{name}\"?"))
