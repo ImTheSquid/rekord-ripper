@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AppCommands: Commands {
     let model: SessionModel
@@ -19,6 +20,8 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Playlist…") { promptNewPlaylist(model, in: nil) }
                 .keyboardShortcut("n", modifiers: .command)
+            Button("Import Local Files…") { promptImportLocalFiles(model, into: nil) }
+                .keyboardShortcut("o", modifiers: .command)
         }
 
         CommandGroup(after: .sidebar) {
@@ -79,6 +82,7 @@ struct AppCommands: Commands {
                     .disabled(!model.deckCanRedo)
             }
             Divider()
+            Button("Import Local Files…") { promptImportLocalFiles(model, into: nil) }
             Button("Import Downloads…") { model.importDownloads() }
             Button("Check Downloads") { model.checkDownloads() }
             Divider()
@@ -128,6 +132,23 @@ struct AppCommands: Commands {
         Terms match substrings. Numbers alone match a track ID.
         """
         alert.runModal()
+    }
+}
+
+/// Opens a multi-file audio picker and imports the chosen local tracks directly
+/// into the collection (and into `playlist` or the active editable playlist, if any).
+@MainActor
+func promptImportLocalFiles(_ model: SessionModel, into playlist: PlaylistNode?) {
+    let target = playlist ?? model.editablePlaylist
+    let panel = NSOpenPanel()
+    panel.title = target.map { "Import Local Audio Files into “\($0.name)”" } ?? "Import Local Audio Files"
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = true
+    let audioExts = ["flac", "wav", "aiff", "aif", "mp3", "m4a", "alac"]
+    panel.allowedContentTypes = audioExts.compactMap { UTType(filenameExtension: $0) } + [.audio]
+    if panel.runModal() == .OK, !panel.urls.isEmpty {
+        model.importLocalFiles(panel.urls, into: target?.id)
     }
 }
 

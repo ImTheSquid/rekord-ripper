@@ -884,6 +884,34 @@ impl Component for RekordRipperApp {
                         .send(CoreCommand::QueueLocalFile { src_id, path });
                 }
             }
+            AppMessage::PromptImportLocalFiles { playlist_id } => {
+                let target_playlist = playlist_id.or_else(|| {
+                    self.state.active_playlist_id().and_then(|pid| {
+                        self.state
+                            .playlists
+                            .iter()
+                            .find(|p| p.id == pid && !p.folder && !p.smart)
+                            .map(|p| p.id.clone())
+                    })
+                });
+                let title = match target_playlist.as_deref().and_then(|pid| {
+                    self.state.playlists.iter().find(|p| p.id == pid).map(|p| p.name.as_str())
+                }) {
+                    Some(name) => format!("Import Local Audio Files into \"{name}\""),
+                    None => "Import Local Audio Files".to_string(),
+                };
+                if let Ok(paths) = os_win::pick_files(
+                    None,
+                    &title,
+                    &[("Audio Files", "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac")],
+                ) && !paths.is_empty()
+                {
+                    self.core.send(CoreCommand::ImportLocalFiles {
+                        paths,
+                        playlist_id: target_playlist,
+                    });
+                }
+            }
             AppMessage::StartImport => self.core.send(CoreCommand::StartImport),
             AppMessage::StartApply => self.core.send(CoreCommand::StartApply),
             AppMessage::RetryEntry(id) => self.core.send(CoreCommand::RetryEntry(id)),
@@ -2224,6 +2252,12 @@ impl Component for RekordRipperApp {
                             let _ = s_kd.send(AppMessage::PromptNewPlaylist {
                                 parent_id: None,
                                 parent_name: None,
+                            });
+                            return true;
+                        }
+                        VirtualKey::O => {
+                            let _ = s_kd.send(AppMessage::PromptImportLocalFiles {
+                                playlist_id: None,
                             });
                             return true;
                         }

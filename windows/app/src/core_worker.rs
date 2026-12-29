@@ -84,6 +84,7 @@ pub enum CoreCommand {
     CancelFetch(ItemRef),
     OpenOffer { src_id: String, item_ref: ItemRef },
     QueueLocalFile { src_id: String, path: PathBuf },
+    ImportLocalFiles { paths: Vec<PathBuf>, playlist_id: Option<String> },
     StartImport,
     StartApply,
     RetryEntry(i64),
@@ -531,6 +532,9 @@ fn worker_main(
                         }
                         CoreCommand::QueueLocalFile { src_id, path } => {
                             let _ = session.queue_file(&src_id, &path);
+                        }
+                        CoreCommand::ImportLocalFiles { paths, playlist_id } => {
+                            session.import_local_files(paths, playlist_id);
                         }
                         CoreCommand::StartImport => session.start_import(),
                         CoreCommand::StartApply => session.start_apply(),

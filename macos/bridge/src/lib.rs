@@ -153,6 +153,7 @@ mod ffi {
         fn reload_queue(&mut self);
         fn queue_entries(&self) -> Vec<QueueEntryView>;
         fn start_import(&mut self);
+        fn import_local_files(&mut self, paths_json: &str, playlist_id: &str);
         fn start_apply(&mut self);
         fn retry_entry(&mut self, id: i64);
         fn forget_entry(&mut self, id: i64);
@@ -1003,6 +1004,16 @@ impl CoreSession {
 
     fn start_import(&mut self) {
         self.0.start_import();
+    }
+
+    fn import_local_files(&mut self, paths_json: &str, playlist_id: &str) {
+        let paths: Vec<std::path::PathBuf> = serde_json::from_str::<Vec<String>>(paths_json)
+            .unwrap_or_default()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        let pid = (!playlist_id.is_empty()).then(|| playlist_id.to_string());
+        self.0.import_local_files(paths, pid);
     }
 
     fn start_apply(&mut self) {

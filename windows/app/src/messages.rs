@@ -109,6 +109,9 @@ pub enum AppMessage {
         item_ref: ItemRef,
     },
     PickLocalFileForTrack(String),
+    PromptImportLocalFiles {
+        playlist_id: Option<String>,
+    },
     StartImport,
     StartApply,
     RetryEntry(i64),

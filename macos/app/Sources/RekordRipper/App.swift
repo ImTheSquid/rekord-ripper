@@ -351,6 +351,10 @@ private struct PlaylistRow: View {
             .contextMenu {
                 if node.folder {
                     Button("New Playlist in “\(node.name)”…") { promptNewPlaylist(model, in: node) }
+                } else if node.editable {
+                    Button("Import Local Files into “\(node.name)”…") {
+                        promptImportLocalFiles(model, into: node)
+                    }
                 }
                 Button(node.folder ? "Rename Folder…" : "Rename Playlist…") {
                     promptRenamePlaylist(model, node)

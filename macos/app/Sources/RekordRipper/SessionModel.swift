@@ -1531,6 +1531,16 @@ final class SessionModel {
         send { $0.start_import() }
     }
 
+    func importLocalFiles(_ urls: [URL], into playlistID: String? = nil) {
+        let paths = urls.filter(\.isFileURL).map(\.path)
+        guard !paths.isEmpty,
+              let data = try? JSONEncoder().encode(paths),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let targetPlaylist = playlistID ?? editablePlaylist?.id ?? ""
+        ask(.importRows)
+        send { $0.import_local_files(json, targetPlaylist) }
+    }
+
     func checkDownloads() {
         send { $0.start_apply() }
     }
@@ -1663,16 +1673,22 @@ final class SessionModel {
     }
 
     /// Tracks dropped on a sidebar playlist. Dragging one row of a selection
-    /// adds the whole selection, as Finder does.
+    /// adds the whole selection, as Finder does. Dropping audio files imports
+    /// them directly into the library and adds them to the playlist.
     func dropOnPlaylist(_ items: [TrackDrop], _ playlist: String) -> Bool {
         let dropped = items.compactMap { if case let .track(id) = $0 { id } else { nil } }
-        guard !dropped.isEmpty else {
-            say("Only library tracks can be added to a playlist.", .warn)
-            return false
+        if !dropped.isEmpty {
+            let ids = dropped.count == 1 && selection.contains(dropped[0]) ? selection : Set(dropped)
+            addToPlaylist(playlist, ids)
+            return true
         }
-        let ids = dropped.count == 1 && selection.contains(dropped[0]) ? selection : Set(dropped)
-        addToPlaylist(playlist, ids)
-        return true
+        let files = items.compactMap { if case let .file(url) = $0 { url } else { nil } }
+        if !files.isEmpty {
+            importLocalFiles(files, into: playlist)
+            return true
+        }
+        say("Only library tracks or local audio files can be added to a playlist.", .warn)
+        return false
     }
 
     func removeFromPlaylist(_ ids: Set<Track.ID>) {

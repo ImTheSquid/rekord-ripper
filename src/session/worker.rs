@@ -106,6 +106,12 @@ pub struct CoverDownloadPayload {
     pub failed: Vec<String>,
 }
 
+/// Probed standalone local audio files ready for `import::plan_insert`.
+pub struct FilesProbedPayload {
+    pub results: Vec<(PathBuf, Result<crate::audio::AudioInfo, String>)>,
+    pub playlist_id: Option<String>,
+}
+
 /// Work the UI can ask for.
 pub enum Job {
     /// One or many searches. A single search is a one-element `specs`, so bulk
@@ -121,6 +127,11 @@ pub enum Job {
         entry_id: i64,
         generation: u64,
         path: PathBuf,
+    },
+    /// Probe standalone local audio files to import directly into rekordbox.
+    ProbeFiles {
+        paths: Vec<PathBuf>,
+        playlist_id: Option<String>,
     },
     /// The fingerprint gate for one queued transfer.
     ///
@@ -159,7 +170,7 @@ impl Job {
     pub fn kind(&self) -> JobKind {
         match self {
             Self::Shop { .. } => JobKind::Search,
-            Self::Probe { .. } => JobKind::Probe,
+            Self::Probe { .. } | Self::ProbeFiles { .. } => JobKind::Probe,
             Self::Fingerprint { .. } => JobKind::Fingerprint,
             Self::CoverSearch { .. } | Self::CoverDownload { .. } => JobKind::Cover,
         }
@@ -283,6 +294,8 @@ pub enum Update {
     FetchNote(u64, String),
     /// `(entry_id, generation, result)`.
     Probed(Box<(i64, u64, Result<crate::audio::AudioInfo, String>)>),
+    /// Standalone local audio files probed for direct import.
+    FilesProbed(Box<FilesProbedPayload>),
     /// `(entry_id, generation, result)`.
     Fingerprinted(Box<(i64, u64, Result<crate::transfer::GateOutcome, String>)>),
     /// PhaseIt batch or model-download progress.
@@ -326,6 +339,7 @@ impl Update {
             Self::Finished(_)
                 | Self::Fetched(_)
                 | Self::Probed(_)
+                | Self::FilesProbed(_)
                 | Self::Fingerprinted(_)
                 | Self::ModelDownloaded(_)
                 | Self::DeckLoaded(_)
@@ -342,7 +356,7 @@ impl Update {
         match self {
             Self::Finished(_) => Some(JobKind::Search),
             Self::Fetched(_) => Some(JobKind::Fetch),
-            Self::Probed(_) => Some(JobKind::Probe),
+            Self::Probed(_) | Self::FilesProbed(_) => Some(JobKind::Probe),
             Self::Fingerprinted(_) => Some(JobKind::Fingerprint),
             Self::ModelDownloaded(_) | Self::DeckAnalyzed(_) | Self::BatchAnalyzed(_) => {
                 Some(JobKind::Analyze)
@@ -441,6 +455,26 @@ impl Worker {
                             }
                             let result = crate::audio::probe(&path).map_err(|e| e.to_string());
                             let msg = Update::Probed(Box::new((entry_id, generation, result)));
+                            if up_tx.send(msg).is_err() {
+                                return;
+                            }
+                        }
+                        Job::ProbeFiles { paths, playlist_id } => {
+                            if up_tx.send(Update::Started).is_err() {
+                                return;
+                            }
+                            let results = paths
+                                .into_iter()
+                                .map(|path| {
+                                    let res = crate::audio::probe(&path)
+                                        .map_err(|e| format!("{e:#}"));
+                                    (path, res)
+                                })
+                                .collect();
+                            let msg = Update::FilesProbed(Box::new(FilesProbedPayload {
+                                results,
+                                playlist_id,
+                            }));
                             if up_tx.send(msg).is_err() {
                                 return;
                             }

@@ -188,6 +188,11 @@ fn playlist_row(
             "new_in",
             format!("New Playlist in \"{}\"…", node.name),
         ));
+    } else if editable {
+        items.push(MenuItem::item(
+            "import_in",
+            format!("Import Local Files into \"{}\"…", node.name),
+        ));
     }
     items.push(MenuItem::item(
         "rename",
@@ -254,6 +259,11 @@ fn playlist_row(
                 let _ = s_ctx.send(AppMessage::PromptNewPlaylist {
                     parent_id: Some(id_ctx.clone()),
                     parent_name: Some(name_ctx.clone()),
+                });
+            }
+            "import_in" => {
+                let _ = s_ctx.send(AppMessage::PromptImportLocalFiles {
+                    playlist_id: Some(id_ctx.clone()),
                 });
             }
             "rename" => {

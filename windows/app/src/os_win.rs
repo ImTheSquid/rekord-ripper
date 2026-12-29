@@ -18,10 +18,10 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOS_FILEMUSTEXIST,
-    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
-    ILCreateFromPathW, ILFree, SHFILEOPSTRUCTW, SHFileOperationW, SHOpenFolderAndSelectItems,
-    SIGDN_FILESYSPATH, ShellExecuteW,
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOS_ALLOWMULTISELECT,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
+    IFileOpenDialog, ILCreateFromPathW, ILFree, SHFILEOPSTRUCTW, SHFileOperationW,
+    SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::PCWSTR;
@@ -143,6 +143,55 @@ pub fn pick_file(
     filters: &[(&str, &str)],
 ) -> Result<Option<PathBuf>> {
     pick_dialog(owner, title, false, filters)
+}
+
+/// Native Windows multi-file picker (`IFileOpenDialog` with `FOS_ALLOWMULTISELECT`).
+pub fn pick_files(
+    owner: Option<HWND>,
+    title: &str,
+    filters: &[(&str, &str)],
+) -> Result<Vec<PathBuf>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let title_w = to_wide_null(OsStr::new(title));
+        dialog.SetTitle(PCWSTR(title_w.as_ptr()))?;
+
+        let mut opts = dialog.GetOptions()?;
+        opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT;
+        dialog.SetOptions(opts)?;
+
+        let wide_filters: Vec<(Vec<u16>, Vec<u16>)> = filters
+            .iter()
+            .map(|(n, s)| (to_wide_null(OsStr::new(n)), to_wide_null(OsStr::new(s))))
+            .collect();
+        if !wide_filters.is_empty() {
+            let specs: Vec<COMDLG_FILTERSPEC> = wide_filters
+                .iter()
+                .map(|(n, s)| COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(n.as_ptr()),
+                    pszSpec: PCWSTR(s.as_ptr()),
+                })
+                .collect();
+            dialog.SetFileTypes(&specs)?;
+        }
+
+        if dialog.Show(owner).is_err() {
+            return Ok(Vec::new());
+        }
+        let items = dialog.GetResults()?;
+        let count = items.GetCount()?;
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let item = items.GetItemAt(i)?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path_str = pwstr.to_string().map_err(|e| anyhow!("{e}"))?;
+            CoTaskMemFree(Some(pwstr.0.cast()));
+            out.push(PathBuf::from(path_str));
+        }
+        Ok(out)
+    }
 }
 
 fn pick_dialog(
