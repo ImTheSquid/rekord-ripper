@@ -296,6 +296,9 @@ impl Session {
     /// takes real time, and spending it only to refuse with "edit your config
     /// file" is not an instruction anyone can act on from inside an app.
     pub fn start_import(&mut self) {
+        if !self.queue.any_in_flight() {
+            self.reload_queue();
+        }
         self.import(true);
     }
 
@@ -313,12 +316,21 @@ impl Session {
             return;
         }
 
-        // Which entries still need a row. Cheap DB lookups, so they stay here.
-        let needing: Vec<(i64, std::path::PathBuf)> = self
+        let awaiting: Vec<&Entry> = self
             .queue
             .entries
             .iter()
             .filter(|e| e.state == crate::pending::State::AwaitingImport)
+            .collect();
+
+        if awaiting.is_empty() {
+            self.status.info("No queued downloads awaiting import.");
+            return;
+        }
+
+        // Which entries still need a row. Cheap DB lookups, so they stay here.
+        let needing: Vec<(i64, std::path::PathBuf)> = awaiting
+            .iter()
             .filter(|e| declined || !matches!(self.queue.work_for(e.id), Some(EntryWork::Declined)))
             .filter(|e| {
                 crate::pending::find_imported_row(&self.db, &e.acquired_path)
@@ -330,8 +342,9 @@ impl Session {
             .collect();
 
         if needing.is_empty() {
-            self.status
-                .info("All queued downloads already have rekordbox rows.");
+            self.status.info(
+                "All queued downloads already have rekordbox rows — run Check Downloads.",
+            );
             return;
         }
 
