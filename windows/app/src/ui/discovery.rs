@@ -837,9 +837,11 @@ fn build_row_context_menu(
 /// Full-width embedded Acquisition Batch Review workspace (1:1 port of macOS `DiscoveryBatch`).
 fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage>) -> View {
     let d = &state.discovery;
-    let plan = d.plan.as_ref().filter(|p| {
+    let current_plan = d.plan.as_ref().filter(|p| {
         p.get("token").and_then(|v| v.as_str()) == Some(state.discovery_batch_token.as_str())
     });
+    let plan = current_plan.or(state.discovery_batch_last_plan.as_ref());
+    let updating = current_plan.is_none() && state.discovery_batch_last_plan.is_some();
     let review_err = d.review_error.as_ref().filter(|e| {
         e.get("token").and_then(|v| v.as_str()) == Some(state.discovery_batch_token.as_str())
     });
@@ -1150,7 +1152,7 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
             } else {
                 "Approve"
             };
-            let enabled = d.live && ready && !(adds_to_cart && d.cart_busy);
+            let enabled = !updating && d.live && ready && !(adds_to_cart && d.cart_busy);
             let s_app = sender.clone();
             Button::new()
                 .content(lbl)
@@ -1161,7 +1163,9 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
                 .into()
         };
 
-        let left_note = if !d.live {
+        let left_note = if updating {
+            "Updating selection…"
+        } else if !d.live {
             "Preview mode · switch to Live to approve downloads or add to cart"
         } else if adds_to_cart && d.cart_busy {
             "Bandcamp cart update in progress…"
@@ -1376,7 +1380,10 @@ fn build_batch_item_row(
 
     if editable {
         let expanded = state.discovery_batch_expanded_id == Some(id);
+        let searching_slsk = d.searching_soulseek_id == Some(id);
         let s_exp = sender.clone();
+        let s_slsk = sender.clone();
+        let t_slsk = title.clone();
         let mut toggle_row: Vec<View> = vec![
             Button::new()
                 .content(if expanded {
@@ -1387,6 +1394,21 @@ fn build_batch_item_row(
                 .padding(Thickness::xy(8.0, 3.0))
                 .on_click(move || {
                     let _ = s_exp.send(AppMessage::DiscoveryBatchToggleOffers(id));
+                })
+                .into(),
+            Button::new()
+                .content(if searching_slsk {
+                    "Searching Soulseek…"
+                } else {
+                    "Alternate Soulseek…"
+                })
+                .is_enabled(d.searching_soulseek_id.is_none())
+                .padding(Thickness::xy(8.0, 3.0))
+                .on_click(move || {
+                    let _ = s_slsk.send(AppMessage::DiscoveryOpenSoulseekSearch {
+                        id,
+                        title: t_slsk.clone(),
+                    });
                 })
                 .into(),
         ];
@@ -1889,7 +1911,10 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                 .get("offer_warning")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty());
+            let searching_slsk = d.searching_soulseek_id == Some(id);
             let s_ref = sender.clone();
+            let s_slsk = sender.clone();
+            let t_slsk = title.to_owned();
             sections.push(
                 Grid::new()
                     .columns([GridLength::Star(1.0), GridLength::Auto])
@@ -1897,16 +1922,37 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                         Border::new()
                             .grid_column(0)
                             .content(section_header("Offers & Albums")),
-                        Button::new()
-                            .content("Refresh")
-                            .padding(Thickness::xy(8.0, 2.0))
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(4.0)
                             .grid_column(1)
-                            .on_click(move || {
-                                let _ = s_ref.send(AppMessage::DiscoveryCommand(
-                                    serde_json::json!({"action":"refresh_offers","id":id})
-                                        .to_string(),
-                                ));
-                            }),
+                            .children((
+                                Button::new()
+                                    .content(if searching_slsk {
+                                        "Searching…"
+                                    } else {
+                                        "Alt Soulseek…"
+                                    })
+                                    .is_enabled(d.searching_soulseek_id.is_none())
+                                    .padding(Thickness::xy(8.0, 2.0))
+                                    .on_click(move || {
+                                        let _ = s_slsk.send(
+                                            AppMessage::DiscoveryOpenSoulseekSearch {
+                                                id,
+                                                title: t_slsk.clone(),
+                                            },
+                                        );
+                                    }),
+                                Button::new()
+                                    .content("Refresh")
+                                    .padding(Thickness::xy(8.0, 2.0))
+                                    .on_click(move || {
+                                        let _ = s_ref.send(AppMessage::DiscoveryCommand(
+                                            serde_json::json!({"action":"refresh_offers","id":id})
+                                                .to_string(),
+                                        ));
+                                    }),
+                            )),
                     ))
                     .into(),
             );

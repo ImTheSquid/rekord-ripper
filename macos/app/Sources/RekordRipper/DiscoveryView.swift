@@ -516,6 +516,7 @@ struct DiscoverySnapshot: Decodable {
     let live: Bool
     let paused: Bool
     let syncing: Bool
+    let searching_soulseek_id: Int64?
     let status: String
     let library_status: String
     let settings_error: String
@@ -1013,6 +1014,12 @@ struct DiscoveryReviewMenuContent: View {
                     model.send("edit", ["id": id, "title": $0])
                 }
             }
+            Button("Alternate Soulseek Search…") {
+                promptDiscoveryField(title: "Alternate Soulseek Search", placeholder: "e.g. Artist Song Name", initial: row.title) {
+                    model.send("search_soulseek", ["id": id, "query": $0])
+                }
+            }
+            .disabled(state.searching_soulseek_id != nil)
             Button("Match Local File…") {
                 model.openMatchPicker(for: row)
             }
@@ -1421,14 +1428,30 @@ private struct DiscoveryBatch: View {
                 }
             }
             if item.editable {
+                HStack(spacing: 8) {
+                    Button(model.state?.searching_soulseek_id == item.id
+                           ? "Searching Soulseek…"
+                           : "Alternate Soulseek…") {
+                        promptDiscoveryField(
+                            title: "Alternate Soulseek Search",
+                            placeholder: "e.g. Artist Song Name",
+                            initial: item.title
+                        ) {
+                            model.send("search_soulseek", ["id": item.id, "query": $0])
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(model.state?.searching_soulseek_id != nil)
+                    if (item.included || item.approved) && item.provider == "Bandcamp" {
+                        Button("Set Bandcamp Amount…") { amount = ""; amountTarget = item.id }
+                            .controlSize(.small)
+                    }
+                }
                 DisclosureGroup("Offers and Albums", isExpanded: Binding(
                     get: { expanded == item.id },
                     set: { if $0 { inspect(item.id) } else { expanded = nil } }
                 )) {
                     if let state = model.state, state.inspected == item.id {
-                        if (item.included || item.approved) && item.provider == "Bandcamp" {
-                            Button("Set Bandcamp Amount…") { amount = ""; amountTarget = item.id }
-                        }
                         if state.offers.isEmpty {
                             Text("No offers available").foregroundStyle(.secondary)
                         }

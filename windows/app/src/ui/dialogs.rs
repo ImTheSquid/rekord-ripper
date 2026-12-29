@@ -297,6 +297,33 @@ pub fn build_active_dialog(
                 )
                 .on_closed(on_closed)
         }
+        ActiveDialog::SearchSoulseek { title, query, .. } => {
+            let s_txt = sender.clone();
+            ContentDialog::new()
+                .is_open(true)
+                .title("Alternate Soulseek Search")
+                .primary_button_text("Search")
+                .close_button_text("Cancel")
+                .default_button(ContentDialogButton::Primary)
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Vertical)
+                        .spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(format!("Search Soulseek (slskd) for “{title}” using an alternate query (results merge into this track's offers):"))
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .text_wrapping(TextWrapping::Wrap),
+                            TextBox::new()
+                                .placeholder_text("e.g. Artist Song Name")
+                                .text(query.as_str())
+                                .on_text_changed(move |t: std::rc::Rc<str>| {
+                                    let _ = s_txt.send(AppMessage::DialogTextChanged(t.to_string()));
+                                }),
+                        )),
+                )
+                .on_closed(on_closed)
+        }
         ActiveDialog::SetBandcampAmount { title, amount, .. } => {
             let s_txt = sender.clone();
             ContentDialog::new()

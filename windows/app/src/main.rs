@@ -1484,7 +1484,7 @@ impl Component for RekordRipperApp {
                             arr.push(serde_json::json!({
                                 "content_id": t.content_id,
                                 "kind": "file",
-                                "path": file,
+                                "value": file,
                             }));
                         } else if let Some(&idx) = self.state.cover_selections.get(&t.content_id) {
                             if idx == -1 {
@@ -1496,7 +1496,7 @@ impl Component for RekordRipperApp {
                                 arr.push(serde_json::json!({
                                     "content_id": t.content_id,
                                     "kind": "url",
-                                    "url": cand.url,
+                                    "value": cand.url,
                                 }));
                             }
                         }
@@ -1628,6 +1628,13 @@ impl Component for RekordRipperApp {
             AppMessage::DiscoveryOpenEditTitle { id, title } => {
                 self.state.active_dialog = Some(ActiveDialog::EditDiscoveryTitle { id, title });
             }
+            AppMessage::DiscoveryOpenSoulseekSearch { id, title } => {
+                self.state.active_dialog = Some(ActiveDialog::SearchSoulseek {
+                    id,
+                    query: title.clone(),
+                    title,
+                });
+            }
             AppMessage::DiscoveryOpenMatchLocal {
                 id,
                 title,
@@ -1659,6 +1666,7 @@ impl Component for RekordRipperApp {
                 if !ids.is_empty() {
                     let token = next_batch_token();
                     self.state.discovery_batch_token = token.clone();
+                    self.state.discovery_batch_last_plan = None;
                     self.state.discovery_batch_expanded_id =
                         if ids.len() == 1 { Some(ids[0]) } else { None };
                     self.state.discovery_batch_ids = Some(ids.clone());
@@ -1720,10 +1728,12 @@ impl Component for RekordRipperApp {
                     self.core.send(CoreCommand::DiscoveryCommand(cmd));
                 }
                 self.state.discovery_batch_ids = None;
+                self.state.discovery_batch_last_plan = None;
                 self.state.discovery_batch_expanded_id = None;
             }
             AppMessage::DiscoveryBatchClose => {
                 self.state.discovery_batch_ids = None;
+                self.state.discovery_batch_last_plan = None;
                 self.state.discovery_batch_expanded_id = None;
             }
             AppMessage::DiscoverySelectOfferDirect { id, option } => {
@@ -1755,6 +1765,7 @@ impl Component for RekordRipperApp {
                         ActiveDialog::DefaultFilter { value, .. } => *value = txt,
                         ActiveDialog::AddMusicLinks { text } => *text = txt,
                         ActiveDialog::EditDiscoveryTitle { title, .. } => *title = txt,
+                        ActiveDialog::SearchSoulseek { query, .. } => *query = txt,
                         ActiveDialog::SetBandcampAmount { amount, .. } => *amount = txt,
                         ActiveDialog::MatchLocalTrack { id, query, .. } => {
                             *query = txt.clone();
@@ -1881,6 +1892,18 @@ impl Component for RekordRipperApp {
                                 "action": "edit",
                                 "id": id,
                                 "title": clean,
+                            })
+                            .to_string();
+                            self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                        }
+                    }
+                    ActiveDialog::SearchSoulseek { id, query, .. } => {
+                        let clean = query.trim();
+                        if !clean.is_empty() {
+                            let cmd = serde_json::json!({
+                                "action": "search_soulseek",
+                                "id": id,
+                                "query": clean,
                             })
                             .to_string();
                             self.core.send(CoreCommand::DiscoveryCommand(cmd));

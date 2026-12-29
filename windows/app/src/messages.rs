@@ -243,6 +243,10 @@ pub enum AppMessage {
         id: i64,
         title: String,
     },
+    DiscoveryOpenSoulseekSearch {
+        id: i64,
+        title: String,
+    },
     DiscoveryOpenMatchLocal {
         id: i64,
         title: String,

@@ -120,6 +120,10 @@ enum Action {
         id: i64,
         title: String,
     },
+    SearchSoulseek {
+        id: i64,
+        query: String,
+    },
     DismissMatch {
         key: String,
     },
@@ -277,8 +281,10 @@ struct Engine {
     offers: Vec<Choice>,
     local_search: Option<(i64, String, Vec<queue::LocalMatch>)>,
     plan: Option<Review>,
+    plan_selected: HashSet<i64>,
     review_error: Option<Value>,
     lookup: Option<thread::JoinHandle<Result<String>>>,
+    soulseek_search: Option<(i64, String, thread::JoinHandle<Result<crate::discovery::Offer>>)>,
     source_sync: Option<thread::JoinHandle<Result<(String, Vec<String>)>>>,
     sync_pending: bool,
     settings_error: String,
@@ -350,8 +356,10 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         offers: Vec::new(),
         local_search: None,
         plan: None,
+        plan_selected: HashSet::new(),
         review_error: None,
         lookup: None,
+        soulseek_search: None,
         source_sync: None,
         sync_pending: false,
         settings_error: String::new(),
@@ -543,6 +551,24 @@ impl Engine {
                 Err(e) => self.record_error(format!("Offers · {e:#}")),
             }
             self.next_lookup = Instant::now() + Duration::from_secs(3);
+        }
+        if self
+            .soulseek_search
+            .as_ref()
+            .is_some_and(|(_, _, h)| h.is_finished())
+        {
+            let (id, query, handle) = self.soulseek_search.take().unwrap();
+            match handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("Soulseek search stopped.")))
+            {
+                Ok(slsk_offer) => {
+                    if let Err(e) = self.apply_soulseek_offer(id, &query, slsk_offer) {
+                        self.record_error(format!("Soulseek · {e:#}"));
+                    }
+                }
+                Err(e) => self.record_error(format!("Soulseek · {e:#}")),
+            }
         }
         if let Some(result) = take_finished(&mut self.source_sync) {
             match result {
@@ -739,12 +765,12 @@ impl Engine {
                 }
             }
             Action::Batch { ids, token, edit } => {
-                self.plan = None;
                 self.review_error = None;
                 let selected = ids.into_iter().collect::<HashSet<_>>();
                 if let Some(edit) = edit {
                     self.edit_batch(&selected, edit)?;
                 }
+                self.plan_selected = selected.clone();
                 self.plan = Some(self.review(token, &selected)?);
             }
             Action::Approve { token } => {
@@ -852,7 +878,29 @@ impl Engine {
                     None => None,
                 };
             }
-            Action::Edit { id, title } => queue::edit(&self.db, id, title.trim())?,
+            Action::Edit { id, title } => {
+                queue::edit(&self.db, id, title.trim())?;
+                self.priority
+                    .store(id, std::sync::atomic::Ordering::Relaxed);
+                self.next_lookup = Instant::now();
+            }
+            Action::SearchSoulseek { id, query } => {
+                let clean = query.trim().to_owned();
+                ensure!(!clean.is_empty(), "Enter a Soulseek search query.");
+                ensure!(
+                    self.soulseek_search.is_none(),
+                    "Wait for the current Soulseek search to finish."
+                );
+                let req = self.request(id)?;
+                let seconds = req.meta.as_ref().map_or(0, |m| m.seconds);
+                let q_thread = clean.clone();
+                self.soulseek_search = Some((
+                    id,
+                    clean.clone(),
+                    thread::spawn(move || crate::shop::search_soulseek(&q_thread, seconds)),
+                ));
+                return Ok(Some(format!("Searching Soulseek for “{clean}”…")));
+            }
             Action::DismissMatch { key } => queue::dismiss(&self.db, &self.row(&key)?)?,
         }
         Ok(None)
@@ -951,8 +999,10 @@ impl Engine {
                         thread::sleep(Duration::from_millis(120));
                     }
                     match self.cache_quote(&url, &entry.req) {
-                        Ok(()) => {
-                            fetched_any = true;
+                        Ok(did_fetch) => {
+                            if did_fetch {
+                                fetched_any = true;
+                            }
                         }
                         Err(e) => {
                             fetched_any = true;
@@ -1066,14 +1116,88 @@ impl Engine {
             .cloned()
             .context("Offer changed. Select it again.")
     }
-    fn cache_quote(&self, url: &str, req: &queue::Request) -> Result<()> {
+    fn apply_soulseek_offer(
+        &mut self,
+        id: i64,
+        query: &str,
+        slsk_offer: crate::discovery::Offer,
+    ) -> Result<()> {
+        let req = self.request(id)?;
+        let slsk_hits: Vec<_> = slsk_offer
+            .hits
+            .into_iter()
+            .filter(|h| h.backend == "soulseek")
+            .collect();
+        let found = slsk_hits.len();
+        let mut merged = req.offer.clone().unwrap_or_default();
+        if merged.query.is_none() {
+            merged.query = Some(crate::shop::query(&req));
+        }
+        merged.hits.retain(|h| h.backend != "soulseek");
+        merged.hits.extend(slsk_hits);
+        merged
+            .backend_errors
+            .retain(|e| !e.to_ascii_lowercase().contains("soulseek"));
+        merged.backend_errors.extend(slsk_offer.backend_errors);
+        if merged.backend_errors.is_empty() {
+            if merged.warning.to_ascii_lowercase().contains("soulseek") {
+                merged.warning.clear();
+            }
+        } else {
+            merged.warning = merged.backend_errors.join(", ");
+        }
+        let summary = ["Bandcamp", "Soulseek", "SoundCloud"]
+            .iter()
+            .filter_map(|b| {
+                let n = merged
+                    .hits
+                    .iter()
+                    .filter(|h| h.backend == b.to_ascii_lowercase())
+                    .count();
+                (n > 0).then(|| format!("{n} {b}"))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !summary.is_empty() {
+            merged.text = summary;
+        }
+        crate::discovery::store_offer(&self.db, id, &merged)?;
+        if self.inspected == Some(id) {
+            self.update_offers()?;
+        }
+        if let Some(existing) = self.plan.as_ref()
+            && self.plan_selected.contains(&id)
+        {
+            let token = existing.token.clone();
+            let entries = batch::entries(&self.db)?;
+            let prices = batch::prices(&self.db)?;
+            self.plan = Some(Review::build(
+                token,
+                &entries,
+                &prices,
+                &self.plan_selected,
+                existing.price_error,
+                existing.price_error_detail.clone(),
+            ));
+        }
+        self.status = if found > 0 {
+            format!("Soulseek “{query}” · {found} offer(s) added")
+        } else if let Some(err) = merged.warning_summary() {
+            format!("Soulseek “{query}” · {err}")
+        } else {
+            format!("Soulseek “{query}” · no matching files found")
+        };
+        Ok(())
+    }
+
+    fn cache_quote(&self, url: &str, req: &queue::Request) -> Result<bool> {
         // Approval uses the same cached price the user was shown.
         if self.db.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM releases WHERE url=?1 AND checked > unixepoch()-900)",
             [url],
             |r| r.get::<_, bool>(0),
         )? {
-            return Ok(());
+            return Ok(false);
         }
         let release = batch::lookup(url, req)?;
         self.db.0.execute(
@@ -1081,7 +1205,7 @@ impl Engine {
              ON CONFLICT(url) DO UPDATE SET info=excluded.info,checked=excluded.checked",
             params![url, serde_json::to_string(&release)?],
         )?;
-        Ok(())
+        Ok(true)
     }
     fn view(&self) -> Result<Value> {
         let archives = self
@@ -1143,6 +1267,7 @@ impl Engine {
         Ok(json!({
             "configured":self.configured, "live":self.live, "paused":self.scheduler.paused(),
             "syncing": self.source_sync.is_some(),
+            "searching_soulseek_id": self.soulseek_search.as_ref().map(|(id, _, _)| *id),
             "status":self.status, "library_status":self.library_status, "settings_error":self.settings_error,
             "error": self.error.as_ref().map(|(id, message)| json!({"id": id, "message": message})),
             "library_error": self.library_error,
@@ -1409,8 +1534,10 @@ mod tests {
             offers: Vec::new(),
             local_search: None,
             plan: None,
+            plan_selected: HashSet::new(),
             review_error: None,
             lookup: None,
+            soulseek_search: None,
             source_sync: None,
             sync_pending: false,
             settings_error: String::new(),

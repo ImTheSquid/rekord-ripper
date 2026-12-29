@@ -423,6 +423,11 @@ pub enum ActiveDialog {
         id: i64,
         title: String,
     },
+    SearchSoulseek {
+        id: i64,
+        title: String,
+        query: String,
+    },
     SetBandcampAmount {
         id: i64,
         title: String,
@@ -459,6 +464,7 @@ pub struct DiscoverySnapshot {
     pub live: bool,
     pub paused: bool,
     pub syncing: bool,
+    pub searching_soulseek_id: Option<i64>,
     pub status: String,
     pub downloads: String,
     pub library_status: String,
@@ -659,6 +665,7 @@ pub struct AppState {
     pub discovery_selected_keys: HashSet<String>,
     pub discovery_batch_ids: Option<Vec<i64>>,
     pub discovery_batch_token: String,
+    pub discovery_batch_last_plan: Option<serde_json::Value>,
     pub discovery_batch_expanded_id: Option<i64>,
 
     pub active_dialog: Option<ActiveDialog>,
@@ -738,6 +745,7 @@ impl AppState {
             discovery_selected_keys: HashSet::new(),
             discovery_batch_ids: None,
             discovery_batch_token: String::new(),
+            discovery_batch_last_plan: None,
             discovery_batch_expanded_id: None,
             active_dialog: None,
             text_input_focused: false,
@@ -1045,6 +1053,12 @@ impl AppState {
             }
             if !self.discovery_settings_dirty {
                 self.discovery_settings_draft = parsed.settings.clone();
+            }
+            if let Some(ref p) = parsed.plan
+                && p.get("token").and_then(|v| v.as_str())
+                    == Some(self.discovery_batch_token.as_str())
+            {
+                self.discovery_batch_last_plan = Some(p.clone());
             }
             self.discovery = parsed;
         }
