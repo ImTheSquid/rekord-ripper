@@ -39,6 +39,7 @@ pub enum AppMessage {
         ctrl: bool,
         shift: bool,
     },
+    SelectAllVisible,
     OpenTrackInDeck(String),
     DropFilesOnTrack {
         src_id: String,

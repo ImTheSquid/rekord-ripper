@@ -76,7 +76,7 @@ impl MasterDb {
     /// Resolve a `djmdContent.AnalysisDataPath` value (e.g.
     /// `/PIONEER/USBANLZ/b1f/ed0f0-…/ANLZ0000.DAT`) to an absolute path on disk.
     pub fn resolve_analysis_path(&self, rel: &str) -> PathBuf {
-        let stripped = rel.trim_start_matches('/');
+        let stripped = rel.trim_start_matches(['/', '\\']);
         self.app_dir.join("share").join(stripped)
     }
 

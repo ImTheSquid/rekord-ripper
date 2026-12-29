@@ -366,9 +366,11 @@ impl AudioDeck {
         let (decode_tx, decode_rx) = std::sync::mpsc::channel::<DecodeCmd>();
         let load_gen = Arc::new(AtomicU64::new(0));
         let gen_for_thread = Arc::clone(&load_gen);
+        let rt_for_thread = Arc::clone(&rt);
+        let clock_for_thread = display_clock.clone();
         let decode_thread = thread::Builder::new()
             .name("rekord-ripper-audio-decode".into())
-            .spawn(move || decoder_loop(decode_rx, gen_for_thread))
+            .spawn(move || decoder_loop(decode_rx, gen_for_thread, rt_for_thread, clock_for_thread))
             .expect("spawn audio decoder thread");
 
         Self {
@@ -430,8 +432,15 @@ impl AudioDeck {
 
         let stream_res = device.build_output_stream(
             &config,
-            move |data: &mut [f32], _| {
-                audio_callback(data, channels, &rt_cb, &clock_cb);
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let hw_latency_sec = info
+                    .timestamp()
+                    .playback
+                    .duration_since(&info.timestamp().callback)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 0.5);
+                audio_callback(data, channels, hw_latency_sec, &rt_cb, &clock_cb);
             },
             |err| {
                 eprintln!("WASAPI audio stream error: {err}");
@@ -835,7 +844,6 @@ impl AudioDeck {
             generation,
         });
 
-        let now = Instant::now();
         {
             let mut rt = self.rt.lock().unwrap_or_else(|e| e.into_inner());
             rt.track_pos_sec = clamped;
@@ -845,10 +853,12 @@ impl AudioDeck {
             rt.metronome.reset_trigger();
         }
         self.is_playing = true;
+        // Wait for the first real audio frame in `audio_callback` before anchoring
+        // `smooth_origin_host`, so file-open / seek latency never races the playhead ahead.
         self.display_clock.update(|st| {
             st.is_playing = true;
             st.playhead_sec = clamped;
-            st.smooth_origin_host = Some(now);
+            st.smooth_origin_host = None;
             st.smooth_origin_track_sec = clamped;
         });
         self.notify_scrub_listeners();
@@ -864,6 +874,7 @@ impl Default for AudioDeck {
 fn audio_callback(
     out: &mut [f32],
     channels: usize,
+    hw_latency_sec: f64,
     rt_lock: &Mutex<RealtimeState>,
     clock: &DisplayClock,
 ) {
@@ -887,6 +898,8 @@ fn audio_callback(
 
     let start_sec = rt.track_pos_sec;
     let is_playing = rt.is_playing;
+    let has_audio_ready =
+        is_playing && rt.consumer.as_ref().is_some_and(|c| c.slots() >= 2);
     let sr = rt.output_sample_rate.max(1.0);
     let duck = if rt.metronome.enabled {
         1.0 - 0.28 * rt.metronome.volume
@@ -900,7 +913,7 @@ fn audio_callback(
         let mut metro = std::mem::take(&mut rt.metro_buf);
         let mut scrub = std::mem::take(&mut rt.scrub_buf);
         rt.metronome
-            .render_block(start_sec, is_playing, &mut metro[..frames]);
+            .render_block(start_sec, has_audio_ready, &mut metro[..frames]);
         rt.scrub.render_block(&mut scrub[..frames]);
         rt.metro_buf = metro;
         rt.scrub_buf = scrub;
@@ -943,7 +956,9 @@ fn audio_callback(
         if advanced_frames > 0 {
             rt.track_pos_sec = (start_sec + (advanced_frames as f64) / sr)
                 .min(rt.duration_sec.max(start_sec + 1.0));
-            let pos = rt.track_pos_sec;
+            // Anchor the visual playhead to what is actually leaving the speakers right now
+            // (`start_sec - hw_latency_sec`), compensating for WASAPI / Bluetooth / DAC latency.
+            let audible_pos = (start_sec - hw_latency_sec).max(0.0);
             let now = Instant::now();
             clock.update(|st| {
                 if !st.is_playing {
@@ -951,18 +966,18 @@ fn audio_callback(
                 }
                 if let Some(prev) = st.smooth_origin_host {
                     let predicted = st.smooth_origin_track_sec + prev.elapsed().as_secs_f64();
-                    let err = pos - predicted;
+                    let err = audible_pos - predicted;
                     if err.abs() > 0.08 {
                         st.smooth_origin_host = Some(now);
-                        st.smooth_origin_track_sec = pos;
+                        st.smooth_origin_track_sec = audible_pos;
                     } else {
                         st.smooth_origin_track_sec += err * 0.015;
                     }
                 } else {
                     st.smooth_origin_host = Some(now);
-                    st.smooth_origin_track_sec = pos;
+                    st.smooth_origin_track_sec = audible_pos;
                 }
-                st.playhead_sec = pos;
+                st.playhead_sec = audible_pos;
             });
         }
         if hit_eof {
@@ -999,7 +1014,10 @@ fn open_symphonia(
         .format(
             &hint,
             mss,
-            &FormatOptions::default(),
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
             &MetadataOptions::default(),
         )
         .with_context(|| format!("probing {}", path.display()))?;
@@ -1078,7 +1096,12 @@ fn decode_scrub_mono(path: &Path, cancel: &AtomicBool) -> Result<(Vec<f32>, f64)
     Ok((mono, eff_sr))
 }
 
-fn decoder_loop(rx: std::sync::mpsc::Receiver<DecodeCmd>, load_gen: Arc<AtomicU64>) {
+fn decoder_loop(
+    rx: std::sync::mpsc::Receiver<DecodeCmd>,
+    load_gen: Arc<AtomicU64>,
+    rt_lock: Arc<Mutex<RealtimeState>>,
+    display_clock: DisplayClock,
+) {
     let mut active: Option<DecodeCmd> = None;
     loop {
         let cmd = match active.take() {
@@ -1099,10 +1122,16 @@ fn decoder_loop(rx: std::sync::mpsc::Receiver<DecodeCmd>, load_gen: Arc<AtomicU6
             continue;
         };
 
-        let Ok((mut format, mut decoder, track_id, in_sr, _in_ch, _dur)) = open_symphonia(&path)
+        let Ok((mut format, mut decoder, track_id, header_sr, _in_ch, _dur)) =
+            open_symphonia(&path)
         else {
             continue;
         };
+        let time_base = format
+            .tracks()
+            .iter()
+            .find(|t| t.id == track_id)
+            .and_then(|t| t.codec_params.time_base);
 
         if start_sec > 0.01 {
             let secs = start_sec.trunc() as u64;
@@ -1117,11 +1146,11 @@ fn decoder_loop(rx: std::sync::mpsc::Receiver<DecodeCmd>, load_gen: Arc<AtomicU6
             decoder.reset();
         }
 
-        let mut resampler = if in_sr != output_sr {
-            FftFixedInOut::<f32>::new(in_sr as usize, output_sr as usize, 1024, 2).ok()
-        } else {
-            None
-        };
+        let mut resampler: Option<FftFixedInOut<f32>> = None;
+        let mut resampler_init = false;
+        let mut skip_rs_out_frames = 0usize;
+        let mut skip_in_frames = 0usize;
+        let mut synced_first_packet = false;
         let mut in_left: Vec<f32> = Vec::new();
         let mut in_right: Vec<f32> = Vec::new();
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
@@ -1138,6 +1167,7 @@ fn decoder_loop(rx: std::sync::mpsc::Receiver<DecodeCmd>, load_gen: Arc<AtomicU6
             if packet.track_id() != track_id {
                 continue;
             }
+            let pkt_ts = packet.ts();
             let decoded = match decoder.decode(&packet) {
                 Ok(d) => d,
                 Err(SymphoniaError::DecodeError(_)) => continue,
@@ -1145,6 +1175,48 @@ fn decoder_loop(rx: std::sync::mpsc::Receiver<DecodeCmd>, load_gen: Arc<AtomicU6
             };
             let spec = *decoded.spec();
             let ch = spec.channels.count().max(1);
+            let actual_sr = if spec.rate > 0 { spec.rate } else { header_sr };
+
+            if !resampler_init {
+                resampler_init = true;
+                if actual_sr != output_sr {
+                    if let Ok(rs) =
+                        FftFixedInOut::<f32>::new(actual_sr as usize, output_sr as usize, 1024, 2)
+                    {
+                        skip_rs_out_frames = rs.output_delay();
+                        resampler = Some(rs);
+                    }
+                }
+            }
+
+            if !synced_first_packet {
+                synced_first_packet = true;
+                if start_sec > 0.01 {
+                    let pkt_sec = if let Some(tb) = time_base {
+                        let t = tb.calc_time(pkt_ts);
+                        t.seconds as f64 + t.frac
+                    } else {
+                        pkt_ts as f64 / (actual_sr.max(1) as f64)
+                    };
+                    if start_sec > pkt_sec {
+                        skip_in_frames = ((start_sec - pkt_sec) * actual_sr as f64).round() as usize;
+                    } else if pkt_sec - start_sec > 0.005 {
+                        // Coarse seek landed ahead of target; lock playback clock to actual audio.
+                        if load_gen.load(Ordering::Acquire) == generation {
+                            if let Ok(mut rt) = rt_lock.lock() {
+                                rt.track_pos_sec = pkt_sec;
+                                rt.metronome.reset_trigger();
+                            }
+                            display_clock.update(|st| {
+                                st.playhead_sec = pkt_sec;
+                                st.smooth_origin_track_sec = pkt_sec;
+                                st.smooth_origin_host = None;
+                            });
+                        }
+                    }
+                }
+            }
+
             let buf = sample_buf
                 .get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
             if buf.capacity() < decoded.frames() * ch {
@@ -1154,8 +1226,19 @@ fn decoder_loop(rx: std::sync::mpsc::Receiver<DecodeCmd>, load_gen: Arc<AtomicU6
             let samples = buf.samples();
             let n_frames = samples.len() / ch;
 
+            let start_frame = if skip_in_frames > 0 {
+                let take = skip_in_frames.min(n_frames);
+                skip_in_frames -= take;
+                take
+            } else {
+                0
+            };
+            if start_frame >= n_frames {
+                continue;
+            }
+
             if let Some(rs) = resampler.as_mut() {
-                for f in 0..n_frames {
+                for f in start_frame..n_frames {
                     let l = samples[f * ch];
                     let r = if ch >= 2 { samples[f * ch + 1] } else { l };
                     in_left.push(l);
@@ -1166,23 +1249,28 @@ fn decoder_loop(rx: std::sync::mpsc::Receiver<DecodeCmd>, load_gen: Arc<AtomicU6
                     let chunk_l: Vec<f32> = in_left.drain(..needed).collect();
                     let chunk_r: Vec<f32> = in_right.drain(..needed).collect();
                     if let Ok(out_ch) = rs.process(&[chunk_l, chunk_r], None) {
-                        if !push_stereo(
-                            &mut producer,
-                            &out_ch[0],
-                            &out_ch[1],
-                            generation,
-                            &load_gen,
-                            &rx,
-                            &mut active,
-                        ) {
+                        let trim = skip_rs_out_frames.min(out_ch[0].len());
+                        skip_rs_out_frames -= trim;
+                        if trim < out_ch[0].len()
+                            && !push_stereo(
+                                &mut producer,
+                                &out_ch[0][trim..],
+                                &out_ch[1][trim..],
+                                generation,
+                                &load_gen,
+                                &rx,
+                                &mut active,
+                            )
+                        {
                             break 'decode;
                         }
                     }
                 }
             } else {
-                let mut left = Vec::with_capacity(n_frames);
-                let mut right = Vec::with_capacity(n_frames);
-                for f in 0..n_frames {
+                let rem = n_frames - start_frame;
+                let mut left = Vec::with_capacity(rem);
+                let mut right = Vec::with_capacity(rem);
+                for f in start_frame..n_frames {
                     let l = samples[f * ch];
                     let r = if ch >= 2 { samples[f * ch + 1] } else { l };
                     left.push(l);

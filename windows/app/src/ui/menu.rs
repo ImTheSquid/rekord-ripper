@@ -99,6 +99,7 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
 
     let mut lib_items = vec![
         MenuItem::item("reload", "Reload (Ctrl+R)"),
+        item_if("select_all", "Select All (Ctrl+A)", !state.sorted_rows.is_empty()),
         MenuItem::separator("l_sep1"),
         item_if("shop", "Find Better Copies (Ctrl+Shift+F)", has_sel),
         item_if(
@@ -173,6 +174,9 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
     let lib_menu = Menu::new(lib_items, move |key: Key| match key.as_str() {
         Some("reload") => {
             let _ = s_lib.send(AppMessage::Reload);
+        }
+        Some("select_all") => {
+            let _ = s_lib.send(AppMessage::SelectAllVisible);
         }
         Some("shop") => {
             let _ = s_lib.send(AppMessage::ShopSelected);

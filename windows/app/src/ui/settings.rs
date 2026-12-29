@@ -296,10 +296,14 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
         build_discovery_settings_rows(state, sender.clone(), &mut rows);
     } else {
         // Dynamic settings fields matching `Field.group`
-        for (field, value) in &state.settings {
+        for (field, stored_value) in &state.settings {
             if !field_group_matches(field.group, group) {
                 continue;
             }
+            let value = state
+                .setting_drafts
+                .get(field.key)
+                .unwrap_or(stored_value);
             let key = field.key.to_owned();
             let s = sender.clone();
             let control: View = match field.kind {
@@ -432,8 +436,13 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                     })
                     .into()
             } else {
+                let draft_val = state
+                    .credential_drafts
+                    .get(cred.key)
+                    .map(String::as_str)
+                    .unwrap_or(cstate.value.as_str());
                 TextBox::new()
-                    .text(cstate.value.as_str())
+                    .text(draft_val)
                     .on_text_changed(move |t: std::rc::Rc<str>| {
                         let _ = s.send(AppMessage::SetCredential {
                             key: key.clone(),

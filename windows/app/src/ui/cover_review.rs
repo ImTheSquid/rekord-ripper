@@ -1,9 +1,12 @@
 //! Interactive Cover Art Visual Review modal (Single-track candidate grid +
 //! local/file picker, and Batch review with `Select Strong (≥80%)` / `Select All` / `Clear`).
 
+use std::sync::Arc;
+
 use rekord_ripper::session::covers::{CoverReviewPayload, STRONG_COVER_SCORE};
 use windows_reactor::*;
 
+use crate::artwork::ArtworkCache;
 use crate::messages::AppMessage;
 use crate::state::AppState;
 use crate::ui::{
@@ -12,6 +15,7 @@ use crate::ui::{
 
 pub fn build_cover_review_dialog(
     state: &AppState,
+    artwork: &Arc<ArtworkCache>,
     review: &CoverReviewPayload,
     sender: LocalSender<AppMessage>,
 ) -> ContentDialog {
@@ -169,18 +173,39 @@ pub fn build_cover_review_dialog(
                         .spacing(4.0)
                         .children((
                             {
-                                let base = Image::new()
-                                    .width(112.0)
-                                    .height(112.0)
-                                    .stretch(Stretch::UniformToFill);
-                                let img_view: View = match base.source(cand.url.as_str()) {
-                                    Ok(img) => img.into(),
-                                    Err(_) => Border::new()
-                                        .width(112.0)
-                                        .height(112.0)
-                                        .background(Brush::Solid(BG_ELEVATED))
-                                        .into(),
-                                };
+                                let img_view: View =
+                                    if let Some(img) = artwork.get_or_load(&cand.url, 224, || {}) {
+                                        Image::new()
+                                            .width(112.0)
+                                            .height(112.0)
+                                            .source_data(img)
+                                            .stretch(Stretch::UniformToFill)
+                                            .into()
+                                    } else {
+                                        let loading = artwork.is_loading(&cand.url, 224);
+                                        Border::new()
+                                            .width(112.0)
+                                            .height(112.0)
+                                            .corner_radius(4.0)
+                                            .background(Brush::Solid(BG_ELEVATED))
+                                            .border_brush(Brush::Solid(BORDER_SUBTLE))
+                                            .border_thickness(Thickness::uniform(1.0))
+                                            .content(
+                                                TextBlock::new()
+                                                    .text(if loading {
+                                                        "Loading…"
+                                                    } else {
+                                                        "No preview"
+                                                    })
+                                                    .font_size(10.5)
+                                                    .foreground(Brush::Solid(TEXT_MUTED))
+                                                    .horizontal_alignment(
+                                                        HorizontalAlignment::Center,
+                                                    )
+                                                    .vertical_alignment(VerticalAlignment::Center),
+                                            )
+                                            .into()
+                                    };
                                 img_view
                             },
                             TextBlock::new()
@@ -223,12 +248,15 @@ pub fn build_cover_review_dialog(
                                 .orientation(Orientation::Horizontal)
                                 .spacing(6.0)
                                 .children(cand_views),
-                            ScrollViewer::new().content(
-                                StackPanel::new()
-                                    .orientation(Orientation::Horizontal)
-                                    .spacing(8.0)
-                                    .children(grid_cards),
-                            ),
+                            ScrollViewer::new()
+                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                                .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                .content(
+                                    StackPanel::new()
+                                        .orientation(Orientation::Horizontal)
+                                        .spacing(8.0)
+                                        .children(grid_cards),
+                                ),
                         )),
                 )
                 .into(),

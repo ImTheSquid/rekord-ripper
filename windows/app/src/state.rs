@@ -533,6 +533,8 @@ pub struct AppState {
 
     pub settings: Vec<(&'static Field, String)>,
     pub credentials: Vec<(&'static Credential, CredentialState)>,
+    pub setting_drafts: HashMap<String, String>,
+    pub credential_drafts: HashMap<String, String>,
     pub phaseit_model: Option<(ModelStatus, usize, usize)>,
     pub config_path: Option<PathBuf>,
     pub setting_error: Option<String>,
@@ -606,6 +608,8 @@ impl AppState {
             cover_custom_files: HashMap::new(),
             settings: Vec::new(),
             credentials: Vec::new(),
+            setting_drafts: HashMap::new(),
+            credential_drafts: HashMap::new(),
             phaseit_model: None,
             config_path: None,
             setting_error: None,

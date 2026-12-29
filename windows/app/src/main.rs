@@ -205,6 +205,13 @@ impl RekordRipperApp {
             .snapshot
             .as_ref()
             .and_then(|s| s.audio_path.clone());
+        let dur_hint = self
+            .state
+            .deck
+            .snapshot
+            .as_ref()
+            .map(|s| s.duration_sec)
+            .unwrap_or(0.0);
         if desired != self.loaded_audio_path {
             self.loaded_audio_path = desired.clone();
             let first_cue_sec = self
@@ -215,9 +222,11 @@ impl RekordRipperApp {
                 .map(|c| c.in_msec as f64 / 1000.0)
                 .min_by(|a, b| a.total_cmp(b))
                 .unwrap_or(0.0);
-            self.audio_deck
-                .borrow_mut()
-                .load(desired.as_deref(), first_cue_sec);
+            let mut deck = self.audio_deck.borrow_mut();
+            deck.load(desired.as_deref(), dur_hint);
+            if first_cue_sec > 0.0 {
+                deck.set_cue(Some(first_cue_sec));
+            }
         }
         self.push_deck_data_to_renderers();
     }
@@ -584,6 +593,10 @@ impl Component for RekordRipperApp {
             }
             AppMessage::OpenSettings => {
                 self.state.settings_open = !self.state.settings_open;
+                if !self.state.settings_open {
+                    self.state.setting_drafts.clear();
+                    self.state.credential_drafts.clear();
+                }
             }
             AppMessage::CheckForUpdates => {
                 let msg = match self.updater.check_and_apply() {
@@ -649,6 +662,26 @@ impl Component for RekordRipperApp {
                     }
                 }
                 self.sync_poll_request();
+            }
+            AppMessage::SelectAllVisible => {
+                if self.state.scope != AppScope::Discovery && !self.state.sorted_rows.is_empty() {
+                    self.state.selection.clear();
+                    for entry in self.state.sorted_rows.iter() {
+                        self.state
+                            .selection
+                            .insert(self.state.rows[entry.row_index].row.id.clone());
+                    }
+                    if self
+                        .state
+                        .primary_selection
+                        .as_ref()
+                        .is_none_or(|p| !self.state.selection.contains(p))
+                    {
+                        self.state.primary_selection =
+                            Some(self.state.rows[self.state.sorted_rows[0].row_index].row.id.clone());
+                    }
+                    self.sync_poll_request();
+                }
             }
             AppMessage::OpenTrackInDeck(id) => {
                 self.flush_autosave();
@@ -1435,9 +1468,13 @@ impl Component for RekordRipperApp {
                 self.core.send(CoreCommand::SetAutoAdvance(on));
             }
             AppMessage::SetSetting { key, value } => {
+                self.state.setting_drafts.insert(key.clone(), value.clone());
                 self.core.send(CoreCommand::SetSetting { key, value });
             }
             AppMessage::SetCredential { key, value } => {
+                self.state
+                    .credential_drafts
+                    .insert(key.clone(), value.clone());
                 self.core.send(CoreCommand::SetCredential { key, value });
             }
             AppMessage::UpdateDiscoverySetting { field, value } => {
@@ -1903,6 +1940,10 @@ impl Component for RekordRipperApp {
                             let _ = s_kd.send(AppMessage::OpenSettings);
                             return true;
                         }
+                        VirtualKey::A if !text_focused => {
+                            let _ = s_kd.send(AppMessage::SelectAllVisible);
+                            return true;
+                        }
                         VirtualKey::Z if deck_active && !text_focused => {
                             let _ = s_kd.send(AppMessage::DeckUndo);
                             return true;
@@ -2014,6 +2055,7 @@ impl Component for RekordRipperApp {
             {
                 Some(ui::cover_review::build_cover_review_dialog(
                     &self.state,
+                    &self.artwork,
                     rev,
                     sender.clone(),
                 ))
