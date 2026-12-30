@@ -474,6 +474,7 @@ pub struct DiscoverySnapshot {
     pub downloads: String,
     pub library_status: String,
     pub library_error: Option<String>,
+    pub sync_issues: Vec<String>,
     pub settings_error: String,
     pub settings: DiscoverySettingsData,
     pub soundcloud_playlist_title: Option<String>,
@@ -1140,12 +1141,6 @@ impl AppState {
     pub fn has_attention(&self) -> bool {
         !self.confirmations.is_empty()
             || (self.cover_review.is_some() && !self.cover_review_presented)
-            || self.discovery.error.is_some()
-            || self
-                .discovery
-                .library_error
-                .as_ref()
-                .is_some_and(|e| !e.is_empty())
     }
 
     pub fn discovery_wanted_count(&self) -> usize {

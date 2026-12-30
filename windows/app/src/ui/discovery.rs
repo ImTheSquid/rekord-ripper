@@ -542,15 +542,6 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         }
     }
 
-    if let Some(ref err) = d.error {
-        top_items.push(callout(&err.message, TONE_BAD));
-    }
-    if let Some(ref le) = d.library_error
-        && !le.is_empty()
-    {
-        top_items.push(callout(le, TONE_WARN));
-    }
-
     // When Acquisition Batch Review is open, show it full-width in the Discovery workspace!
     if state.discovery_batch_ids.is_some() {
         return Grid::new()

@@ -80,6 +80,14 @@ scans it saves each file's URLs together, then moves the text file to Trash.
 That happens when the links are saved, before any music is acquired. Empty or
 invalid files stay in place. Clear the folder setting to stop watching.
 
+Source sync and inbox cleanup issues appear in **Activity → Discovery → Sync
+history**. They do not display a persistent banner, toast, or red Activity
+badge. If inbox cleanup fails, its links are already saved; the text file stays
+in place and cleanup retries after five minutes without re-importing the file
+during that session. Restarting the app remains safe because links are
+deduplicated in the database. Cleanup uses the native macOS Trash API inside
+the app process.
+
 **Filed** shows discoveries matched to tracks in your rekordbox collection with
 Library's artwork and track columns. With a playlist or numbered prefix set, the
 track also needs to belong to that playlist or series.
