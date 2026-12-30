@@ -69,6 +69,10 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            windows/app
 
       - name: Test rekord-ripper and discovery crates
         run: |
@@ -81,7 +85,7 @@ jobs:
           cargo test --target x86_64-pc-windows-msvc
 
   test-macos:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -89,6 +93,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install ffmpeg for discovery audio tests
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install ffmpeg
 
       - name: Cache Cargo artifacts
@@ -147,6 +153,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-${{ matrix.target }}
+          workspaces: |
+            .
+            windows/app
 
       - name: Fetch release notes if GitHub Release exists
         shell: pwsh
