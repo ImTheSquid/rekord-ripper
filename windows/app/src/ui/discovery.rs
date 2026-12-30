@@ -797,8 +797,16 @@ fn build_row_context_menu(
     } else if matches!(job_state.as_str(), "skip" | "review" | "failed") {
         items.push(MenuItem::item("toggle_manual", "Include in Batch"));
     }
+    let row_status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
     if live && group.eq_ignore_ascii_case("Downloaded") {
-        items.push(MenuItem::item("approve_filing", "Approve Filing"));
+        items.push(MenuItem::item(
+            "approve_filing",
+            if row_status.eq_ignore_ascii_case("Retry") {
+                "Retry Filing"
+            } else {
+                "Approve Filing"
+            },
+        ));
     }
     items.push(MenuItem::separator("rc_s2"));
     items.push(MenuItem::item(
@@ -1943,6 +1951,26 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .on_click(move || {
                         let _ = s_rev.send(AppMessage::DiscoveryReviewBatch(vec![id]));
+                    })
+                    .into(),
+            );
+        }
+
+        if d.live && group.eq_ignore_ascii_case("Downloaded") {
+            let s_file = sender.clone();
+            let k_file = key.clone();
+            let label = if status.eq_ignore_ascii_case("Retry") {
+                "Retry Filing"
+            } else {
+                "Approve Filing"
+            };
+            sections.push(
+                Button::new()
+                    .content(label)
+                    .on_click(move || {
+                        let _ = s_file.send(AppMessage::DiscoveryCommand(
+                            serde_json::json!({"action":"review_file","key":k_file}).to_string(),
+                        ));
                     })
                     .into(),
             );

@@ -225,6 +225,97 @@ pub(crate) fn resolve_tags(
     (title, artist)
 }
 
+/// Parse the final decoded duration in seconds from `ffmpeg -progress pipe:1`.
+/// Note: FFmpeg's `out_time_us` and `out_time_ms` are both reported in microseconds.
+fn parse_ffmpeg_out_time_secs(stdout: &[u8]) -> Option<f64> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut last_us: Option<i64> = None;
+    for line in text.lines() {
+        let val = line
+            .strip_prefix("out_time_us=")
+            .or_else(|| line.strip_prefix("out_time_ms="));
+        if let Some(raw) = val
+            && let Ok(us) = raw.trim().parse::<i64>()
+            && us >= 0
+        {
+            last_us = Some(us);
+        }
+    }
+    last_us.map(|us| us as f64 / 1_000_000.0)
+}
+
+fn first_ffmpeg_error_line(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut s = line.to_owned();
+    if s.len() > 140 {
+        s.truncate(140);
+        s.push('…');
+    }
+    Some(s)
+}
+
+/// Verify an audio file decodes cleanly and is not truncated.
+///
+/// Strict `-xerror` catches corrupted streams immediately. Some valid MP3/WAV
+/// files carry a single harmless padding/metadata frame warning (e.g.
+/// `[mp3float] Header missing`) that trips `-xerror` even though the entire
+/// audio stream decodes cleanly; for those, fall back to a tolerant full decode
+/// and accept it only when the decoded duration matches the probed duration
+/// within 2 seconds.
+fn verify_decodable(path: &Path, expected_duration_secs: f64) -> Result<()> {
+    let strict = rekord_ripper::media_command("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(path)
+        .args(["-map", "0:a:0", "-f", "null", "-"])
+        .output()?;
+    if strict.status.success() {
+        return Ok(());
+    }
+
+    let tolerant = rekord_ripper::media_command("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(path)
+        .args(["-map", "0:a:0", "-progress", "pipe:1", "-f", "null", "-"])
+        .output()?;
+    if tolerant.status.success()
+        && let Some(decoded_secs) = parse_ffmpeg_out_time_secs(&tolerant.stdout)
+    {
+        if decoded_secs >= 1.0 && (expected_duration_secs - decoded_secs).abs() <= 2.0 {
+            return Ok(());
+        }
+        if decoded_secs > 0.0 && decoded_secs + 2.0 < expected_duration_secs {
+            anyhow::bail!(
+                "Audio appears truncated (decoded {:.0}s of {:.0}s). Check the download and retry.",
+                decoded_secs,
+                expected_duration_secs
+            );
+        }
+    }
+
+    let detail = first_ffmpeg_error_line(&tolerant.stderr)
+        .or_else(|| first_ffmpeg_error_line(&strict.stderr));
+    if let Some(detail) = detail {
+        anyhow::bail!("Audio did not decode ({detail}). Check the download and retry.");
+    }
+    anyhow::bail!("Audio did not decode. Check the download and retry.");
+}
+
 pub fn apply(home: &Path, files: &[Task]) -> Result<Vec<(PathBuf, String)>> {
     if files.is_empty() {
         return Ok(vec![]);
@@ -270,30 +361,14 @@ pub fn apply(home: &Path, files: &[Task]) -> Result<Vec<(PathBuf, String)>> {
                 );
                 return Ok(id);
             }
-            // A paused download can have a readable header and a stable
-            // length. Check for decoding errors before inserting it.
-            let decoded = rekord_ripper::media_command("ffmpeg")
-                .args([
-                    "-nostdin",
-                    "-v",
-                    "error",
-                    "-xerror",
-                    "-protocol_whitelist",
-                    "file",
-                    "-i",
-                ])
-                .arg(path)
-                .args(["-map", "0:a:0", "-f", "null", "-"])
-                .output()?;
-            ensure!(
-                decoded.status.success(),
-                "Audio did not decode. Check the download and retry."
-            );
             let info = audio::probe(path)?;
             ensure!(
                 info.duration_secs > 0.0 && info.codec.is_some(),
                 "Incomplete audio"
             );
+            // A paused download can have a readable header and a stable
+            // length. Check for decoding errors and truncation before inserting.
+            verify_decodable(path, info.duration_secs)?;
             let _gate = crate::library_gate();
             if let Some(id) = import::existing_row_for_path(&db, &canonical)? {
                 return Ok(id);
@@ -329,6 +404,13 @@ pub fn apply(home: &Path, files: &[Task]) -> Result<Vec<(PathBuf, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_ffmpeg_out_time_reads_microseconds() {
+        let out = b"out_time_us=1000000\nout_time_us=185417143\nprogress=end\n";
+        let secs = parse_ffmpeg_out_time_secs(out).unwrap();
+        assert!((secs - 185.417143).abs() < 1e-5);
+    }
+
     #[test]
     fn resolve_tags_prefers_file_tags_then_request_then_filename() {
         let path = Path::new("/music/dudda - playboi carti - overly (dudda bootleg).wav");
