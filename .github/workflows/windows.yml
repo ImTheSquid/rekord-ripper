@@ -81,7 +81,7 @@ jobs:
           cargo test --target x86_64-pc-windows-msvc
 
   test-macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
