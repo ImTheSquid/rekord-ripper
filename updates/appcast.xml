@@ -8,6 +8,35 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.0</title>
+      <pubDate>Wed, 30 Dec 2026 16:04:01 GMT</pubDate>
+      <sparkle:version>3.0.0</sparkle:version>
+      <sparkle:shortVersionString>3.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Native Windows 11 App &amp;amp; Self-Updater&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Native Windows 11 app&lt;/strong&gt; built with WinUI 3, Direct3D 11 (120 Hz 3-band waveform deck), and WASAPI audio — shipping for both &lt;code&gt;win-x64&lt;/code&gt; and &lt;code&gt;win-arm64&lt;/code&gt; via installer and portable ZIP.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Automatic Windows updates&lt;/strong&gt; powered by Velopack + GitHub Releases, with background update checks, release notes dialog, and live download progress.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;Discovery &amp;amp; Acquisition&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Unified cross-platform Discovery engine&lt;/strong&gt; shared between macOS and Windows.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;SoundCloud Free Downloads (&lt;code&gt;SC Free DL&lt;/code&gt;):&lt;/strong&gt; Detects artist-enabled free downloads, prioritizes them over lossy streams, and strictly downloads originals via &lt;code&gt;yt-dlp -f download&lt;/code&gt; when SoundCloud cookies are configured (or opens the track page with a cookie prompt).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Smarter Browser Downloads watcher:&lt;/strong&gt; Matches Bandcamp albums/singles, untagged WAVs, reversed &lt;code&gt;Title - Artist&lt;/code&gt; filenames, producer bounce suffixes (&lt;code&gt;FIN&lt;/code&gt;, &lt;code&gt;MASTER&lt;/code&gt;, &lt;code&gt;320k&lt;/code&gt;), and approved browser downloads, plus &lt;strong&gt;Actions → Scan Browser Downloads Now&lt;/strong&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Discovery workflow upgrades:&lt;/strong&gt; Sort by &lt;strong&gt;Source Type&lt;/strong&gt; or &lt;strong&gt;Awaiting Source&lt;/strong&gt;, direct local file import, Soulseek unlimited queue timeout option (&lt;code&gt;0&lt;/code&gt; = no timeout), and fast indexed search (including Mix Name).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;Beat Grid Deck, Playback &amp;amp; Library&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Apply Only&lt;/strong&gt; button in the Write Beatgrids dialog to write PhaseIt beat grids without setting Rekordbox Analysis Lock.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Beat Jump shortcuts:&lt;/strong&gt; &lt;code&gt;←&lt;/code&gt; / &lt;code&gt;→&lt;/code&gt; jumps ±1 beat and &lt;code&gt;Shift+←&lt;/code&gt; / &lt;code&gt;Shift+→&lt;/code&gt; jumps ±8 beats.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Metronome sidechain ducking&lt;/strong&gt; compressor makes beat ticks clearly audible over loud tracks.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Rename Playlist / Folder&lt;/strong&gt; with undo support.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Reliability fix:&lt;/strong&gt; Resolved &lt;code&gt;ffprobe&lt;/code&gt; 60-second pipe deadlocks on audio files with large embedded metadata tags (e.g., 72 KiB &lt;code&gt;TIDAL_DATA&lt;/code&gt;).&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.0/RekordRipper.zip" length="35847960" type="application/octet-stream" sparkle:edSignature="/khwBXMnYBbMgZOupyjPpRlEhDxGgB9190hU3i2I+VHsoIabSsdWb7/7Ob7nBAcx8mNNMreCBWYAcoOTT9kLCA=="></enclosure>
+    </item>
+    <item>
       <title>Version 2.6.3</title>
       <pubDate>Tue, 29 Dec 2026 16:15:20 GMT</pubDate>
       <sparkle:version>2.6.3</sparkle:version>
@@ -132,6 +161,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: qGUkg5qDmM1Etco7Z1gBGIXn8AJ25IALOBqnpDhqZiEiFNCPzYoqESp43QV5JPo82SF4dtkOnBno/gX3LIB8BA==
-length: 17513
+edSignature: 1ocJm0AmZ4fnpjkanC9zqdqBDJPOOWvv+fkCXvGC7hBu12j3tc9JUF+wDlrnAz4N21dB7/llr3tr5enpqH6rBw==
+length: 21039
 -->
