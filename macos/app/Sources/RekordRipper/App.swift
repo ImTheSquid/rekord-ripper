@@ -164,17 +164,17 @@ struct MainView: View {
         }
         .onChange(of: model.discovery.state?.error) { _, error in
             if let error {
-                model.recordDiscoveryError(error.message)
+                model.recordDiscoveryError(error.message, showToast: model.scope != .discovery)
             }
         }
         .onChange(of: model.discovery.state?.library_error) { _, error in
             if let error, !error.isEmpty {
-                model.recordDiscoveryError(error)
+                model.recordDiscoveryError(error, showToast: false)
             }
         }
         .onChange(of: model.discovery.error) { _, error in
             if !error.isEmpty {
-                model.recordDiscoveryError(error)
+                model.recordDiscoveryError(error, showToast: model.scope != .discovery)
             }
         }
         .sheet(item: Binding(get: { model.presentedConfirmation }, set: { if $0 == nil { model.presented = nil } })) {

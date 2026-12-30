@@ -75,7 +75,7 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                 TextBlock::new()
                     .text(&err.message)
                     .font_size(12.0)
-                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .foreground(Brush::Solid(TONE_BAD))
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true)
                     .into(),
@@ -100,16 +100,62 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                     .into(),
             );
         }
-        for issue in state.discovery.sync_issues.iter().rev() {
+        if !state.discovery.sync_issues.is_empty() {
+            let count = state.discovery.sync_issues.len();
+            let arrow = if state.activity_sync_history_expanded {
+                "▾"
+            } else {
+                "▸"
+            };
+            let s_toggle = sender.clone();
             d_items.push(
-                TextBlock::new()
-                    .text(issue)
-                    .font_size(11.5)
-                    .foreground(Brush::Solid(TEXT_MUTED))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .is_text_selection_enabled(true)
+                Button::new()
+                    .content(format!("{arrow} Sync history ({count})"))
+                    .padding(Thickness::xy(8.0, 4.0))
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(move || {
+                        let _ = s_toggle.send(AppMessage::ToggleSyncHistory);
+                    })
                     .into(),
             );
+            if state.activity_sync_history_expanded {
+                let history_rows: Vec<View> = state
+                    .discovery
+                    .sync_issues
+                    .iter()
+                    .rev()
+                    .map(|issue| {
+                        TextBlock::new()
+                            .text(issue)
+                            .font_size(11.5)
+                            .foreground(Brush::Solid(TEXT_MUTED))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true)
+                            .into()
+                    })
+                    .collect();
+                d_items.push(
+                    Border::new()
+                        .padding(Thickness::xy(10.0, 8.0))
+                        .corner_radius(6.0)
+                        .background(Brush::Solid(BG_SURFACE))
+                        .border_brush(Brush::Solid(BORDER_SUBTLE))
+                        .border_thickness(Thickness::uniform(1.0))
+                        .content(
+                            ScrollViewer::new()
+                                .max_height(200.0)
+                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                                .content(
+                                    StackPanel::new()
+                                        .orientation(Orientation::Vertical)
+                                        .spacing(6.0)
+                                        .children(history_rows),
+                                ),
+                        )
+                        .into(),
+                );
+            }
         }
         if !state.discovery.cart_status.is_empty() {
             d_items.push(

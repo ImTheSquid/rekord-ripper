@@ -40,6 +40,7 @@ final class DiscoveryModel {
     @ObservationIgnored var filedOrderedKeys: (() -> [String]?)?
     private(set) var state: DiscoverySnapshot?
     private(set) var error = ""
+    private var dismissedErrorID: UInt64?
     struct BatchSelection: Identifiable {
         let id = UUID()
         let ids: [Int64]
@@ -313,6 +314,24 @@ final class DiscoveryModel {
             return core.command_json(String(decoding: data, as: UTF8.self)).toString()
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    var activeError: String? {
+        if !error.isEmpty { return error }
+        if let err = state?.error, err.id != dismissedErrorID { return err.message }
+        return nil
+    }
+
+    var hasError: Bool {
+        activeError != nil
+    }
+
+    func dismissActiveError() {
+        if !error.isEmpty {
+            error = ""
+        } else if let err = state?.error, err.id != dismissedErrorID {
+            dismissedErrorID = err.id
         }
     }
 
@@ -591,6 +610,14 @@ struct DiscoveryView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             if let state = model.state {
+                if let message = model.activeError {
+                    DiscoveryErrorBanner(
+                        message: message,
+                        canOpenSettings: !state.live,
+                        openDiscoverySettings: { showSettings() },
+                        dismiss: { model.dismissActiveError() }
+                    )
+                }
                 if state.configured {
                     let loadingCount = state.rows.lazy.filter(\.loading).count
                     if state.syncing || loadingCount > 0 {
@@ -704,6 +731,40 @@ struct DiscoveryView: View {
     private func showSettings() {
         session.settingsTab = .discovery
         openSettings()
+    }
+}
+
+private struct DiscoveryErrorBanner: View {
+    let message: String
+    let canOpenSettings: Bool
+    let openDiscoverySettings: @MainActor () -> Void
+    let dismiss: @MainActor () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.octagon.fill")
+            Text(message)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if canOpenSettings {
+                Button("Discovery Settings…", action: openDiscoverySettings)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss error")
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .foregroundStyle(.white)
+        .background(Color.red)
     }
 }
 

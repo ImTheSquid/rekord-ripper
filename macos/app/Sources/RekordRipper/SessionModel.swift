@@ -569,10 +569,10 @@ final class SessionModel {
         showToastNotice(notice, seconds: level == .error ? 8 : 5)
     }
 
-    func recordDiscoveryError(_ message: String) {
+    func recordDiscoveryError(_ message: String, showToast: Bool = false) {
         let text = "Discovery: \(message)"
-        guard !notices.contains(where: { $0.text == text }) else { return }
-        say(text, .info, showToast: false)
+        guard notices.last?.text != text else { return }
+        say(text, showToast ? .error : .info, showToast: showToast)
     }
 
     // MARK: Reading

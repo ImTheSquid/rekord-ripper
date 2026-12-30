@@ -30,6 +30,8 @@ pub enum AppMessage {
     ToggleDeck,
     ToggleInspector,
     ToggleActivity,
+    ToggleSyncHistory,
+    DismissDiscoveryError(u64),
     OpenSettings,
     CheckForUpdates,
     OpenAcknowledgments,

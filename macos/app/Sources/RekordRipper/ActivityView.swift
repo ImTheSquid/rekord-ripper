@@ -16,6 +16,7 @@ struct ActivityButton: View {
                 }
                 if !model.waiting.isEmpty
                     || (model.coverReview != nil && !model.coverReviewPresented)
+                    || model.discovery.hasError
                 {
                     Circle().fill(.red).frame(width: 8, height: 8).offset(x: 3, y: -3)
                 }
@@ -39,10 +40,10 @@ struct ActivityView: View {
                     group("Discovery") {
                         Text(discovery.downloads).font(.callout)
                         if !model.discovery.error.isEmpty {
-                            Text(model.discovery.error).font(.callout).foregroundStyle(.secondary)
+                            Text(model.discovery.error).font(.callout).foregroundStyle(.red)
                                 .textSelection(.enabled)
                         } else if let err = discovery.error {
-                            Text(err.message).font(.callout).foregroundStyle(.secondary)
+                            Text(err.message).font(.callout).foregroundStyle(.red)
                                 .textSelection(.enabled)
                         } else if !discovery.status.isEmpty {
                             Text(discovery.status).font(.callout)

@@ -660,6 +660,8 @@ pub struct AppState {
     pub deck_shown: bool,
     pub inspector_shown: bool,
     pub activity_shown: bool,
+    pub activity_sync_history_expanded: bool,
+    pub dismissed_discovery_error_id: Option<u64>,
     pub settings_open: bool,
     pub settings_tab: usize,
 
@@ -744,6 +746,8 @@ impl AppState {
             deck_shown,
             inspector_shown,
             activity_shown: false,
+            activity_sync_history_expanded: false,
+            dismissed_discovery_error_id: None,
             settings_open: false,
             settings_tab: 0,
             discovery: DiscoverySnapshot::default(),
@@ -1138,9 +1142,17 @@ impl AppState {
             || self.discovery.loading_row_count() > 0
     }
 
+    pub fn active_discovery_error(&self) -> Option<&DiscoveryError> {
+        self.discovery
+            .error
+            .as_ref()
+            .filter(|e| self.dismissed_discovery_error_id != Some(e.id))
+    }
+
     pub fn has_attention(&self) -> bool {
         !self.confirmations.is_empty()
             || (self.cover_review.is_some() && !self.cover_review_presented)
+            || self.active_discovery_error().is_some()
     }
 
     pub fn discovery_wanted_count(&self) -> usize {

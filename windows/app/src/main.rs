@@ -671,6 +671,13 @@ impl Component for RekordRipperApp {
             AppMessage::ToggleActivity => {
                 self.state.activity_shown = !self.state.activity_shown;
             }
+            AppMessage::ToggleSyncHistory => {
+                self.state.activity_sync_history_expanded =
+                    !self.state.activity_sync_history_expanded;
+            }
+            AppMessage::DismissDiscoveryError(id) => {
+                self.state.dismissed_discovery_error_id = Some(id);
+            }
             AppMessage::OpenSettings => {
                 self.state.settings_open = !self.state.settings_open;
                 if !self.state.settings_open {

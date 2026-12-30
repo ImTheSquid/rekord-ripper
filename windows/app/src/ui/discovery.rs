@@ -542,6 +542,63 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         }
     }
 
+    if let Some(err) = state.active_discovery_error() {
+        let err_id = err.id;
+        let s_dismiss = sender.clone();
+        let mut actions: Vec<View> = Vec::new();
+        if !d.live {
+            let s_set = sender.clone();
+            actions.push(
+                Button::new()
+                    .content("Discovery Settings…")
+                    .padding(Thickness::xy(8.0, 3.0))
+                    .on_click(move || {
+                        let _ = s_set.send(AppMessage::DiscoveryOpenSettings);
+                    })
+                    .into(),
+            );
+        }
+        actions.push(
+            Button::new()
+                .content("✕")
+                .padding(Thickness::xy(8.0, 3.0))
+                .tooltip("Dismiss")
+                .on_click(move || {
+                    let _ = s_dismiss.send(AppMessage::DismissDiscoveryError(err_id));
+                })
+                .into(),
+        );
+        top_items.push(
+            Border::new()
+                .padding(Thickness::xy(12.0, 8.0))
+                .background(Brush::Solid(Color::argb(36, TONE_BAD.r, TONE_BAD.g, TONE_BAD.b)))
+                .border_brush(Brush::Solid(Color::argb(120, TONE_BAD.r, TONE_BAD.g, TONE_BAD.b)))
+                .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+                .content(
+                    Grid::new()
+                        .columns([GridLength::Star(1.0), GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBlock::new()
+                                .text(&err.message)
+                                .font_size(12.5)
+                                .foreground(Brush::Solid(TONE_BAD))
+                                .text_wrapping(TextWrapping::Wrap)
+                                .is_text_selection_enabled(true)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .grid_column(0),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .children(actions)
+                                .grid_column(1),
+                        )),
+                )
+                .into(),
+        );
+    }
+
     // When Acquisition Batch Review is open, show it full-width in the Discovery workspace!
     if state.discovery_batch_ids.is_some() {
         return Grid::new()
