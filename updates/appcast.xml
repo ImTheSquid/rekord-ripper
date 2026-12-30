@@ -8,6 +8,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.2</title>
+      <pubDate>Wed, 30 Dec 2026 21:47:44 GMT</pubDate>
+      <sparkle:version>3.0.2</sparkle:version>
+      <sparkle:shortVersionString>3.0.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Discovery &amp;amp; Reliability&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Native macOS Trash API&lt;/strong&gt; (thanks @MatthewStanciu, #8): Uses in-process &lt;code&gt;NSFileManager&lt;/code&gt; Trash instead of shelling out to &lt;code&gt;/usr/bin/trash&lt;/code&gt;, inheriting app folder/iCloud permissions and preserving real macOS error messages for inbox text files, verified ZIP cleanup, and expired backups.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Inbox cleanup backoff:&lt;/strong&gt; Preserves saved link counts if Trash cleanup fails and backs off retrying cleanup for 5 minutes without re-importing unchanged files (while still importing modified files immediately).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Quiet background Sync history:&lt;/strong&gt; Background source sync, offer lookup, library sync, and inbox cleanup issues now log quietly in a collapsible &lt;strong&gt;Activity → Discovery → Sync history&lt;/strong&gt; list on both macOS and Windows (no persistent banners, toasts, or red badges), while direct user-action errors remain visible and dismissible.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.2/RekordRipper-macos-arm64.zip" length="35862115" type="application/octet-stream" sparkle:edSignature="2IEYtAbfH9fN6B0pp32n2xEaWsaV6VH7xWlNmH4xH7jzordbZ3teRY7lxhd3lsJCLp+G6ZAqURzkoTlC8EWIAw=="></enclosure>
+    </item>
+    <item>
       <title>Version 3.0.1</title>
       <pubDate>Wed, 30 Dec 2026 20:26:31 GMT</pubDate>
       <sparkle:version>3.0.1</sparkle:version>
@@ -175,6 +190,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: nD+w3OHBwPob2O59lJyZc23kNQ0eEBSnvwP6LetHXN/cROAgmMQVG5SNgN987oRawkI4/Wl3PUCZpFoGholvAA==
-length: 22382
+edSignature: do7cn48gGwBZhfNOHysGKGua9SyHCTFVpohGbhqLWW2sVfP7ePURxwhW4h2i3bZsfskRiXkm/NW86q1aNfQ4Ag==
+length: 24200
 -->

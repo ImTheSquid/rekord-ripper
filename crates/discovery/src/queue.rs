@@ -1663,7 +1663,7 @@ mod tests {
         add_file(&db, &p, "Different title")?;
         bind(&db, id, Some(&catalog::inventory(&db)?[0]))?;
         fs::copy(&p, &q)?;
-        fs::write(&p, b"two")?;
+        fs::write(&p, b"two-replaced")?;
         add_file(&db, &p, "Different title")?;
         add_file(&db, &q, "New title")?;
         remember(&db)?;

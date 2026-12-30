@@ -2,7 +2,7 @@
 
 [package]
 name = "rekord-ripper-win"
-version = "3.0.1"
+version = "3.0.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
