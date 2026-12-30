@@ -155,8 +155,19 @@ impl Discovery {
         if let Err(error) = thread::Builder::new()
             .name("discovery".into())
             .spawn(move || {
-                if let Err(e) = run(receiver, &output) {
-                    publish(&output, json!({ "status": format!("{e:#}") }));
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(receiver, &output)
+                })) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => publish(&output, json!({ "status": format!("{e:#}") })),
+                    Err(payload) => {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                            .unwrap_or("unexpected panic");
+                        publish(&output, json!({ "status": format!("Discovery error: {msg}") }));
+                    }
                 }
             })
         {

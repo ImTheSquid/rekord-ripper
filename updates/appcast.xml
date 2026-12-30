@@ -8,6 +8,20 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.1</title>
+      <pubDate>Wed, 30 Dec 2026 20:26:31 GMT</pubDate>
+      <sparkle:version>3.0.1</sparkle:version>
+      <sparkle:shortVersionString>3.0.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Bug Fixes&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Discovery Unicode crash fix&lt;/strong&gt; (thanks @MatthewStanciu, #7): Fixed a UTF-8 char-boundary panic when matching track titles or filenames with a multibyte character immediately before a BPM suffix (e.g. &lt;code&gt;Scissor Krane「TEST3」159BPM&lt;/code&gt;).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Discovery startup &amp;amp; crash resilience:&lt;/strong&gt; Discovery now catches unexpected background worker panics cleanly instead of leaving the UI stuck on a missing-data decode error, and macOS waits for the first snapshot before decoding.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.1/RekordRipper-macos-arm64.zip" length="35847403" type="application/octet-stream" sparkle:edSignature="gIXpa5sxRuiVtG3ZBUj4ioz1eyvMsGbfhNv05H2BOslXgQxUZtg+K1pkrl0qj8IJ5UWOwk3DxzZEVJ6//TI8Cg=="></enclosure>
+    </item>
+    <item>
       <title>Version 3.0.0</title>
       <pubDate>Wed, 30 Dec 2026 16:04:01 GMT</pubDate>
       <sparkle:version>3.0.0</sparkle:version>
@@ -161,6 +175,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 1ocJm0AmZ4fnpjkanC9zqdqBDJPOOWvv+fkCXvGC7hBu12j3tc9JUF+wDlrnAz4N21dB7/llr3tr5enpqH6rBw==
-length: 21039
+edSignature: nD+w3OHBwPob2O59lJyZc23kNQ0eEBSnvwP6LetHXN/cROAgmMQVG5SNgN987oRawkI4/Wl3PUCZpFoGholvAA==
+length: 22382
 -->

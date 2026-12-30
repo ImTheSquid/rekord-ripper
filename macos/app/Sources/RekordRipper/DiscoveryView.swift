@@ -341,7 +341,7 @@ final class DiscoveryModel {
 
     private func refresh() {
         let text = core.snapshot_json().toString()
-        guard text != previous else { return }
+        guard text != previous, text != "{}" else { return }
         previous = text
         let data = Data(text.utf8)
         do {
