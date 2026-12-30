@@ -543,9 +543,7 @@ fn clean_bounce_stem(stem: &str) -> Option<String> {
             None => (trimmed, false),
         };
         if had_bpm_word || stripped_meta {
-            let digit_start = body
-                .rfind(|c: char| !c.is_ascii_digit())
-                .map_or(0, |i| i + 1);
+            let digit_start = body.trim_end_matches(|c: char| c.is_ascii_digit()).len();
             let digits = &body[digit_start..];
             let prefix = &body[..digit_start];
             if (2..=3).contains(&digits.len())
@@ -1440,6 +1438,29 @@ pub(crate) fn search_local_with_library(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounce_suffixes_preserve_unicode_boundaries() {
+        for stem in [
+            "Scissor Krane「TEST3」159BPM",
+            "Café170BPM",
+            "Track🦀170BPM",
+            "Track日本語BPM",
+            "170bpm",
+        ] {
+            assert_eq!(clean_bounce_stem(stem), None, "{stem}");
+        }
+        for (stem, expected) in [
+            ("日本語Track170BPM", "日本語track"),
+            ("音楽 FINAL", "音楽"),
+            ("warpmode170_320k", "warpmode"),
+            ("Trap Queen 175bpm", "trapqueen"),
+            ("Track_174_master", "track"),
+        ] {
+            assert_eq!(clean_bounce_stem(stem).as_deref(), Some(expected), "{stem}");
+        }
+    }
+
     #[test]
     fn legacy_deferred_requests_return_to_wanted_and_holds_require_review() -> Result<()> {
         let db = discovery_db()?;
