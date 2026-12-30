@@ -255,6 +255,144 @@ fn collection(
     Ok(by_id.into_values().collect())
 }
 
+/// All live local tracks in Rekordbox `master.db`, regardless of whether
+/// their files live in the watched Discovery folders or the configured
+/// playlist series. Used by manual "Match Local Track" so any imported local
+/// track (including newly imported Collection tracks and Cloud Sync files)
+/// can be found and bound.
+pub fn all_local_tracks() -> Result<Vec<crate::catalog::Local>> {
+    let db = MasterDb::open().context("opening the Rekordbox library")?;
+    db.conn.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
+    let cloud_root = rekord_ripper::paths::cloud_sync_root();
+    all_local_tracks_from_conn(&db.conn, cloud_root.as_deref())
+}
+
+fn is_native_local_path(p: &str) -> bool {
+    if p.is_empty() || p.starts_with("/contents_") {
+        return false;
+    }
+    if cfg!(windows) {
+        p.len() >= 3 && p.as_bytes()[1] == b':' && matches!(p.as_bytes()[2], b'/' | b'\\')
+    } else {
+        p.starts_with('/')
+    }
+}
+
+fn normalize_native_path(p: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(p.replace('/', "\\"))
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+fn resolve_db_local_path(
+    folder_path: &str,
+    org_folder_path: &str,
+    cloud_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if is_native_local_path(folder_path) {
+        return Some(normalize_native_path(folder_path));
+    }
+    if is_native_local_path(org_folder_path) {
+        return Some(normalize_native_path(org_folder_path));
+    }
+    if let Some(root) = cloud_root {
+        for raw in [folder_path, org_folder_path] {
+            let rel = raw.trim_start_matches(['/', '\\']);
+            if !rel.is_empty() && raw.starts_with("/contents_") {
+                return Some(root.join(rel));
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the actual on-disk path for a Rekordbox track ID when binding a
+/// manual match (falls back to Cloud Sync root if the original path moved).
+pub fn resolve_track_file_on_disk(track_id: &str) -> Result<Option<PathBuf>> {
+    let db = MasterDb::open().context("opening the Rekordbox library")?;
+    db.conn.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
+    let row: Option<(String, Option<String>)> = db
+        .conn
+        .query_row(
+            "SELECT coalesce(FolderPath,''), OrgFolderPath FROM djmdContent
+             WHERE ID=?1 AND coalesce(rb_local_deleted,0)=0
+               AND coalesce(FileType,0) NOT IN (19,21,25,26)
+             LIMIT 1",
+            [track_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((fp, org)) = row else {
+        return Ok(None);
+    };
+    let cloud_root = rekord_ripper::paths::cloud_sync_root();
+    let folder_opt = (!fp.is_empty()).then_some(fp.as_str());
+    let org_opt = org.as_deref().filter(|s| !s.is_empty());
+    Ok(rekord_ripper::paths::resolve_audio_path(
+        folder_opt,
+        org_opt,
+        cloud_root.as_deref(),
+    ))
+}
+
+pub(crate) fn all_local_tracks_from_conn(
+    conn: &rusqlite::Connection,
+    cloud_root: Option<&Path>,
+) -> Result<Vec<crate::catalog::Local>> {
+    let has_subtitle = conn
+        .prepare("PRAGMA table_info(djmdContent)")
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(1))
+                .ok()
+                .map(|rows| {
+                    rows.filter_map(Result::ok)
+                        .any(|c| c.eq_ignore_ascii_case("Subtitle"))
+                })
+        })
+        .unwrap_or(false);
+    let subtitle_col = if has_subtitle { "c.Subtitle" } else { "NULL" };
+    let sql = format!(
+        "SELECT c.ID, coalesce(c.FolderPath,''), coalesce(c.OrgFolderPath,''),
+                c.Title, a.Name, b.Name, c.Length, {subtitle_col}
+         FROM djmdContent c
+         LEFT JOIN djmdArtist a ON c.ArtistID=a.ID
+         LEFT JOIN djmdAlbum b ON c.AlbumID=b.ID
+         WHERE coalesce(c.rb_local_deleted,0)=0
+           AND coalesce(c.FileType,0) NOT IN (19,21,25,26)
+           AND (coalesce(c.FolderPath,'')<>'' OR coalesce(c.OrgFolderPath,'')<>'')"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let fp: String = row.get(1)?;
+        let org: String = row.get(2)?;
+        let Some(path) = resolve_db_local_path(&fp, &org, cloud_root) else {
+            continue;
+        };
+        let raw_title = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+        let subtitle = row.get::<_, Option<String>>(7)?;
+        let title =
+            rekord_ripper::library::combine_title_and_mix(&raw_title, subtitle.as_deref());
+        out.push(crate::catalog::Local {
+            path,
+            title,
+            artist: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            album: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            seconds: row.get::<_, Option<i64>>(6)?.unwrap_or_default(),
+            track: Some(id),
+            filed: true,
+            moved: false,
+            ..Default::default()
+        });
+    }
+    Ok(out)
+}
+
 pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
     crate::platform::file_identity(path)
 }
@@ -325,10 +463,27 @@ fn classify_with_prefix(
     // Filesystem identity handles macOS case and Unicode spelling differences.
     let mut active = HashMap::<_, Membership>::new();
     let mut missing = HashMap::new();
+    let cloud_root = rekord_ripper::paths::cloud_sync_root();
     for r in records {
+        let cloud_path = cloud_root.as_deref().and_then(|root| {
+            let s = r.path.to_string_lossy();
+            s.starts_with("/contents_")
+                .then(|| root.join(s.trim_start_matches(['/', '\\'])))
+        });
         let current = file_id(&r.path)?;
         let original = file_id(&r.original)?;
-        for (id, direct, src) in [(current, true, &r.path), (original, false, &r.original)] {
+        let cloud = match cloud_path.as_deref() {
+            Some(p) => file_id(p)?,
+            None => None,
+        };
+        let mut candidates: Vec<(Option<(u64, u64)>, bool, &Path)> = vec![
+            (current, true, r.path.as_path()),
+            (original, false, r.original.as_path()),
+        ];
+        if let Some(p) = cloud_path.as_deref() {
+            candidates.push((cloud, false, p));
+        }
+        for (id, direct, src) in candidates {
             let Some(id) = id else { continue };
             if !direct && current == Some(id) {
                 continue;
@@ -339,7 +494,7 @@ fn classify_with_prefix(
             let priority = (direct, r.membership.in_target);
             if entry.track.is_none() || priority > entry.track_priority {
                 entry.track = r.membership.track.clone();
-                entry.path = Some(src.clone());
+                entry.path = Some(src.to_path_buf());
                 entry.track_priority = priority;
             }
             entry.in_target |= r.membership.in_target;
@@ -349,6 +504,7 @@ fn classify_with_prefix(
         }
         if current.is_none()
             && original.is_none()
+            && cloud.is_none()
             && !r.path.to_string_lossy().starts_with("/contents_")
             && let Some(key) = r.size.and_then(|size| move_key(&r.path, size))
         {
@@ -696,6 +852,26 @@ mod tests {
         assert!(paths.contains(&target_file));
         assert!(!paths.contains(&unrelated_file));
         assert!(files.iter().all(|f| f.status == View::Filed));
+        Ok(())
+    }
+
+    #[test]
+    fn all_local_tracks_includes_collection_and_unrelated_playlist_tracks() -> Result<()> {
+        let outside = tempfile::tempdir()?;
+        let db = test_db()?;
+        let col_file = outside.path().join("fresh-import.flac");
+        let stream_path = "https://soundcloud.com/artist/track";
+        fs::write(&col_file, b"audio")?;
+        db.execute(
+            "INSERT INTO djmdContent(ID,FolderPath,FileSize,FileType,rb_local_deleted,Title)
+             VALUES('c1',?1,5,5,0,'Fresh Import'),('s1',?2,0,19,0,'Stream Track')",
+            rusqlite::params![col_file.to_str(), stream_path],
+        )?;
+        let locals = all_local_tracks_from_conn(&db, None)?;
+        assert_eq!(locals.len(), 1);
+        assert_eq!(locals[0].track.as_deref(), Some("c1"));
+        assert_eq!(locals[0].title, "Fresh Import");
+        assert!(locals[0].filed);
         Ok(())
     }
 }
