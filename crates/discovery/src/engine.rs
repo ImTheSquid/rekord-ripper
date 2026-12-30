@@ -226,13 +226,14 @@ impl Review {
             .collect::<HashSet<_>>();
         let items = entries.iter().filter(|e| selected.contains(&e.id()))
             .map(|e| {
+                let is_covered = e.covered() || covered.contains(&e.id());
                 let show_price = included.contains(&e.id()) || e.page();
                 json!({
                     "id":e.id(), "title":e.req.label(), "provider":e.provider(),
                     "sources":e.providers(), "offer":e.pick.choice.as_ref().map(|c| &c.label),
                     "price":if show_price { batch::price_label(&e.pick, prices) } else { String::new() },
-                    "covered":covered.contains(&e.id()), "included":included.contains(&e.id()),
-                    "approved":e.page(), "editable":e.editable(), "state":e.state,
+                    "covered":is_covered, "included":included.contains(&e.id()),
+                    "approved":e.page(), "editable":e.editable() && !is_covered, "state":e.state,
                     "offer_warning": e.req.offer.as_ref().and_then(|o| o.warning_summary()),
                     "page": e.page().then(|| e.pick.choice.as_ref().and_then(|c| c.url.as_deref())).flatten(),
                     "open_url": e.pick.choice.as_ref().and_then(|c| c.url.as_deref()),
@@ -875,12 +876,17 @@ impl Engine {
                     review.cart_items.is_empty() || !self.cart.busy(),
                     "Wait for the current Bandcamp cart update."
                 );
-                review.plan.approve(&self.db, !self.live)?;
+                let covered_siblings = review.plan.approve(&self.db, !self.live)?;
                 if !review.cart_items.is_empty() {
                     self.cart.start(&self.db, review.cart_items)?;
                 }
                 return Ok(Some(if review.plan.work.is_empty() {
                     "Already approved.".into()
+                } else if covered_siblings > 0 {
+                    format!(
+                        "Approved · {covered_siblings} related album {} covered.",
+                        if covered_siblings == 1 { "item" } else { "items" }
+                    )
                 } else {
                     "Approved.".into()
                 }));
@@ -888,7 +894,7 @@ impl Engine {
             Action::Manual { id } => {
                 let mut entry = self.entry(id)?;
                 ensure!(
-                    !entry.locked() && !entry.page(),
+                    !entry.locked() && !entry.page() && !entry.covered(),
                     "Cancel the running or approved transfer before changing its mode."
                 );
                 entry.toggle(&self.db)?;
@@ -911,7 +917,32 @@ impl Engine {
                 self.cart.start(&self.db, items)?;
             }
             Action::StopCart => self.cart.cancel(),
-            Action::Exclude { key } => self.row(&key)?.toggle_excluded(&self.db)?,
+            Action::Exclude { key } => {
+                let row = self.row(&key)?;
+                let excluding = row.group != Group::Excluded;
+                row.toggle_excluded(&self.db)?;
+                if excluding
+                    && let Some(req) = &row.request
+                {
+                    let is_browser_album = self
+                        .db
+                        .0
+                        .query_row(
+                            "SELECT state FROM batch WHERE id=?1",
+                            [req.item.id],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .ok()
+                        .is_some_and(|s| matches!(s.as_str(), "browser" | "opened"));
+                    if is_browser_album {
+                        batch::release_covered(
+                            &self.db,
+                            req.item.id,
+                            "Album excluded · review again",
+                        )?;
+                    }
+                }
+            }
             Action::ReviewFile { key } => {
                 ensure!(self.live, "Enable Live to approve filing.");
                 let row = self.row(&key)?;
@@ -1057,7 +1088,7 @@ impl Engine {
                     let _ = self.scheduler.cancel(&self.db, &HashSet::from([id]));
                     self.db.0.execute(
                         "UPDATE batch SET state='saved', note='Saved · manual file', updated=unixepoch()
-                         WHERE id=?1 AND state IN ('browser','opened','pick','review','failed','queued','running')",
+                         WHERE id=?1 AND state IN ('browser','opened','pick','review','failed','queued','running','covered')",
                         [id],
                     )?;
                     self.scan_at = Instant::now();
@@ -1422,7 +1453,13 @@ impl Engine {
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let prices = batch::prices(&self.db)?;
-        let jobs = batch::entries(&self.db)?
+        let batch_entries = batch::entries(&self.db)?;
+        let covered_notes: std::collections::HashMap<i64, String> = batch_entries
+            .iter()
+            .filter(|e| e.covered())
+            .map(|e| (e.id(), e.note.clone()))
+            .collect();
+        let jobs = batch_entries
             .into_iter()
             .map(|e| {
                 let mut note = if e.page() && e.note == "o open · n next browser page" {
@@ -1440,23 +1477,39 @@ impl Engine {
                    "url": e.pick.choice.as_ref().and_then(|c| c.url.as_deref())})
             })
             .collect::<Vec<_>>();
-        let rows = queue::snapshot(&self.db)?.iter().map(|r| json!({
-            "key": r.key(), "title": r.label(), "status": r.status(),
-            "id": r.request.as_ref().map(|q| q.item.id),
-            "source":r.request.as_ref().map(|q| q.item.source()),
-            "url": r.request.as_ref().map(|q| &q.item.url),
-            "group": match r.group { Group::Need => "Wanted", Group::Downloaded => "Downloaded",
-                                     Group::Filed => "Filed", Group::Excluded => "Excluded" },
-            "detail": r.hint.as_ref().map(|h| h.describe()).or_else(|| r.local.as_ref().and_then(|f| f.error.clone())),
-            "path": r.local.as_ref().map(|f| &f.file.path),
-            "track_id": r.local.as_ref().and_then(|f| f.file.track.as_deref()),
-            "local_title": r.local.as_ref().map(|f| f.file.label()),
-            "candidate_path": r.hint.as_ref().and_then(|h| h.candidate.as_ref()).map(|f| &f.file.path),
-            "candidate_title": r.hint.as_ref().and_then(|h| h.candidate.as_ref()).map(|f| f.file.label()),
-            "has_match": r.hint.is_some(),
-            "loading": r.request.as_ref().is_some_and(queue::Request::loading_metadata),
-            "offer_warning": r.request.as_ref().and_then(|q| q.offer.as_ref()).and_then(|o| o.warning_summary()),
-        })).collect::<Vec<_>>();
+        let rows = queue::snapshot(&self.db)?.iter().map(|r| {
+            let covered_note = (r.group == Group::Need && r.hint.is_none())
+                .then(|| r.request.as_ref().and_then(|q| covered_notes.get(&q.item.id)))
+                .flatten();
+            let status = if covered_note.is_some() {
+                "In Album"
+            } else {
+                r.status()
+            };
+            let detail = r
+                .hint
+                .as_ref()
+                .map(|h| h.describe())
+                .or_else(|| r.local.as_ref().and_then(|f| f.error.clone()))
+                .or_else(|| covered_note.cloned());
+            json!({
+                "key": r.key(), "title": r.label(), "status": status,
+                "id": r.request.as_ref().map(|q| q.item.id),
+                "source":r.request.as_ref().map(|q| q.item.source()),
+                "url": r.request.as_ref().map(|q| &q.item.url),
+                "group": match r.group { Group::Need => "Wanted", Group::Downloaded => "Downloaded",
+                                         Group::Filed => "Filed", Group::Excluded => "Excluded" },
+                "detail": detail,
+                "path": r.local.as_ref().map(|f| &f.file.path),
+                "track_id": r.local.as_ref().and_then(|f| f.file.track.as_deref()),
+                "local_title": r.local.as_ref().map(|f| f.file.label()),
+                "candidate_path": r.hint.as_ref().and_then(|h| h.candidate.as_ref()).map(|f| &f.file.path),
+                "candidate_title": r.hint.as_ref().and_then(|h| h.candidate.as_ref()).map(|f| f.file.label()),
+                "has_match": r.hint.is_some(),
+                "loading": r.request.as_ref().is_some_and(queue::Request::loading_metadata),
+                "offer_warning": r.request.as_ref().and_then(|q| q.offer.as_ref()).and_then(|o| o.warning_summary()),
+            })
+        }).collect::<Vec<_>>();
         let offers = self.offers.iter().enumerate().map(|(index, c)| {
             let release = bandcamp::canonical(c.key()).and_then(|url| prices.get(&url));
             let tracklist = c.fetch.as_ref().and_then(|f| f.album.as_ref()).map(|a| a.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>())

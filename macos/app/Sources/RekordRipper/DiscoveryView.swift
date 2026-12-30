@@ -100,15 +100,16 @@ final class DiscoveryModel {
 
     private func awaitingSourceRank(_ row: DiscoverySnapshot.Row, jobsByID: [Int64: DiscoverySnapshot.Job]) -> Int {
         let jobState = row.requestID.flatMap { jobsByID[$0]?.state } ?? ""
+        if ["queued", "running", "browser", "opened", "covered", "saved"].contains(jobState)
+            || ["Queued", "In Album"].contains(row.status) {
+            return 2
+        }
         if ["review", "failed"].contains(jobState)
             || ["Check", "Wanted", "Loading…", "Review", "Retry"].contains(row.status) {
             return 0
         }
         if ["SC Free DL", "Offer ↗", "Soulseek", "Artist ↗"].contains(row.status) || jobState == "pick" {
             return 1
-        }
-        if ["queued", "running", "browser", "opened"].contains(jobState) || row.status == "Queued" {
-            return 2
         }
         return 3
     }
@@ -526,6 +527,7 @@ struct DiscoverySnapshot: Decodable {
                 if covered { return "Covered by another release" }
                 switch state {
                 case "skip": return "Manual only"
+                case "covered": return "Covered by album"
                 case "queued": return "Queued for download"
                 case "running": return "Downloading"
                 case "saved": return "Downloaded"

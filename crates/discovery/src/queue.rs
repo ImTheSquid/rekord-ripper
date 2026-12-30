@@ -349,7 +349,7 @@ pub fn norm(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .collect()
 }
-fn title(s: &str) -> String {
+pub(crate) fn title(s: &str) -> String {
     let s = s
         .split_once(" -- ")
         .filter(|(date, _)| {
@@ -369,7 +369,7 @@ fn title(s: &str) -> String {
     result
 }
 // Only split explicit artist credits. Keep every mix/version word intact.
-fn split_credit(s: &str) -> Option<(String, String)> {
+pub(crate) fn split_credit(s: &str) -> Option<(String, String)> {
     [" - ", " – ", " — "]
         .iter()
         .find_map(|sep| s.split_once(sep))
@@ -378,7 +378,7 @@ fn split_credit(s: &str) -> Option<(String, String)> {
 
 /// Strip a leading track number (`"01 "`, `"02. "`, `"12 - "`) from a Bandcamp
 /// track segment inside a 3-part filename like `"Artist - Album - 01 Title"`.
-fn strip_track_number(s: &str) -> Option<&str> {
+pub(crate) fn strip_track_number(s: &str) -> Option<&str> {
     let trimmed = s.trim_start();
     let digits_end = trimmed
         .bytes()

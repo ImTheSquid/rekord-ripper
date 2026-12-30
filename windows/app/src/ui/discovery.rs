@@ -115,7 +115,13 @@ pub fn visible_discovery_rows(state: &AppState) -> Vec<&serde_json::Value> {
                     let job_state = row_id(row)
                         .and_then(|id| jobs_by_id.get(&id).map(String::as_str))
                         .unwrap_or("");
-                    if matches!(job_state, "review" | "failed")
+                    if matches!(
+                        job_state,
+                        "queued" | "running" | "browser" | "opened" | "covered" | "saved"
+                    ) || matches!(status, "Queued" | "In Album")
+                    {
+                        2
+                    } else if matches!(job_state, "review" | "failed")
                         || matches!(status, "Check" | "Wanted" | "Loading…" | "Review" | "Retry")
                     {
                         0
@@ -123,10 +129,6 @@ pub fn visible_discovery_rows(state: &AppState) -> Vec<&serde_json::Value> {
                         || job_state == "pick"
                     {
                         1
-                    } else if matches!(job_state, "queued" | "running" | "browser" | "opened")
-                        || status == "Queued"
-                    {
-                        2
                     } else {
                         3
                     }
@@ -709,6 +711,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 } else if status.eq_ignore_ascii_case("Filed")
                     || status.eq_ignore_ascii_case("Downloaded")
                     || status == "SC Free DL"
+                    || status == "In Album"
                 {
                     TONE_GOOD
                 } else {

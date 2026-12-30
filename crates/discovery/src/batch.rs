@@ -25,6 +25,8 @@ pub struct Pick {
     pub track: Option<Choice>,
     pub amount: Option<u64>,
     pub currency: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_by: Option<i64>,
 }
 impl Pick {
     pub fn new(choice: Choice) -> Self {
@@ -54,6 +56,9 @@ impl Pick {
     }
     pub fn album(&self) -> Option<&crate::peer_album::Album> {
         self.fetch()?.album.as_ref()
+    }
+    pub fn is_album(&self) -> bool {
+        self.album().is_some() || self.bc().is_some_and(|u| u.contains("/album/"))
     }
     // slskd can advertise a different bitrate for the same lossless file in
     // search and folder listings. Peer and path determine transfer identity.
@@ -205,6 +210,9 @@ impl Entry {
     pub fn locked(&self) -> bool {
         matches!(self.state.as_str(), "running" | "queued" | "saved")
     }
+    pub fn covered(&self) -> bool {
+        self.state == "covered"
+    }
     pub fn page(&self) -> bool {
         matches!(self.state.as_str(), "browser" | "opened")
     }
@@ -232,12 +240,20 @@ impl Entry {
             !self.locked(),
             "Cancel the transfer before changing source."
         );
+        ensure!(
+            !self.covered(),
+            "Covered by an approved album · cancel the album to change this track."
+        );
         // Keep unchanged approvals and their download timestamps intact.
         // A different source, release or amount requires a new approval.
         if self.page() && self.pick == pick {
             return Ok(());
         }
+        if self.pick.is_album() {
+            release_covered(db, self.id(), "")?;
+        }
         self.pick = pick;
+        self.pick.covered_by = None;
         if self.state == "skip" {
             self.set(db, "skip", "Manual only")
         } else {
@@ -246,10 +262,21 @@ impl Entry {
     }
     pub fn skip(&mut self, db: &Inbox) -> Result<()> {
         ensure!(self.state != "saved", "Already saved · awaiting scan");
+        ensure!(
+            !self.covered(),
+            "Covered by an approved album · cancel the album to change this track."
+        );
+        if self.pick.is_album() {
+            release_covered(db, self.id(), "")?;
+        }
         self.set(db, "skip", "Manual only")
     }
     pub fn toggle(&mut self, db: &Inbox) -> Result<()> {
         ensure!(self.state != "saved", "Already saved · awaiting scan");
+        ensure!(
+            !self.covered(),
+            "Covered by an approved album · cancel the album to change this track."
+        );
         if self.state == "skip" || self.state == "review" || self.state == "failed" {
             ensure!(self.pick.choice.is_some(), "Choose a source first");
             self.set(db, "pick", "")
@@ -323,38 +350,61 @@ pub fn entries_with_review(db: &Inbox) -> Result<(Vec<Entry>, usize)> {
         }
         let (mut pick, state, note) = match saved {
             Some((sig, json, state, note))
-                if sig == signature(&req) || matches!(state.as_str(), "queued" | "running") =>
+                if sig == signature(&req)
+                    || matches!(state.as_str(), "queued" | "running" | "covered") =>
             {
                 let mut saved: Pick = serde_json::from_str(&json)?;
-                if matches!(state.as_str(), "pick" | "review" | "failed" | "skip")
-                    && let Some(c) = saved.choice.as_ref()
-                    && c.source == "SC Free DL"
-                {
-                    let key = c.key().to_owned();
-                    if let Some(fresh) = choices(&req)
-                        .into_iter()
-                        .find(|cand| cand.source == "SC Free DL" && cand.key() == key)
-                    {
-                        saved.choice = Some(fresh);
-                    }
-                }
-                if matches!(state.as_str(), "pick" | "review" | "failed" | "skip")
-                    && let Some(s) = saved.choice.as_mut().and_then(|c| c.fetch.as_mut())
-                {
-                    s.refresh_backups(&req);
-                }
-                // Older versions pinned search actions like real releases.
-                // Never turn such a pin into an approved transfer.
-                if saved.choice.as_ref().is_some_and(Choice::is_search) {
-                    let (mut p, _) = propose(&req);
-                    p.prefer_album(&cached);
-                    if state == "skip" {
-                        (p, state, note)
+                if state == "covered" {
+                    let still_covered = saved
+                        .covered_by
+                        .map(|owner_id| owner_active_album(db, owner_id))
+                        .transpose()?
+                        .unwrap_or(false);
+                    if still_covered {
+                        (saved, state, note)
                     } else {
-                        (p, "review".into(), "Review source to include".into())
+                        saved.covered_by = None;
+                        let (mut p, _) = if saved.choice.is_some()
+                            && !saved.choice.as_ref().is_some_and(Choice::is_search)
+                        {
+                            (saved, "review")
+                        } else {
+                            propose(&req)
+                        };
+                        p.prefer_album(&cached);
+                        (p, "review".into(), String::new())
                     }
                 } else {
-                    (saved, state, note)
+                    if matches!(state.as_str(), "pick" | "review" | "failed" | "skip")
+                        && let Some(c) = saved.choice.as_ref()
+                        && c.source == "SC Free DL"
+                    {
+                        let key = c.key().to_owned();
+                        if let Some(fresh) = choices(&req)
+                            .into_iter()
+                            .find(|cand| cand.source == "SC Free DL" && cand.key() == key)
+                        {
+                            saved.choice = Some(fresh);
+                        }
+                    }
+                    if matches!(state.as_str(), "pick" | "review" | "failed" | "skip")
+                        && let Some(s) = saved.choice.as_mut().and_then(|c| c.fetch.as_mut())
+                    {
+                        s.refresh_backups(&req);
+                    }
+                    // Older versions pinned search actions like real releases.
+                    // Never turn such a pin into an approved transfer.
+                    if saved.choice.as_ref().is_some_and(Choice::is_search) {
+                        let (mut p, _) = propose(&req);
+                        p.prefer_album(&cached);
+                        if state == "skip" {
+                            (p, state, note)
+                        } else {
+                            (p, "review".into(), "Review source to include".into())
+                        }
+                    } else {
+                        (saved, state, note)
+                    }
                 }
             }
             Some((_, _, state, _)) if state == "skip" => (
@@ -428,7 +478,422 @@ pub fn finish(db: &Inbox, id: i64, state: &str, note: &str) -> Result<()> {
             params![id, state, note],
         )
     })?;
+    if state == "failed" {
+        release_covered(db, id, "Album failed · retry album or choose source")?;
+    }
     Ok(())
+}
+
+pub fn release_covered(db: &Inbox, owner_id: i64, note: &str) -> Result<usize> {
+    Ok(crate::inbox::retry_busy(|| {
+        db.0.execute(
+            "UPDATE batch
+             SET state='review',
+                 note=?2,
+                 pick=json_remove(pick, '$.covered_by'),
+                 updated=unixepoch()
+             WHERE state='covered'
+               AND CAST(json_extract(pick, '$.covered_by') AS INTEGER)=?1",
+            params![owner_id, note],
+        )
+    })?)
+}
+
+fn owner_active_album(db: &Inbox, owner_id: i64) -> Result<bool> {
+    let row: Option<(String, String)> = db
+        .0
+        .query_row(
+            "SELECT state, pick FROM batch WHERE id=?1",
+            [owner_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((state, json)) = row else {
+        return Ok(false);
+    };
+    if !matches!(
+        state.as_str(),
+        "queued" | "running" | "browser" | "opened" | "saved"
+    ) {
+        return Ok(false);
+    }
+    let pick: Pick = serde_json::from_str(&json).unwrap_or_default();
+    Ok(pick.is_album())
+}
+
+fn is_various_artist(norm_artist: &str) -> bool {
+    matches!(norm_artist, "variousartists" | "various" | "va" | "compilation")
+}
+
+fn artist_matches_request(candidate: &str, req: &Request) -> bool {
+    let cand = queue::norm(candidate);
+    if cand.is_empty() {
+        return false;
+    }
+    let meta = req.meta.as_ref();
+    let slug = req
+        .item
+        .url
+        .strip_prefix("https://soundcloud.com/")
+        .and_then(|s| s.split('/').next())
+        .map(queue::norm)
+        .unwrap_or_default();
+    let mut names = vec![slug];
+    if let Some(m) = meta {
+        names.push(queue::norm(&m.artist));
+        names.push(queue::norm(&m.uploader));
+        if let Some((head, _)) = m.artist.split_once(" (@") {
+            names.push(queue::norm(head));
+        }
+    }
+    if let Some((credited, _)) = req.credited_track() {
+        names.push(queue::norm(&credited));
+    }
+    names.into_iter().any(|n| {
+        !n.is_empty()
+            && (cand == n
+                || (cand.len() >= 4 && n.contains(&cand))
+                || (n.len() >= 4 && cand.contains(&n)))
+    })
+}
+
+fn clean_album_folder(folder: &str) -> String {
+    let mut cur = folder.trim();
+    loop {
+        let trimmed = cur.trim_end();
+        let Some((open, _)) = [('(', ')'), ('[', ']')]
+            .into_iter()
+            .find(|(_, c)| trimmed.ends_with(*c))
+        else {
+            break;
+        };
+        let Some(pos) = trimmed.rfind(open) else {
+            break;
+        };
+        let head = trimmed[..pos].trim_end();
+        if head.is_empty() {
+            break;
+        }
+        cur = head;
+    }
+    cur.trim().to_owned()
+}
+
+fn strip_album_track_prefix(stem: &str) -> &str {
+    if let Some(rest) = queue::strip_track_number(stem) {
+        return rest;
+    }
+    let s = stem.trim_start();
+    // Handle `1-01 Title`, `01_Title`, `01-Title`, `01.Title`, `A1 Title`.
+    let bytes = s.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0].is_ascii_digit()
+        && bytes[1] == b'-'
+        && bytes[2].is_ascii_digit()
+    {
+        let mut idx = 2;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let rest = &s[idx..];
+        if let Some(after) = rest
+            .strip_prefix(". ")
+            .or_else(|| rest.strip_prefix(" - "))
+            .or_else(|| rest.strip_prefix(' '))
+            .or_else(|| rest.strip_prefix('_'))
+            .or_else(|| rest.strip_prefix('-'))
+        {
+            let after = after.trim_start();
+            if !after.is_empty() {
+                return after;
+            }
+        }
+    }
+    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=3).contains(&digits) {
+        let rest = &s[digits..];
+        if let Some(after) = rest
+            .strip_prefix('_')
+            .or_else(|| rest.strip_prefix('-'))
+            .or_else(|| rest.strip_prefix('.'))
+        {
+            let after = after.trim_start();
+            if !after.is_empty() {
+                return after;
+            }
+        }
+    }
+    s
+}
+
+fn track_title_matches_request(
+    album_artist: &str,
+    track_title: &str,
+    req: &Request,
+) -> bool {
+    let req_title = queue::title(&req.title());
+    let req_credited = req
+        .credited_track()
+        .map(|(a, t)| (queue::norm(&a), queue::title(&t)));
+    if let Some((ta, tt)) = queue::split_credit(track_title)
+        && !ta.is_empty()
+        && tt.len() >= 3
+    {
+        if tt == req_title && artist_matches_request(&ta, req) {
+            return true;
+        }
+        if let Some((ra, rt)) = &req_credited
+            && tt == *rt
+            && (ta == *ra
+                || (ta.len() >= 4 && ra.contains(&ta))
+                || (ra.len() >= 4 && ta.contains(ra)))
+        {
+            return true;
+        }
+    }
+    let tt = queue::title(track_title);
+    if tt.len() < 3 {
+        return false;
+    }
+    if tt == req_title && artist_matches_request(album_artist, req) {
+        return true;
+    }
+    if let Some((_, rt)) = &req_credited
+        && tt == *rt
+        && artist_matches_request(album_artist, req)
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns true when approving `owner` (which holds a Bandcamp or Soulseek
+/// album pick) will also deliver `other` (either a track on that album or the
+/// album entry itself in the user's Wanted list).
+pub fn album_covers(owner: &Entry, other: &Entry, prices: &Prices) -> bool {
+    if owner.id() == other.id() || !owner.pick.is_album() {
+        return false;
+    }
+    let other_count = other.req.meta.as_ref().map_or(0, |m| m.count);
+    let other_seconds = other.req.meta.as_ref().map_or(0, |m| m.seconds);
+    let other_key = other.pick.key();
+
+    // 1. Bandcamp album coverage
+    if let Some(album_url) = owner.pick.bc().filter(|u| u.contains("/album/")) {
+        if other_key == album_url
+            || bandcamp::canonical(&other.req.item.url).as_deref() == Some(album_url.as_str())
+            || other
+                .req
+                .artist_link()
+                .and_then(bandcamp::canonical)
+                .as_deref()
+                == Some(album_url.as_str())
+        {
+            return true;
+        }
+        if let Some(rel) = prices.get(&album_url) {
+            let track_set: HashSet<&str> = rel.tracks.iter().map(String::as_str).collect();
+            if (!other_key.is_empty() && track_set.contains(other_key.as_str()))
+                || bandcamp::canonical(&other.req.item.url)
+                    .is_some_and(|u| track_set.contains(u.as_str()))
+                || other
+                    .req
+                    .artist_link()
+                    .and_then(bandcamp::canonical)
+                    .is_some_and(|u| track_set.contains(u.as_str()))
+            {
+                return true;
+            }
+            if let Some(offer) = &other.req.offer
+                && offer.hits.iter().any(|h| {
+                    h.backend == "bandcamp"
+                        && !h.mismatch(other_seconds)
+                        && bandcamp::canonical(&h.url).is_some_and(|u| {
+                            u == album_url || track_set.contains(u.as_str())
+                        })
+                })
+            {
+                return true;
+            }
+            if other_count > 0 {
+                let rel_title = queue::norm(&rel.title);
+                let other_title = queue::norm(&other.req.title());
+                if rel_title.len() >= 3 && other_title == rel_title {
+                    let rel_artist = queue::norm(&rel.artist);
+                    if artist_matches_request(&rel.artist, &other.req)
+                        || (rel.count > 0
+                            && other_count == rel.count
+                            && (rel_artist.is_empty() || is_various_artist(&rel_artist)))
+                    {
+                        return true;
+                    }
+                }
+            } else {
+                for (track_title, _) in &rel.singles {
+                    if track_title_matches_request(&rel.artist, track_title, &other.req) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Soulseek album coverage
+    if let Some(album) = owner.pick.album() {
+        let owner_cov = owner.pick.coverage();
+        if !owner_cov.is_disjoint(&other.pick.coverage()) {
+            return true;
+        }
+        if let Some(offer) = &other.req.offer
+            && offer.hits.iter().any(|h| {
+                h.backend == "soulseek"
+                    && crate::acquire::peer_file(&h.item_ref)
+                        .is_some_and(|(u, p)| owner_cov.contains(&format!("peer:{u}:{p}")))
+            })
+        {
+            return true;
+        }
+        let clean_folder = clean_album_folder(&album.folder);
+        let (folder_artist, folder_album) = [" - ", " – ", " — "]
+            .iter()
+            .find_map(|sep| clean_folder.split_once(sep))
+            .map(|(a, b)| (a.trim(), b.trim()))
+            .unwrap_or(("", clean_folder.as_str()));
+        let owner_artist = owner
+            .req
+            .meta
+            .as_ref()
+            .map(|m| m.artist.as_str())
+            .unwrap_or_default();
+        let fallback_artist = if !folder_artist.is_empty()
+            && !is_various_artist(&queue::norm(folder_artist))
+        {
+            folder_artist
+        } else {
+            owner_artist
+        };
+
+        if other_count > 0 {
+            let other_title = queue::norm(&other.req.title());
+            let clean_norm = queue::norm(&clean_folder);
+            let alb_norm = queue::norm(folder_album);
+            if other_title.len() >= 3
+                && (alb_norm == other_title
+                    || (other_count == album.tracks.len() && clean_norm.contains(&other_title)))
+                && (artist_matches_request(folder_artist, &other.req)
+                    || artist_matches_request(owner_artist, &other.req)
+                    || (other_count == album.tracks.len() && alb_norm == other_title))
+            {
+                return true;
+            }
+        } else {
+            let q = queue::Query::new(&other.req);
+            for track in &album.tracks {
+                let path = std::path::PathBuf::from(&track.name);
+                let raw_local = crate::catalog::Local {
+                    path: path.clone(),
+                    seconds: track.seconds,
+                    album: folder_album.into(),
+                    ..Default::default()
+                };
+                if q.matches_download(&queue::Key::new(&raw_local)) {
+                    return true;
+                }
+                let stem = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let bare = strip_album_track_prefix(&stem);
+                if let Some((ta, tt)) = [" - ", " – ", " — "]
+                    .iter()
+                    .find_map(|sep| bare.split_once(sep))
+                {
+                    let split_local = crate::catalog::Local {
+                        path: path.clone(),
+                        artist: ta.trim().into(),
+                        title: tt.trim().into(),
+                        album: folder_album.into(),
+                        seconds: track.seconds,
+                        ..Default::default()
+                    };
+                    if q.matches_download(&queue::Key::new(&split_local)) {
+                        return true;
+                    }
+                }
+                if !fallback_artist.is_empty() {
+                    let inferred = crate::catalog::Local {
+                        path: path.clone(),
+                        artist: fallback_artist.into(),
+                        title: bare.into(),
+                        album: folder_album.into(),
+                        seconds: track.seconds,
+                        ..Default::default()
+                    };
+                    if q.matches_download(&queue::Key::new(&inferred)) {
+                        return true;
+                    }
+                }
+                if track.seconds == 0
+                    && track_title_matches_request(fallback_artist, bare, &other.req)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn album_display_name(owner: &Entry, prices: &Prices) -> String {
+    if let Some(album) = owner.pick.album() {
+        return album.folder.clone();
+    }
+    if let Some(url) = owner.pick.bc()
+        && let Some(rel) = prices.get(&url)
+        && !rel.title.is_empty()
+    {
+        return if rel.artist.is_empty() {
+            rel.title.clone()
+        } else {
+            format!("{} — {}", rel.artist, rel.title)
+        };
+    }
+    owner.req.label()
+}
+
+/// Mark all other Wanted tracks/albums in `batch` covered by any newly approved
+/// album in `owners` as `state = "covered"` so they neither ask for approval
+/// again nor cause double-approval conflicts while the album downloads.
+pub fn cover_album_siblings(
+    db: &Inbox,
+    owners: &[Entry],
+    prices: &Prices,
+) -> Result<usize> {
+    let album_owners: Vec<&Entry> = owners.iter().filter(|e| e.pick.is_album()).collect();
+    if album_owners.is_empty() {
+        return Ok(0);
+    }
+    let owner_ids: HashSet<i64> = album_owners.iter().map(|e| e.id()).collect();
+    let mut covered = 0usize;
+    for mut other in entries(db)? {
+        if owner_ids.contains(&other.id()) {
+            continue;
+        }
+        if !matches!(other.state.as_str(), "pick" | "review" | "failed") {
+            continue;
+        }
+        if let Some(owner) = album_owners
+            .iter()
+            .find(|owner| album_covers(owner, &other, prices))
+        {
+            other.pick.covered_by = Some(owner.id());
+            let note = format!("Covered by album · {}", album_display_name(owner, prices));
+            other.set(db, "covered", &note)?;
+            covered += 1;
+        }
+    }
+    Ok(covered)
 }
 
 // The cursor lives alongside the immutable approval. Re-approving a Pick
@@ -553,6 +1018,7 @@ impl Plan {
         let mut plan = Self::default();
         let mut reserved = HashSet::new();
         let mut tracks = HashSet::new();
+        let mut album_owners: Vec<&Entry> = Vec::new();
         // Reserve existing approvals and album contents before considering singles.
         let mut ordered = rows
             .iter()
@@ -561,7 +1027,8 @@ impl Plan {
         ordered.sort_by_key(|e| {
             (
                 e.state == "pick",
-                e.pick.album().is_none() && !e.pick.key().contains("/album/"),
+                !e.pick.is_album(),
+                e.req.meta.as_ref().is_none_or(|m| m.count == 0),
             )
         });
         for e in ordered {
@@ -570,9 +1037,16 @@ impl Plan {
                 continue;
             }
             let coverage = e.pick.coverage();
-            let covered = tracks.contains(&key) || !reserved.is_disjoint(&coverage);
+            let covered = tracks.contains(&key)
+                || !reserved.is_disjoint(&coverage)
+                || album_owners
+                    .iter()
+                    .any(|owner| album_covers(owner, e, prices));
             if !covered {
                 reserved.extend(coverage);
+                if e.pick.is_album() {
+                    album_owners.push(e);
+                }
             }
             if let Some(r) = prices.get(&key) {
                 tracks.extend(r.tracks.iter().cloned());
@@ -604,12 +1078,25 @@ impl Plan {
             }
             plan.work.push(e.clone())
         }
+        // Also flag review/failed/already-covered rows when an active or picked
+        // album covers them so they don't ask for approval or cause conflicts.
+        for e in rows {
+            if matches!(e.state.as_str(), "covered" | "review" | "failed")
+                && !plan.covered.contains(&e.id())
+                && (e.covered()
+                    || album_owners
+                        .iter()
+                        .any(|owner| album_covers(owner, e, prices)))
+            {
+                plan.covered.push(e.id());
+            }
+        }
         plan
     }
     pub fn selected(rows: &[Entry], prices: &Prices, ids: &HashSet<i64>) -> Self {
         let relevant = rows
             .iter()
-            .filter(|entry| entry.state != "pick" || ids.contains(&entry.id()))
+            .filter(|entry| entry.locked() || entry.page() || ids.contains(&entry.id()))
             .cloned()
             .collect::<Vec<_>>();
         let mut plan = Self::new(&relevant, prices);
@@ -678,7 +1165,7 @@ impl Plan {
         self.work.retain(|e| e.pick.bc().is_some());
         self.pages = self.work.len();
     }
-    pub fn approve(&self, db: &Inbox, preview: bool) -> Result<()> {
+    pub fn approve(&self, db: &Inbox, preview: bool) -> Result<usize> {
         ensure!(!preview, "Preview · queue disabled");
         ensure!(
             !self.work.is_empty() || !self.retries.is_empty(),
@@ -686,6 +1173,7 @@ impl Plan {
         );
         let tx = db.writer()?;
         let current = entries(db)?;
+        let current_prices = prices(db)?;
         let selected: HashSet<_> = self
             .work
             .iter()
@@ -693,7 +1181,7 @@ impl Plan {
             .chain(self.retries.iter().map(|item| item.id))
             .chain(self.covered.iter().copied())
             .collect();
-        let proposed = Plan::selected(&current, &prices(db)?, &selected);
+        let proposed = Plan::selected(&current, &current_prices, &selected);
         ensure!(
             proposed.retries == self.retries,
             "Approvals changed · review again"
@@ -702,6 +1190,7 @@ impl Plan {
             proposed.totals == self.totals && proposed.unknown == self.unknown,
             "Prices changed · review again"
         );
+        let mut approved_albums = Vec::new();
         for mut e in self.work.clone() {
             ensure!(
                 proposed.work.iter().any(|n| n.id() == e.id()
@@ -709,6 +1198,7 @@ impl Plan {
                     && signature(&n.req) == signature(&e.req)),
                 "Plan changed · review again"
             );
+            e.pick.covered_by = None;
             if e.pick.fetch().is_some() {
                 e.set(db, "queued", "")?;
             } else {
@@ -729,9 +1219,13 @@ impl Plan {
                 };
                 e.set(db, "browser", note)?;
             }
+            if e.pick.is_album() {
+                approved_albums.push(e);
+            }
         }
+        let covered_siblings = cover_album_siblings(db, &approved_albums, &current_prices)?;
         tx.commit()?;
-        Ok(())
+        Ok(covered_siblings)
     }
 }
 
@@ -765,6 +1259,7 @@ pub fn reset_bandcamp(
             [id],
         )?;
         ensure!(changed == 1, "Bandcamp batch changed · review again");
+        release_covered(db, *id, "")?;
     }
     tx.commit()?;
     Ok(targets.len())
@@ -1375,6 +1870,270 @@ mod tests {
         let approved = entries(&db)?;
         assert_eq!(approved[0].state, "browser");
         assert!(approved[0].note.contains("cookies"));
+        Ok(())
+    }
+
+    #[test]
+    fn approving_soulseek_album_covers_sibling_likes_and_album_and_releases_on_cancel() -> Result<()>
+    {
+        use crate::peer_album::{Album as PeerAlbum, Track as PeerTrack};
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+
+        let mut sc1 = Link::parse("https://soundcloud.com/frostchildren/flatline")?;
+        sc1.meta = Some(Meta {
+            title: "FLATLINE".into(),
+            artist: "Frost Children".into(),
+            seconds: 165,
+            ..Default::default()
+        });
+        let mut sc2 = Link::parse("https://soundcloud.com/frostchildren/all-i-got")?;
+        sc2.meta = Some(Meta {
+            title: "ALL I GOT".into(),
+            artist: "Frost Children".into(),
+            seconds: 190,
+            ..Default::default()
+        });
+        let mut sc_album = Link::parse("https://soundcloud.com/frostchildren/sets/speed-run")?;
+        sc_album.meta = Some(Meta {
+            title: "SPEED RUN".into(),
+            artist: "Frost Children".into(),
+            count: 2,
+            ..Default::default()
+        });
+        let mut unrelated = Link::parse("https://soundcloud.com/otherartist/flatline")?;
+        unrelated.meta = Some(Meta {
+            title: "FLATLINE".into(),
+            artist: "Other Artist".into(),
+            seconds: 215,
+            ..Default::default()
+        });
+        db.save(&[sc1, sc2, sc_album, unrelated])?;
+
+        let rows = entries(&db)?;
+        let mut t1 = rows
+            .iter()
+            .find(|e| e.req.item.url.ends_with("/flatline") && e.req.meta.as_ref().unwrap().artist == "Frost Children")
+            .unwrap()
+            .clone();
+        let t2 = rows
+            .iter()
+            .find(|e| e.req.item.url.ends_with("/all-i-got"))
+            .unwrap()
+            .clone();
+        let alb = rows
+            .iter()
+            .find(|e| e.req.item.url.ends_with("/sets/speed-run"))
+            .unwrap()
+            .clone();
+        let other = rows
+            .iter()
+            .find(|e| e.req.item.url.contains("/otherartist/"))
+            .unwrap()
+            .clone();
+
+        // Give Track 2 a different Soulseek peer offer so it's in `pick` on another peer.
+        store_offer(
+            &db,
+            t2.id(),
+            &Offer {
+                hits: vec![Hit {
+                    backend: "soulseek".into(),
+                    item_ref: "soulseek:300:0:peerB:music/ALL I GOT.flac".into(),
+                    formats: Some(vec!["FLAC".into()]),
+                    artist: "Frost Children".into(),
+                    title: "ALL I GOT".into(),
+                    duration_secs: Some(190),
+                    kind: "track".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )?;
+
+        // Pick a Soulseek album on Track 1 only (leaving Track 2 and the album unselected).
+        let peer_album = PeerAlbum {
+            folder: "Frost Children - SPEED RUN [FLAC]".into(),
+            tracks: vec![
+                PeerTrack {
+                    target: r"soulseek:200:0:peerA:music\Frost Children - SPEED RUN [FLAC]\01 FLATLINE.flac".into(),
+                    name: "01 FLATLINE.flac".into(),
+                    seconds: 165,
+                },
+                PeerTrack {
+                    target: r"soulseek:250:0:peerA:music\Frost Children - SPEED RUN [FLAC]\02 ALL I GOT.flac".into(),
+                    name: "02 ALL I GOT.flac".into(),
+                    seconds: 190,
+                },
+            ],
+        };
+        t1.change(
+            &db,
+            Pick::new(Choice {
+                source: "Slsk album".into(),
+                label: "Frost Children - SPEED RUN · 2 tracks · FLAC".into(),
+                detail: "peerA".into(),
+                url: None,
+                fetch: Some(Selection {
+                    target: peer_album.tracks[0].target.clone(),
+                    format: "FLAC".into(),
+                    duration: 165,
+                    backups: vec![],
+                    album: Some(peer_album),
+                }),
+            }),
+        )?;
+
+        // Approve ONLY Track 1.
+        let plan = Plan::selected(&entries(&db)?, &Prices::new(), &HashSet::from([t1.id()]));
+        assert_eq!(plan.work.len(), 1);
+        let covered_count = plan.approve(&db, false)?;
+        assert_eq!(covered_count, 2); // Track 2 + the album itself, NOT unrelated.
+
+        let after = entries(&db)?;
+        let by_id = |id| after.iter().find(|e| e.id() == id).unwrap();
+        assert_eq!(by_id(t1.id()).state, "queued");
+        assert_eq!(by_id(t2.id()).state, "covered");
+        assert_eq!(by_id(t2.id()).pick.covered_by, Some(t1.id()));
+        assert_eq!(by_id(alb.id()).state, "covered");
+        assert_eq!(by_id(alb.id()).pick.covered_by, Some(t1.id()));
+        assert_ne!(by_id(other.id()).state, "covered");
+
+        // Reviewing Track 2 and the album now never asks for approval or double-queues them.
+        let follow_up = Plan::selected(&after, &Prices::new(), &HashSet::from([t2.id(), alb.id()]));
+        assert!(follow_up.work.is_empty());
+        assert!(follow_up.covered.contains(&t2.id()));
+        assert!(follow_up.covered.contains(&alb.id()));
+        assert!(by_id(t2.id()).clone().toggle(&db).is_err());
+
+        // Cancelling the album job releases Track 2 and the album back to review.
+        let mut sched = crate::transfers::Scheduler::new(&db, false)?;
+        sched.cancel(&db, &HashSet::from([t1.id()]))?;
+        let released = entries(&db)?;
+        let rel_id = |id| released.iter().find(|e| e.id() == id).unwrap();
+        assert_eq!(rel_id(t1.id()).state, "skip");
+        assert_eq!(rel_id(t2.id()).state, "review");
+        assert_eq!(rel_id(t2.id()).pick.covered_by, None);
+        assert_eq!(rel_id(alb.id()).state, "review");
+
+        // Retrying the album re-covers Track 2 and the album again.
+        sched.retry(&db, rel_id(t1.id()))?;
+        let re_covered = entries(&db)?;
+        assert_eq!(
+            re_covered.iter().find(|e| e.id() == t2.id()).unwrap().state,
+            "covered"
+        );
+        assert_eq!(
+            re_covered.iter().find(|e| e.id() == alb.id()).unwrap().state,
+            "covered"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn approving_bandcamp_album_covers_sibling_soundcloud_likes_and_respects_skips() -> Result<()> {
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+        let mut sc1 = Link::parse("https://soundcloud.com/labelartist/track-one")?;
+        sc1.meta = Some(Meta {
+            title: "Track One".into(),
+            artist: "Label Artist".into(),
+            seconds: 180,
+            ..Default::default()
+        });
+        let mut sc2 = Link::parse("https://soundcloud.com/labelartist/track-two")?;
+        sc2.meta = Some(Meta {
+            title: "Track Two".into(),
+            artist: "Label Artist".into(),
+            seconds: 200,
+            ..Default::default()
+        });
+        let mut sc3 = Link::parse("https://soundcloud.com/labelartist/track-three")?;
+        sc3.meta = Some(Meta {
+            title: "Track Three".into(),
+            artist: "Label Artist".into(),
+            seconds: 195,
+            ..Default::default()
+        });
+        let mut sc_alb = Link::parse("https://soundcloud.com/labelartist/sets/debut-ep")?;
+        sc_alb.meta = Some(Meta {
+            title: "Debut EP".into(),
+            artist: "Label Artist".into(),
+            count: 3,
+            ..Default::default()
+        });
+        db.save(&[sc1, sc2, sc3, sc_alb])?;
+
+        let release = Release {
+            title: "Debut EP".into(),
+            artist: "Label Artist".into(),
+            count: 3,
+            tracks: vec![
+                "https://label.bandcamp.com/track/track-one".into(),
+                "https://label.bandcamp.com/track/track-two".into(),
+                "https://label.bandcamp.com/track/track-three".into(),
+            ],
+            singles: vec![
+                ("Track One".into(), "https://label.bandcamp.com/track/track-one".into()),
+                ("Track Two".into(), "https://label.bandcamp.com/track/track-two".into()),
+                ("Track Three".into(), "https://label.bandcamp.com/track/track-three".into()),
+            ],
+            currency: "USD".into(),
+            cents: Some(700),
+            ..Default::default()
+        };
+        db.0.execute(
+            "INSERT INTO releases(url,info) VALUES(?1,?2)",
+            params![ALBUM, serde_json::to_string(&release)?],
+        )?;
+
+        let rows = entries(&db)?;
+        let mut t1 = rows
+            .iter()
+            .find(|e| e.req.item.url.ends_with("/track-one"))
+            .unwrap()
+            .clone();
+        let t2 = rows
+            .iter()
+            .find(|e| e.req.item.url.ends_with("/track-two"))
+            .unwrap()
+            .clone();
+        let mut t3 = rows
+            .iter()
+            .find(|e| e.req.item.url.ends_with("/track-three"))
+            .unwrap()
+            .clone();
+        let alb = rows
+            .iter()
+            .find(|e| e.req.item.url.ends_with("/sets/debut-ep"))
+            .unwrap()
+            .clone();
+
+        // Mark Track 3 explicitly as Manual only (`skip`) — it must stay skipped.
+        t3.skip(&db)?;
+        // Choose Bandcamp album on Track 1; Track 2 & album have no Bandcamp hits yet (still `review`).
+        t1.change(&db, Pick::new(Choice::page("BC album", "Debut EP", ALBUM)))?;
+
+        let all_ids: HashSet<i64> = [t1.id(), t2.id(), alb.id()].into_iter().collect();
+        let prices = prices(&db)?;
+        let plan = Plan::selected(&entries(&db)?, &prices, &all_ids);
+        assert_eq!(plan.work.len(), 1);
+        assert_eq!(plan.work[0].id(), t1.id());
+        assert!(plan.covered.contains(&t2.id()));
+        assert!(plan.covered.contains(&alb.id()));
+
+        let covered_count = plan.approve(&db, false)?;
+        assert_eq!(covered_count, 2);
+        let after = entries(&db)?;
+        assert_eq!(after.iter().find(|e| e.id() == t1.id()).unwrap().state, "browser");
+        assert_eq!(after.iter().find(|e| e.id() == t2.id()).unwrap().state, "covered");
+        assert_eq!(after.iter().find(|e| e.id() == alb.id()).unwrap().state, "covered");
+        assert_eq!(after.iter().find(|e| e.id() == t3.id()).unwrap().state, "skip");
+
+        // Resetting Bandcamp approvals releases the covered items.
+        assert_eq!(reset_bandcamp(&db, false, None)?, 1);
+        let reset = entries(&db)?;
+        assert_eq!(reset.iter().find(|e| e.id() == t2.id()).unwrap().state, "review");
+        assert_eq!(reset.iter().find(|e| e.id() == alb.id()).unwrap().state, "review");
+        assert_eq!(reset.iter().find(|e| e.id() == t3.id()).unwrap().state, "skip");
         Ok(())
     }
 }

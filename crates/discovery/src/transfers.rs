@@ -180,6 +180,7 @@ impl Scheduler {
         );
         let tx = db.writer()?;
         let mut rows = batch::entries(db)?;
+        let current_prices = batch::prices(db)?;
         let coverage = pick.coverage();
         ensure!(
             !rows
@@ -187,14 +188,24 @@ impl Scheduler {
                 .any(|e| e.locked() && !e.pick.coverage().is_disjoint(&coverage)),
             "Already queued or saved"
         );
-        let e = rows
-            .iter_mut()
-            .find(|e| e.id() == r.item.id)
+        let idx = rows
+            .iter()
+            .position(|e| e.id() == r.item.id)
             .context("Already acquired or no longer wanted")?;
+        ensure!(
+            !rows.iter().any(|other| {
+                other.id() != r.item.id
+                    && (other.locked() || other.page())
+                    && batch::album_covers(other, &rows[idx], &current_prices)
+            }),
+            "Already covered by an approved album"
+        );
+        let e = &mut rows[idx];
         ensure!(
             batch::signature(&e.req) == batch::signature(r),
             "Discovery changed · review again"
         );
+        ensure!(!e.covered(), "Already covered by an approved album");
         if retry {
             ensure!(
                 matches!(e.state.as_str(), "skip" | "failed") && e.pick == pick,
@@ -207,7 +218,11 @@ impl Scheduler {
             );
         }
         e.pick = pick;
+        e.pick.covered_by = None;
         e.set(db, "queued", "")?;
+        if e.pick.is_album() {
+            batch::cover_album_siblings(db, &[e.clone()], &current_prices)?;
+        }
         tx.commit()?;
         Ok(if self.paused { "Queued (paused)" } else { "Queued" }.into())
     }
@@ -267,6 +282,7 @@ impl Scheduler {
                 continue;
             }
             stopped.insert(*id);
+            batch::release_covered(db, *id, "Album cancelled · review again")?;
             if !self.paused && self.live(*id).is_none() && !self.stopping.contains_key(id) {
                 let json: String =
                     tx.query_row("SELECT pick FROM batch WHERE id=?1", [id], |r| r.get(0))?;
