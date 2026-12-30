@@ -401,6 +401,32 @@ fn move_key(path: &Path, size: u64) -> Option<(String, u64)> {
     Some((path.file_name()?.to_str()?.to_lowercase(), size))
 }
 
+fn is_unresolvable_path_error(e: &io::Error) -> bool {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // Paths from another OS (e.g. macOS Cloud Sync filenames with newlines,
+        // colons, or >260 chars) or unmounted/offline drives cannot exist here:
+        // 3 ERROR_PATH_NOT_FOUND, 15 ERROR_INVALID_DRIVE, 21 ERROR_NOT_READY,
+        // 53 ERROR_BAD_NETPATH, 67 ERROR_BAD_NET_NAME, 123 ERROR_INVALID_NAME,
+        // 161 ERROR_BAD_PATHNAME, 206 ERROR_FILENAME_EXCED_RANGE.
+        matches!(
+            e.raw_os_error(),
+            Some(3 | 15 | 21 | 53 | 67 | 123 | 161 | 206)
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        // EINVAL (22), ENAMETOOLONG (63 on macOS, 36 on Linux).
+        matches!(e.raw_os_error(), Some(22 | 36 | 63))
+    }
+}
+
 // A row can refer to both a managed copy and the original local song.
 // Compare existing regular files by identity, never by filename alone.
 fn file_id(path: &Path) -> Result<Option<(u64, u64)>> {
@@ -408,18 +434,13 @@ fn file_id(path: &Path) -> Result<Option<(u64, u64)>> {
         return Ok(None);
     }
     match fs::metadata(path) {
-        Ok(m) if m.is_file() => Ok(Some(identity(path).with_context(|| {
-            format!("checking {}", path.display())
-        })?)),
+        Ok(m) if m.is_file() => match identity(path) {
+            Ok(id) => Ok(Some(id)),
+            Err(e) if is_unresolvable_path_error(&e) => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
+        },
         Ok(_) => Ok(None),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
-        }
+        Err(e) if is_unresolvable_path_error(&e) => Ok(None),
         Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
     }
 }
@@ -467,8 +488,14 @@ fn classify_with_prefix(
     for r in records {
         let cloud_path = cloud_root.as_deref().and_then(|root| {
             let s = r.path.to_string_lossy();
-            s.starts_with("/contents_")
-                .then(|| root.join(s.trim_start_matches(['/', '\\'])))
+            s.starts_with("/contents_").then(|| {
+                let rel = s.trim_start_matches(['/', '\\']);
+                if cfg!(windows) {
+                    root.join(rel.replace('/', "\\"))
+                } else {
+                    root.join(rel)
+                }
+            })
         });
         let current = file_id(&r.path)?;
         let original = file_id(&r.original)?;
@@ -872,6 +899,17 @@ mod tests {
         assert_eq!(locals[0].track.as_deref(), Some("c1"));
         assert_eq!(locals[0].title, "Fresh Import");
         assert!(locals[0].filed);
+        Ok(())
+    }
+
+    #[test]
+    fn file_id_ignores_invalid_paths_from_other_os() -> Result<()> {
+        let bad = PathBuf::from(if cfg!(windows) {
+            "C:\\nonexistent\\jhl - black dress (jhl club edit)\n.m4a"
+        } else {
+            "/nonexistent/jhl - black dress (jhl club edit)\n.m4a"
+        });
+        assert_eq!(file_id(&bad)?, None);
         Ok(())
     }
 }
