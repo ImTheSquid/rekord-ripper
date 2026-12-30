@@ -6,7 +6,10 @@
 //!
 //! 1:1 parity with `macos/app/Sources/RekordRipper/DiscoveryView.swift`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use windows_reactor::*;
 
@@ -469,6 +472,16 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         })
         .collect();
 
+    let jobs_by_id: HashMap<i64, String> = d
+        .jobs
+        .iter()
+        .filter_map(|j| {
+            let id = j.get("id").and_then(|v| v.as_i64())?;
+            let st = j.get("state").and_then(|v| v.as_str())?;
+            Some((id, st.to_owned()))
+        })
+        .collect();
+
     match state.discovery_sort {
         DiscoverySort::Default => {}
         DiscoverySort::AwaitingSource => {
@@ -479,12 +492,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     let job_state = row_id(row)
-                        .and_then(|id| {
-                            d.jobs
-                                .iter()
-                                .find(|j| j.get("id").and_then(|v| v.as_i64()) == Some(id))
-                        })
-                        .and_then(|j| j.get("state").and_then(|v| v.as_str()))
+                        .and_then(|id| jobs_by_id.get(&id).map(String::as_str))
                         .unwrap_or("");
                     if matches!(job_state, "review" | "failed")
                         || matches!(status, "Check" | "Wanted" | "Loading…" | "Review" | "Retry")
@@ -537,103 +545,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         }
     }
 
-    let mut list_rows: Vec<View> = Vec::new();
-    for (idx, (_, row)) in filtered_rows.into_iter().enumerate() {
-        let group = row_group(row);
-        let status = row.get("status").and_then(|v| v.as_str()).unwrap_or(group);
-        let loading = row.get("loading").and_then(|v| v.as_bool()).unwrap_or(false);
-        let title = row
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("(untitled)");
-        let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-        let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-        let key = row
-            .get("key")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let is_sel = state.discovery_selected_keys.contains(&key)
-            || state.discovery_selected_key.as_deref() == Some(key.as_str());
-        let s_sel = sender.clone();
-        let key_sel = key.clone();
-        let pill_color = if loading {
-            TONE_WARN
-        } else if status.eq_ignore_ascii_case("Filed") || status.eq_ignore_ascii_case("Downloaded")
-        {
-            TONE_GOOD
-        } else {
-            ACCENT_BLUE
-        };
-
-        let ctx_menu = build_row_context_menu(row, d, sender.clone());
-
-        list_rows.push(
-            Border::new()
-                .padding(Thickness::xy(10.0, 6.0))
-                .background(if is_sel {
-                    Brush::Solid(BG_SELECTION)
-                } else if idx % 2 == 1 {
-                    Brush::Solid(BG_ROW_ALT)
-                } else {
-                    Brush::Solid(Color::argb(0, 0, 0, 0))
-                })
-                .on_pointer_pressed(move |p: PointerEventInfo| {
-                    if p.is_left_button_pressed {
-                        let ctrl = p.modifiers.contains(InputModifiers::CONTROL);
-                        let _ = s_sel.send(AppMessage::DiscoverySelectRow {
-                            key: key_sel.clone(),
-                            ctrl,
-                        });
-                    }
-                })
-                .content(
-                    Grid::new()
-                        .columns([
-                            GridLength::Star(2.5),
-                            GridLength::Star(1.6),
-                            GridLength::Pixel(110.0),
-                            GridLength::Pixel(108.0),
-                        ])
-                        .column_spacing(8.0)
-                        .children((
-                            TextBlock::new()
-                                .text(title)
-                                .font_size(13.0)
-                                .foreground(if loading {
-                                    Brush::Solid(TEXT_MUTED)
-                                } else {
-                                    Brush::Solid(Color::rgb(235, 240, 248))
-                                })
-                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                .grid_column(0),
-                            TextBlock::new()
-                                .text(detail)
-                                .font_size(12.0)
-                                .foreground(Brush::Solid(TEXT_MUTED))
-                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                .grid_column(1),
-                            TextBlock::new()
-                                .text(source)
-                                .font_size(12.0)
-                                .foreground(Brush::Solid(TEXT_MUTED))
-                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                .grid_column(2),
-                            Border::new().grid_column(3).content(pill(
-                                if loading {
-                                    format!("{status}…")
-                                } else {
-                                    status.to_owned()
-                                },
-                                pill_color,
-                            )),
-                        )),
-                )
-                .menu(ctx_menu),
-        );
-    }
-
-    if list_rows.is_empty() {
+    let body: View = if filtered_rows.is_empty() {
         let empty_msg = if d.syncing {
             format!(
                 "Syncing {}… tracks will appear here as soon as SoundCloud responds.",
@@ -642,19 +554,164 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         } else {
             format!("No {} tracks.", tab_group.to_lowercase())
         };
-        list_rows.push(
-            Border::new()
-                .padding(Thickness::uniform(24.0))
-                .content(
-                    TextBlock::new()
-                        .text(empty_msg)
-                        .foreground(Brush::Solid(TEXT_MUTED))
-                        .text_wrapping(TextWrapping::Wrap)
-                        .horizontal_alignment(HorizontalAlignment::Center),
-                )
-                .into(),
+        Border::new()
+            .padding(Thickness::uniform(24.0))
+            .content(
+                TextBlock::new()
+                    .text(empty_msg)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .horizontal_alignment(HorizontalAlignment::Center),
+            )
+            .into()
+    } else {
+        let rows_rc: Rc<Vec<serde_json::Value>> =
+            Rc::new(filtered_rows.into_iter().map(|(_, r)| r.clone()).collect());
+        let rows_for_key = Rc::clone(&rows_rc);
+        let jobs_rc = Rc::new(jobs_by_id);
+        let selected_keys: Rc<HashSet<String>> = Rc::new(state.discovery_selected_keys.clone());
+        let selected_single: Rc<Option<String>> = Rc::new(state.discovery_selected_key.clone());
+        let live = d.live;
+
+        let mut hasher = DefaultHasher::new();
+        state.discovery_rev.hash(&mut hasher);
+        (state.discovery_tab as u8).hash(&mut hasher);
+        (state.discovery_sort as u8).hash(&mut hasher);
+        state.discovery_query.hash(&mut hasher);
+        state.discovery_selected_key.hash(&mut hasher);
+        let mut sel_sorted: Vec<&str> = state
+            .discovery_selected_keys
+            .iter()
+            .map(String::as_str)
+            .collect();
+        sel_sorted.sort_unstable();
+        sel_sorted.hash(&mut hasher);
+        let list_rev = hasher.finish();
+
+        let source = VirtualSource::new(
+            list_rev,
+            rows_rc.len(),
+            move |pos| {
+                let key = rows_for_key[pos]
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if key.is_empty() {
+                    Key::from(pos as u64)
+                } else {
+                    Key::from(key)
+                }
+            },
+            move |pos| {
+                let row = &rows_rc[pos];
+                let group = row_group(row);
+                let status = row.get("status").and_then(|v| v.as_str()).unwrap_or(group);
+                let loading = row.get("loading").and_then(|v| v.as_bool()).unwrap_or(false);
+                let title = row
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(untitled)");
+                let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+                let source_txt = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                let key = row
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let is_sel = selected_keys.contains(&key)
+                    || selected_single.as_deref() == Some(key.as_str());
+                let s_sel = sender.clone();
+                let key_sel = key.clone();
+                let pill_color = if loading {
+                    TONE_WARN
+                } else if status.eq_ignore_ascii_case("Filed")
+                    || status.eq_ignore_ascii_case("Downloaded")
+                {
+                    TONE_GOOD
+                } else {
+                    ACCENT_BLUE
+                };
+                let job_state = row_id(row)
+                    .and_then(|id| jobs_rc.get(&id).map(String::as_str))
+                    .unwrap_or("");
+                let ctx_menu = build_row_context_menu(row, live, job_state, sender.clone());
+
+                Border::new()
+                    .height(34.0)
+                    .padding(Thickness::xy(10.0, 4.0))
+                    .background(if is_sel {
+                        Brush::Solid(BG_SELECTION)
+                    } else if pos % 2 == 1 {
+                        Brush::Solid(BG_ROW_ALT)
+                    } else {
+                        Brush::Solid(Color::argb(0, 0, 0, 0))
+                    })
+                    .on_pointer_pressed(move |p: PointerEventInfo| {
+                        if p.is_left_button_pressed {
+                            let ctrl = p.modifiers.contains(InputModifiers::CONTROL);
+                            let _ = s_sel.send(AppMessage::DiscoverySelectRow {
+                                key: key_sel.clone(),
+                                ctrl,
+                            });
+                        }
+                    })
+                    .content(
+                        Grid::new()
+                            .columns([
+                                GridLength::Star(2.5),
+                                GridLength::Star(1.6),
+                                GridLength::Pixel(110.0),
+                                GridLength::Pixel(108.0),
+                            ])
+                            .column_spacing(8.0)
+                            .children((
+                                TextBlock::new()
+                                    .text(title)
+                                    .font_size(13.0)
+                                    .foreground(if loading {
+                                        Brush::Solid(TEXT_MUTED)
+                                    } else {
+                                        Brush::Solid(Color::rgb(235, 240, 248))
+                                    })
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .grid_column(0),
+                                TextBlock::new()
+                                    .text(detail)
+                                    .font_size(12.0)
+                                    .foreground(Brush::Solid(TEXT_MUTED))
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .grid_column(1),
+                                TextBlock::new()
+                                    .text(source_txt)
+                                    .font_size(12.0)
+                                    .foreground(Brush::Solid(TEXT_MUTED))
+                                    .text_trimming(TextTrimming::CharacterEllipsis)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .grid_column(2),
+                                Border::new()
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .grid_column(3)
+                                    .content(pill(
+                                        if loading {
+                                            format!("{status}…")
+                                        } else {
+                                            status.to_owned()
+                                        },
+                                        pill_color,
+                                    )),
+                            )),
+                    )
+                    .menu(ctx_menu)
+            },
         );
-    }
+
+        ScrollViewer::new()
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .content(ItemsRepeater::new().virtual_source(source))
+            .into()
+    };
 
     Grid::new()
         .rows([GridLength::Auto, GridLength::Star(1.0)])
@@ -663,18 +720,15 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 .orientation(Orientation::Vertical)
                 .children(top_items)
                 .grid_row(0),
-            ScrollViewer::new().grid_row(1).content(
-                StackPanel::new()
-                    .orientation(Orientation::Vertical)
-                    .children(list_rows),
-            ),
+            Border::new().grid_row(1).content(body),
         ))
         .into()
 }
 
 fn build_row_context_menu(
     row: &serde_json::Value,
-    d: &DiscoverySnapshot,
+    live: bool,
+    job_state: &str,
     sender: LocalSender<AppMessage>,
 ) -> Menu {
     let key = row
@@ -708,15 +762,7 @@ fn build_row_context_menu(
         .get("has_match")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let job_state = req_id
-        .and_then(|id| {
-            d.jobs
-                .iter()
-                .find(|j| j.get("id").and_then(|v| v.as_i64()) == Some(id))
-        })
-        .and_then(|j| j.get("state").and_then(|v| v.as_str()))
-        .unwrap_or("")
-        .to_owned();
+    let job_state = job_state.to_owned();
 
     let mut items: Vec<MenuItem> = Vec::new();
     if req_id.is_some() && group.eq_ignore_ascii_case("Wanted") {
@@ -748,7 +794,7 @@ fn build_row_context_menu(
     } else if matches!(job_state.as_str(), "skip" | "review" | "failed") {
         items.push(MenuItem::item("toggle_manual", "Include in Batch"));
     }
-    if d.live && group.eq_ignore_ascii_case("Downloaded") {
+    if live && group.eq_ignore_ascii_case("Downloaded") {
         items.push(MenuItem::item("approve_filing", "Approve Filing"));
     }
     items.push(MenuItem::separator("rc_s2"));
@@ -1015,22 +1061,47 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
                     });
                 }
             }
-            let mut item_views: Vec<View> = Vec::new();
-            for (_, item) in ordered {
-                item_views.push(build_batch_item_row(state, item, sender.clone()));
-            }
+            let items_rc: Rc<Vec<serde_json::Value>> =
+                Rc::new(ordered.into_iter().map(|(_, item)| item.clone()).collect());
+            let items_for_key = Rc::clone(&items_rc);
+            let ctx = BatchRowContext {
+                cart_busy: d.cart_busy,
+                expanded_id: state.discovery_batch_expanded_id,
+                searching_soulseek_id: d.searching_soulseek_id,
+                inspected: d.inspected,
+                offers: Rc::new(d.offers.clone()),
+            };
+            let mut hasher = DefaultHasher::new();
+            state.discovery_rev.hash(&mut hasher);
+            (state.discovery_batch_sort as u8).hash(&mut hasher);
+            state.discovery_batch_expanded_id.hash(&mut hasher);
+            d.inspected.hash(&mut hasher);
+            d.searching_soulseek_id.hash(&mut hasher);
+            d.cart_busy.hash(&mut hasher);
+            state.discovery_batch_token.hash(&mut hasher);
+            let batch_rev = hasher.finish();
+            let s_row = sender.clone();
+
+            let source = VirtualSource::new(
+                batch_rev,
+                items_rc.len(),
+                move |pos| {
+                    let id = items_for_key[pos]
+                        .get("id")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(pos as i64);
+                    Key::from(id as u64)
+                },
+                move |pos| {
+                    Border::new()
+                        .margin(Thickness::new(14.0, 4.0, 18.0, 4.0))
+                        .content(build_batch_item_row(&ctx, &items_rc[pos], s_row.clone()))
+                },
+            );
+
             ScrollViewer::new()
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                .content(
-                    Border::new()
-                        .padding(Thickness::new(14.0, 10.0, 18.0, 10.0))
-                        .content(
-                            StackPanel::new()
-                                .orientation(Orientation::Vertical)
-                                .spacing(8.0)
-                                .children(item_views),
-                        ),
-                )
+                .content(ItemsRepeater::new().virtual_source(source))
                 .into()
         }
     } else if let Some(err) = review_err {
@@ -1210,12 +1281,19 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
         .into()
 }
 
+struct BatchRowContext {
+    cart_busy: bool,
+    expanded_id: Option<i64>,
+    searching_soulseek_id: Option<i64>,
+    inspected: Option<i64>,
+    offers: Rc<Vec<serde_json::Value>>,
+}
+
 fn build_batch_item_row(
-    state: &AppState,
+    ctx: &BatchRowContext,
     item: &serde_json::Value,
     sender: LocalSender<AppMessage>,
 ) -> View {
-    let d = &state.discovery;
     let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
     let title = item
         .get("title")
@@ -1352,7 +1430,7 @@ fn build_batch_item_row(
         right_col.push(
             Button::new()
                 .content(src_title)
-                .is_enabled(!sources.is_empty() && !(approved && d.cart_busy))
+                .is_enabled(!sources.is_empty() && !(approved && ctx.cart_busy))
                 .menu(src_menu)
                 .into(),
         );
@@ -1379,8 +1457,8 @@ fn build_batch_item_row(
     ];
 
     if editable {
-        let expanded = state.discovery_batch_expanded_id == Some(id);
-        let searching_slsk = d.searching_soulseek_id == Some(id);
+        let expanded = ctx.expanded_id == Some(id);
+        let searching_slsk = ctx.searching_soulseek_id == Some(id);
         let s_exp = sender.clone();
         let s_slsk = sender.clone();
         let t_slsk = title.clone();
@@ -1402,7 +1480,7 @@ fn build_batch_item_row(
                 } else {
                     "Alternate Soulseek…"
                 })
-                .is_enabled(d.searching_soulseek_id.is_none())
+                .is_enabled(ctx.searching_soulseek_id.is_none())
                 .padding(Thickness::xy(8.0, 3.0))
                 .on_click(move || {
                     let _ = s_slsk.send(AppMessage::DiscoveryOpenSoulseekSearch {
@@ -1437,8 +1515,8 @@ fn build_batch_item_row(
         );
 
         if expanded {
-            if d.inspected == Some(id) {
-                if d.offers.is_empty() {
+            if ctx.inspected == Some(id) {
+                if ctx.offers.is_empty() {
                     card_children.push(
                         TextBlock::new()
                             .text("No offers available")
@@ -1447,7 +1525,7 @@ fn build_batch_item_row(
                             .into(),
                     );
                 } else {
-                    for offer_val in &d.offers {
+                    for offer_val in ctx.offers.iter() {
                         card_children.push(build_offer_card(offer_val, id, true, sender.clone()));
                     }
                 }
@@ -1889,10 +1967,18 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                     .into(),
             );
         }
+        let insp_job_state = req_id
+            .and_then(|id| {
+                d.jobs
+                    .iter()
+                    .find(|j| j.get("id").and_then(|v| v.as_i64()) == Some(id))
+            })
+            .and_then(|j| j.get("state").and_then(|v| v.as_str()))
+            .unwrap_or("");
         quick_links.push(
             Button::new()
                 .content("Review Actions ▾")
-                .menu(build_row_context_menu(row, d, sender.clone()))
+                .menu(build_row_context_menu(row, d.live, insp_job_state, sender.clone()))
                 .into(),
         );
         sections.push(

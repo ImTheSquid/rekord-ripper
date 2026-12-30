@@ -655,6 +655,7 @@ pub struct AppState {
     pub settings_tab: usize,
 
     pub discovery: DiscoverySnapshot,
+    pub discovery_rev: u64,
     pub discovery_settings_draft: DiscoverySettingsData,
     pub discovery_settings_dirty: bool,
     pub discovery_tab: DiscoveryTab,
@@ -735,6 +736,7 @@ impl AppState {
             settings_open: false,
             settings_tab: 0,
             discovery: DiscoverySnapshot::default(),
+            discovery_rev: 0,
             discovery_settings_draft: DiscoverySettingsData::default(),
             discovery_settings_dirty: false,
             discovery_tab: DiscoveryTab::Wanted,
@@ -1061,6 +1063,7 @@ impl AppState {
                 self.discovery_batch_last_plan = Some(p.clone());
             }
             self.discovery = parsed;
+            self.discovery_rev = self.discovery_rev.wrapping_add(1);
         }
 
         if need_resort {
