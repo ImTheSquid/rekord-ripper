@@ -264,12 +264,32 @@ pub fn build_review_dialog(
     }
 
     let kind = confirm.kind;
+    let show_apply_only = kind == ConfirmKind::Analyze
+        && (confirm.view.accept == "Apply & Lock"
+            || confirm.analyze_reviews.iter().any(|r| r.will_lock));
+
+    if show_apply_only {
+        let s_later = sender.clone();
+        body_items.push(
+            Button::new()
+                .content("Review Later (Keep in Activity)")
+                .on_click(move || {
+                    let _ = s_later.send(AppMessage::DismissConfirm);
+                })
+                .into(),
+        );
+    }
+
     let s_res = sender;
     ContentDialog::new()
         .is_open(true)
         .title(&confirm.view.title)
         .primary_button_text(&confirm.view.accept)
-        .secondary_button_text("Later")
+        .secondary_button_text(if show_apply_only {
+            "Apply Only"
+        } else {
+            "Later"
+        })
         .close_button_text("Cancel")
         .default_button(if matches!(kind, ConfirmKind::ClearQueue | ConfirmKind::ForceApply) {
             ContentDialogButton::Close
@@ -298,7 +318,11 @@ pub fn build_review_dialog(
                 let _ = s_res.send(AppMessage::AcceptConfirm(kind));
             }
             ContentDialogResult::Secondary => {
-                let _ = s_res.send(AppMessage::DismissConfirm);
+                if show_apply_only {
+                    let _ = s_res.send(AppMessage::AcceptAnalyzeWithoutLock);
+                } else {
+                    let _ = s_res.send(AppMessage::DismissConfirm);
+                }
             }
             _ => {
                 let _ = s_res.send(AppMessage::CancelConfirm(kind));

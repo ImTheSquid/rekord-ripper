@@ -73,6 +73,7 @@ pub enum CoreCommand {
 
     // Confirmations & Notices
     AcceptConfirm(ConfirmKind),
+    AcceptAnalyzeWithoutLock,
     CancelConfirm(ConfirmKind),
     PerformNotice(u64),
 
@@ -467,6 +468,9 @@ fn worker_main(
                         }
                         CoreCommand::AcceptConfirm(kind) => {
                             let _ = session.accept(kind);
+                        }
+                        CoreCommand::AcceptAnalyzeWithoutLock => {
+                            let _ = session.accept_analyze_without_lock();
                         }
                         CoreCommand::CancelConfirm(kind) => {
                             session.cancel(kind);

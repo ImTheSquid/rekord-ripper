@@ -200,7 +200,7 @@ pub fn build_deck(
                 .on_click(move || {
                     let _ = s_play.send(AppMessage::DeckTogglePlay);
                 })
-                .tooltip("Play / Pause (Space)"),
+                .tooltip("Play / Pause (Space) · Beat Jump: ← / → (±1 beat), Shift+← / → (±8 beats)"),
             cue_btn,
             ToggleButton::new()
                 .content("♩")

@@ -482,4 +482,86 @@ mod tests {
         assert_eq!(half.len(), 16);
         assert_eq!(half[0].tempo_x100, 12000);
     }
+
+    #[test]
+    fn beat_jump_steps_accurately_for_one_and_eight_beats() {
+        let g = grid_120(20); // beats at 0.5, 1.0, 1.5, ..., 10.0
+        // Paused with snap: jump +1 and +8 from slightly off beat 2 (1.51s -> beat 2)
+        let t1 = compute_beat_jump_sec(&g, 1.51, 20.0, Some(120.0), 1, true);
+        assert!((t1 - 2.0).abs() < 1e-6, "got {t1}");
+        let t8 = compute_beat_jump_sec(&g, 1.51, 20.0, Some(120.0), 8, true);
+        assert!((t8 - 5.5).abs() < 1e-6, "got {t8}");
+        // Jump -8 clamps to 0.0 when past start
+        let t_start = compute_beat_jump_sec(&g, 1.5, 20.0, Some(120.0), -8, true);
+        assert!((t_start - 0.0).abs() < 1e-6, "got {t_start}");
+        // Playing (snap = false): preserves fractional phase (beat 2.4 -> beat 10.4 = 5.7s)
+        let t_phase = compute_beat_jump_sec(&g, 1.7, 20.0, Some(120.0), 8, false);
+        assert!((t_phase - 5.7).abs() < 1e-6, "got {t_phase}");
+        // No beat grid fallback uses BPM (120 BPM = 0.5s/beat)
+        let t_fb = compute_beat_jump_sec(&[], 4.0, 20.0, Some(120.0), -8, false);
+        assert!((t_fb - 0.0).abs() < 1e-6, "got {t_fb}");
+        let t_fb2 = compute_beat_jump_sec(&[], 4.0, 20.0, Some(120.0), 1, false);
+        assert!((t_fb2 - 4.5).abs() < 1e-6, "got {t_fb2}");
+    }
+}
+
+/// Compute the target playhead timestamp in seconds after jumping `delta_beats`
+/// (e.g. `-1`, `+1`, `-8`, `+8`) along `beats`.
+///
+/// - When `snap_to_beat` is `true` (e.g. paused with Quantize enabled), snaps to
+///   the nearest beat before applying `delta_beats` so stepping lands cleanly on
+///   beat markers.
+/// - When `snap_to_beat` is `false` (e.g. during playback), preserves the
+///   fractional phase within the current beat so Beat Jump stays locked in groove.
+/// - Falls back to `fallback_bpm` (or 120 BPM) if fewer than 2 beats exist.
+pub fn compute_beat_jump_sec(
+    beats: &[DecodedBeat],
+    current_sec: f64,
+    duration_sec: f64,
+    fallback_bpm: Option<f64>,
+    delta_beats: i32,
+    snap_to_beat: bool,
+) -> f64 {
+    let max_sec = duration_sec.max(0.0);
+    if delta_beats == 0 {
+        return current_sec.clamp(0.0, max_sec);
+    }
+    if beats.len() < 2 {
+        let bpm = fallback_bpm
+            .filter(|b| b.is_finite() && *b >= 30.0 && *b <= 300.0)
+            .unwrap_or(120.0);
+        let period = 60.0 / bpm;
+        return (current_sec + delta_beats as f64 * period).clamp(0.0, max_sec);
+    }
+
+    let n = beats.len();
+    let first_period = (beats[1].time_sec - beats[0].time_sec).max(0.1);
+    let last_period = (beats[n - 1].time_sec - beats[n - 2].time_sec).max(0.1);
+
+    // Map `current_sec` to continuous beat index `cur_pos`.
+    let cur_pos = if current_sec <= beats[0].time_sec {
+        (current_sec - beats[0].time_sec) / first_period
+    } else if current_sec >= beats[n - 1].time_sec {
+        (n - 1) as f64 + (current_sec - beats[n - 1].time_sec) / last_period
+    } else {
+        let upper = beats.partition_point(|b| b.time_sec <= current_sec);
+        let i = upper.saturating_sub(1).min(n - 2);
+        let span = (beats[i + 1].time_sec - beats[i].time_sec).max(0.05);
+        i as f64 + (current_sec - beats[i].time_sec) / span
+    };
+
+    let base_pos = if snap_to_beat { cur_pos.round() } else { cur_pos };
+    let target_pos = base_pos + delta_beats as f64;
+
+    // Map continuous beat index `target_pos` back to seconds.
+    let target_sec = if target_pos <= 0.0 {
+        beats[0].time_sec + target_pos * first_period
+    } else if target_pos >= (n - 1) as f64 {
+        beats[n - 1].time_sec + (target_pos - (n - 1) as f64) * last_period
+    } else {
+        let i = (target_pos.floor() as usize).min(n - 2);
+        let frac = target_pos - i as f64;
+        beats[i].time_sec + frac * (beats[i + 1].time_sec - beats[i].time_sec)
+    };
+    target_sec.clamp(0.0, max_sec)
 }

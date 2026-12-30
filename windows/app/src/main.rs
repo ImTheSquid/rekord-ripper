@@ -936,6 +936,10 @@ impl Component for RekordRipperApp {
                 self.state.presented_confirm = None;
                 self.core.send(CoreCommand::AcceptConfirm(kind));
             }
+            AppMessage::AcceptAnalyzeWithoutLock => {
+                self.state.presented_confirm = None;
+                self.core.send(CoreCommand::AcceptAnalyzeWithoutLock);
+            }
             AppMessage::CancelConfirm(kind) => {
                 self.state.presented_confirm = None;
                 self.core.send(CoreCommand::CancelConfirm(kind));
@@ -1278,7 +1282,31 @@ impl Component for RekordRipperApp {
                     .min_by_key(|c| c.in_msec)
                 {
                     self.audio_deck.borrow_mut().seek(c.in_msec as f64 / 1000.0);
+                    self.sync_playback_to_renderers();
                 }
+            }
+            AppMessage::DeckJumpBeats(delta) => {
+                let (cur_sec, dur_sec, is_playing) = {
+                    let deck = self.audio_deck.borrow();
+                    (deck.playhead_sec(), deck.duration_sec(), deck.is_playing())
+                };
+                let beats = self.state.deck.active_beats();
+                let fallback_bpm = self
+                    .state
+                    .deck_track()
+                    .and_then(|t| t.row.bpm)
+                    .map(|b| b as f64 / 100.0);
+                let snap = !is_playing && self.state.prefs.deck_quantize;
+                let target = rekord_ripper::phaseit::grid_edit::compute_beat_jump_sec(
+                    beats,
+                    cur_sec,
+                    dur_sec,
+                    fallback_bpm,
+                    delta,
+                    snap,
+                );
+                self.audio_deck.borrow_mut().seek(target);
+                self.sync_playback_to_renderers();
             }
             AppMessage::DeckSetBar1 => {
                 let ph_ms = self.audio_deck.borrow().playhead_sec() * 1000.0;
@@ -2432,29 +2460,51 @@ impl Component for RekordRipperApp {
                 }
 
                 // Deck shortcuts (only when no text input has focus and audio is loaded)
-                if deck_active && !text_focused && !ctrl && !alt && !shift {
-                    match ev.key {
-                        VirtualKey::SPACE => {
-                            let _ = s_kd.send(AppMessage::DeckTogglePlay);
-                            return true;
+                if deck_active && !text_focused && !ctrl && !alt {
+                    if !shift {
+                        match ev.key {
+                            VirtualKey::SPACE => {
+                                let _ = s_kd.send(AppMessage::DeckTogglePlay);
+                                return true;
+                            }
+                            VirtualKey::C => {
+                                let _ = s_kd.send(AppMessage::DeckCueDown);
+                                return true;
+                            }
+                            VirtualKey::M => {
+                                let _ = s_kd.send(AppMessage::DeckAddMemoryCue);
+                                return true;
+                            }
+                            VirtualKey::Q => {
+                                let _ = s_kd.send(AppMessage::DeckToggleQuantize);
+                                return true;
+                            }
+                            VirtualKey::LEFT => {
+                                let _ = s_kd.send(AppMessage::DeckJumpBeats(-1));
+                                return true;
+                            }
+                            VirtualKey::RIGHT => {
+                                let _ = s_kd.send(AppMessage::DeckJumpBeats(1));
+                                return true;
+                            }
+                            VirtualKey(code) if (0x31..=0x38).contains(&code) => {
+                                let _ = s_kd.send(AppMessage::DeckPressHotCue((code - 0x30) as usize));
+                                return true;
+                            }
+                            _ => {}
                         }
-                        VirtualKey::C => {
-                            let _ = s_kd.send(AppMessage::DeckCueDown);
-                            return true;
+                    } else {
+                        match ev.key {
+                            VirtualKey::LEFT => {
+                                let _ = s_kd.send(AppMessage::DeckJumpBeats(-8));
+                                return true;
+                            }
+                            VirtualKey::RIGHT => {
+                                let _ = s_kd.send(AppMessage::DeckJumpBeats(8));
+                                return true;
+                            }
+                            _ => {}
                         }
-                        VirtualKey::M => {
-                            let _ = s_kd.send(AppMessage::DeckAddMemoryCue);
-                            return true;
-                        }
-                        VirtualKey::Q => {
-                            let _ = s_kd.send(AppMessage::DeckToggleQuantize);
-                            return true;
-                        }
-                        VirtualKey(code) if (0x31..=0x38).contains(&code) => {
-                            let _ = s_kd.send(AppMessage::DeckPressHotCue((code - 0x30) as usize));
-                            return true;
-                        }
-                        _ => {}
                     }
                 }
                 false
