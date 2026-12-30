@@ -179,24 +179,36 @@ pub fn wait_until(
 
 /// Run `cmd` to completion, or kill it at `deadline`.
 ///
-/// `cmd` must already have piped stdio (use [`capture`]). Output is read after
-/// the child exits, so this is only safe for commands whose output comfortably
-/// fits in the pipe buffers — quiet tools invoked with `-v error` and friends.
-/// For anything that streams, drive the pipes yourself.
+/// `cmd` must already have piped stdio (use [`capture`]). Stdout and stderr are
+/// drained concurrently on background threads while waiting, so output larger
+/// than the OS pipe buffer (4 KiB on Windows, 64 KiB on macOS) cannot deadlock.
 pub fn run_with_deadline(mut cmd: Command, deadline: Instant) -> Result<Output> {
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| spawn_error(&cmd, e))?;
 
+    let stdout_handle = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+
     match wait_until(&mut child, deadline)? {
         Some(status) => {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            if let Some(mut s) = child.stdout.take() {
-                s.read_to_end(&mut stdout)?;
-            }
-            if let Some(mut s) = child.stderr.take() {
-                s.read_to_end(&mut stderr)?;
-            }
+            let stdout = stdout_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
             Ok(Output {
                 status,
                 stdout,
@@ -402,5 +414,19 @@ mod tests {
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "not a url"] {
             assert!(open_url(bad).is_err(), "{bad} should be refused");
         }
+    }
+
+    #[test]
+    fn run_with_deadline_drains_output_larger_than_os_pipe_buffer() {
+        // 256 KiB exceeds both Windows (4 KiB) and macOS/Linux (64 KiB) pipe buffers.
+        let size = 256 * 1024;
+        let path = std::env::temp_dir().join(format!("rr-pipe-test-{}.bin", uuid::Uuid::new_v4()));
+        std::fs::write(&path, vec![b'A'; size]).unwrap();
+        let mut cmd = capture("cat");
+        cmd.arg(&path);
+        let out = run_with_deadline(cmd, Instant::now() + Duration::from_secs(5)).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), size);
     }
 }

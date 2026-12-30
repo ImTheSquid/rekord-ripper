@@ -99,7 +99,7 @@ pub fn probe(path: &Path) -> Result<AudioInfo> {
         "-show_entries",
         "format=duration,bit_rate",
         "-show_entries",
-        "format_tags",
+        "format_tags=title,artist,album,album_artist,albumartist,genre,comment,description,date,year,originaldate,track,tracknumber,disc,discnumber",
         "-of",
         "default=noprint_wrappers=1",
     ])
