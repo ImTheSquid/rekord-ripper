@@ -288,6 +288,7 @@ struct Engine {
     status: String,
     error_seq: u64,
     error: Option<(u64, String)>,
+    sync_issues: Vec<String>,
     library_status: String,
     library_error: Option<String>,
     cart: cart::Worker,
@@ -299,7 +300,11 @@ struct Engine {
     plan_selected: HashSet<i64>,
     review_error: Option<Value>,
     lookup: Option<thread::JoinHandle<Result<String>>>,
-    soulseek_search: Option<(i64, String, thread::JoinHandle<Result<crate::discovery::Offer>>)>,
+    soulseek_search: Option<(
+        i64,
+        String,
+        thread::JoinHandle<Result<crate::discovery::Offer>>,
+    )>,
     source_sync: Option<thread::JoinHandle<Result<(String, Vec<String>)>>>,
     sync_pending: bool,
     settings_error: String,
@@ -365,6 +370,7 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         status: String::new(),
         error_seq: 0,
         error: None,
+        sync_issues: Vec::new(),
         library_status: String::new(),
         library_error: None,
         inspected: None,
@@ -387,7 +393,7 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         if catalog::setting(&engine.db, LIVE)?.as_deref() == Some("1")
             && let Err(e) = engine.set_live(true)
         {
-            engine.record_error(format!("Live paused · {e:#}"));
+            engine.record_sync_issue(format!("Live paused · {e:#}"));
         }
         engine.start_sync(sources::LikeMode::Recent);
     }
@@ -463,6 +469,16 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
 }
 
 impl Engine {
+    fn record_sync_issue(&mut self, message: String) {
+        if self.sync_issues.contains(&message) {
+            return;
+        }
+        self.sync_issues.push(message);
+        if self.sync_issues.len() > 50 {
+            self.sync_issues.remove(0);
+        }
+    }
+
     fn record_error(&mut self, message: String) {
         self.error_seq += 1;
         self.status.clone_from(&message);
@@ -532,7 +548,6 @@ impl Engine {
                     }
                     Err(e) => {
                         let msg = format!("Likes · {e:#}");
-                        notes.push(msg.clone());
                         errors.push(msg);
                     }
                 }
@@ -542,7 +557,6 @@ impl Engine {
                     Ok(summary) => notes.push(summary),
                     Err(e) => {
                         let msg = format!("Playlist · {e:#}");
-                        notes.push(msg.clone());
                         errors.push(msg);
                     }
                 }
@@ -553,18 +567,18 @@ impl Engine {
 
     fn tick(&mut self) {
         if let Some(err) = self.cart.take_error() {
-            self.record_error(format!("Bandcamp · {err}"));
+            self.record_sync_issue(format!("Bandcamp · {err}"));
         }
         if let Some(result) = take_finished(&mut self.lookup) {
             match result {
                 Ok(note) => {
                     if !note.is_empty() {
                         if let Err(e) = self.merge_offers() {
-                            self.record_error(format!("Offers · {e:#}"));
+                            self.record_sync_issue(format!("Offers · {e:#}"));
                         }
                     }
                 }
-                Err(e) => self.record_error(format!("Offers · {e:#}")),
+                Err(e) => self.record_sync_issue(format!("Offers · {e:#}")),
             }
             self.next_lookup = Instant::now() + Duration::from_secs(3);
         }
@@ -580,21 +594,25 @@ impl Engine {
             {
                 Ok(slsk_offer) => {
                     if let Err(e) = self.apply_soulseek_offer(id, &query, slsk_offer) {
-                        self.record_error(format!("Soulseek · {e:#}"));
+                        self.record_sync_issue(format!("Soulseek · {e:#}"));
                     }
                 }
-                Err(e) => self.record_error(format!("Soulseek · {e:#}")),
+                Err(e) => self.record_sync_issue(format!("Soulseek · {e:#}")),
             }
         }
         if let Some(result) = take_finished(&mut self.source_sync) {
             match result {
                 Ok((summary, errors)) => {
-                    self.status = format!("SoundCloud · {summary}");
+                    self.status = if summary.is_empty() {
+                        String::new()
+                    } else {
+                        format!("SoundCloud · {summary}")
+                    };
                     if !errors.is_empty() {
-                        self.record_error(format!("SoundCloud · {}", errors.join(" · ")));
+                        self.record_sync_issue(format!("SoundCloud · {}", errors.join(" · ")));
                     }
                 }
-                Err(e) => self.record_error(format!("SoundCloud · {e:#}")),
+                Err(e) => self.record_sync_issue(format!("SoundCloud · {e:#}")),
             }
             if std::mem::take(&mut self.sync_pending) {
                 self.start_sync(sources::LikeMode::Recent);
@@ -613,7 +631,7 @@ impl Engine {
         }
         let (note, error) = self.scheduler.poll(&self.db, &self.home);
         if let Some(err) = error {
-            self.record_error(err);
+            self.record_sync_issue(err);
         } else if let Some(note) = note {
             self.status = note;
         }
@@ -623,8 +641,7 @@ impl Engine {
                 Ok(()) => self.library_error = None,
                 Err(e) => {
                     let msg = format!("{e:#}");
-                    self.library_status.clone_from(&msg);
-                    self.library_error = Some(msg);
+                    self.record_sync_issue(format!("Library sync · {msg}"));
                 }
             }
         }
@@ -640,19 +657,23 @@ impl Engine {
             if inbox.as_deref() != Some(shortcuts.as_path())
                 && let Err(e) = session::ingest(&mut self.db, &shortcuts)
             {
-                self.record_error(format!("Shortcuts · {e:#}"));
+                self.record_sync_issue(format!("Shortcuts · {e:#}"));
             }
         }
         if self.live
             && let Some(dir) = inbox
         {
             match self.link_watch.check(&mut self.db, &dir) {
-                Ok(0) => {}
-                Ok(count) => {
-                    self.status = format!("Music URL inbox · {count} new");
-                    self.next_lookup = Instant::now();
+                Ok(scan) => {
+                    if scan.added > 0 {
+                        self.status = format!("Music URL inbox · {} links saved", scan.added);
+                        self.next_lookup = Instant::now();
+                    }
+                    for issue in scan.issues {
+                        self.record_sync_issue(issue);
+                    }
                 }
-                Err(e) => self.record_error(format!("Music URL inbox · {e:#}")),
+                Err(e) => self.record_sync_issue(format!("Music URL inbox · {e:#}")),
             }
         }
         let writable = self.live && filing_ready();
@@ -795,10 +816,9 @@ impl Engine {
                 self.next_lookup = Instant::now();
             }
             Action::RefreshAllOffers => {
-                self.db.0.execute(
-                    "UPDATE details SET offer=NULL,checked=NULL",
-                    [],
-                )?;
+                self.db
+                    .0
+                    .execute("UPDATE details SET offer=NULL,checked=NULL", [])?;
                 self.offers.clear();
                 self.update_offers()?;
                 self.next_lookup = Instant::now();
@@ -1180,17 +1200,18 @@ impl Engine {
     fn save_settings(&mut self, settings: Settings) -> Result<()> {
         settings.validate(&self.home)?;
         if let Some(prefix) = settings.playlist_prefix.as_deref() {
-            let db = rekord_ripper::db::MasterDb::open()
-                .context("opening the Rekordbox library")?;
+            let db =
+                rekord_ripper::db::MasterDb::open().context("opening the Rekordbox library")?;
             crate::filing::latest(&db, prefix)?;
         }
         let tx = self.db.writer()?;
         write_setting(&self.db, PREFS, &serde_json::to_string(&settings)?)?;
         let previous = config::get();
         if previous.soundcloud_playlist != settings.soundcloud_playlist {
-            self.db
-                .0
-                .execute("DELETE FROM settings WHERE key='soundcloud_playlist_title'", [])?;
+            self.db.0.execute(
+                "DELETE FROM settings WHERE key='soundcloud_playlist_title'",
+                [],
+            )?;
         }
         tx.commit()?;
         let sources_changed = previous.soundcloud != settings.soundcloud
@@ -1409,6 +1430,7 @@ impl Engine {
             "status":self.status, "library_status":self.library_status, "settings_error":self.settings_error,
             "error": self.error.as_ref().map(|(id, message)| json!({"id": id, "message": message})),
             "library_error": self.library_error,
+            "sync_issues": self.sync_issues,
             "downloads":self.scheduler.summary(), "settings":config::get(),
             "soundcloud_playlist_title": catalog::setting(&self.db, "soundcloud_playlist_title")?,
             "cart_status":cart_status, "cart_busy":cart_busy, "cart_completed":cart_completed,
@@ -1649,7 +1671,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_records_distinct_error_events_in_snapshot() -> Result<()> {
+    fn engine_separates_sync_history_from_command_errors() -> Result<()> {
         let db = Inbox::init(Connection::open_in_memory()?)?;
         let scheduler = Scheduler::new(&db, true)?;
         let mut engine = Engine {
@@ -1666,6 +1688,7 @@ mod tests {
             status: String::new(),
             error_seq: 0,
             error: None,
+            sync_issues: Vec::new(),
             library_status: String::new(),
             library_error: None,
             inspected: None,
@@ -1694,6 +1717,18 @@ mod tests {
         let second = engine.view()?;
         assert_eq!(second["error"]["id"], 2);
         assert_eq!(second["error"]["message"], "Set up Discovery first.");
+        engine.error = None;
+        engine.status = "Links saved".into();
+        engine.record_sync_issue("Could not clean up inbox text file".into());
+        engine.record_sync_issue("Could not clean up inbox text file".into());
+        let quiet = engine.view()?;
+        assert!(quiet["error"].is_null());
+        assert_eq!(quiet["status"], "Links saved");
+        assert_eq!(quiet["sync_issues"].as_array().unwrap().len(), 1);
+        for index in 0..60 {
+            engine.record_sync_issue(format!("Background issue {index}"));
+        }
+        assert_eq!(engine.sync_issues.len(), 50);
         Ok(())
     }
 }

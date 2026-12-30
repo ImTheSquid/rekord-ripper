@@ -75,7 +75,7 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                 TextBlock::new()
                     .text(&err.message)
                     .font_size(12.0)
-                    .foreground(Brush::Solid(TONE_BAD))
+                    .foreground(Brush::Solid(TEXT_MUTED))
                     .text_wrapping(TextWrapping::Wrap)
                     .is_text_selection_enabled(true)
                     .into(),
@@ -97,6 +97,17 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                     .font_size(11.5)
                     .foreground(Brush::Solid(TEXT_MUTED))
                     .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
+        for issue in state.discovery.sync_issues.iter().rev() {
+            d_items.push(
+                TextBlock::new()
+                    .text(issue)
+                    .font_size(11.5)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true)
                     .into(),
             );
         }

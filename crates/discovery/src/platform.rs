@@ -253,13 +253,7 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
 pub(crate) fn move_to_trash(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("/usr/bin/trash").arg(path).output()?;
-        ensure!(
-            out.status.success() && !path.try_exists()?,
-            "Could not move {} to Trash",
-            path.display()
-        );
-        Ok(())
+        macos_trash(path).map(|_| ())
     }
     #[cfg(target_os = "windows")]
     {
@@ -289,6 +283,47 @@ pub(crate) fn move_to_trash(path: &Path) -> Result<()> {
         );
         // Keep `wide` alive until SHFileOperationW completes.
         drop(wide);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_trash(path: &Path) -> Result<Option<objc2::rc::Retained<objc2_foundation::NSURL>>> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+
+    // Use the app process, where the selected folder's scoped access is held.
+    objc2::rc::autoreleasepool(|_| {
+        let path_string = path.to_str().context("Expected a UTF-8 file path")?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path_string));
+        let mut resulting_url = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting_url))
+            .map_err(|error| anyhow!("Could not move {} to Trash: {error}", path.display()))?;
+        ensure!(
+            !path.try_exists()?,
+            "The file is still at {}",
+            path.display()
+        );
+        Ok(resulting_url)
+    })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "moves a disposable file through the real macOS Trash"]
+    fn native_trash_moves_a_file_and_returns_its_recoverable_location() -> Result<()> {
+        let source = tempfile::Builder::new()
+            .prefix("rr-native-trash-")
+            .tempfile()?;
+        let moved = macos_trash(source.path())?.context("Missing resulting Trash URL")?;
+        assert!(!source.path().try_exists()?);
+        // Remove only the disposable test file, using the returned scoped URL.
+        objc2_foundation::NSFileManager::defaultManager()
+            .removeItemAtURL_error(&moved)
+            .map_err(|error| anyhow!("Could not clean up test file: {error}"))?;
         Ok(())
     }
 }

@@ -16,7 +16,6 @@ struct ActivityButton: View {
                 }
                 if !model.waiting.isEmpty
                     || (model.coverReview != nil && !model.coverReviewPresented)
-                    || model.discovery.hasError
                 {
                     Circle().fill(.red).frame(width: 8, height: 8).offset(x: 3, y: -3)
                 }
@@ -40,19 +39,29 @@ struct ActivityView: View {
                     group("Discovery") {
                         Text(discovery.downloads).font(.callout)
                         if !model.discovery.error.isEmpty {
-                            Text(model.discovery.error).font(.callout).foregroundStyle(.red)
+                            Text(model.discovery.error).font(.callout).foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         } else if let err = discovery.error {
-                            Text(err.message).font(.callout).foregroundStyle(.red)
+                            Text(err.message).font(.callout).foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         } else if !discovery.status.isEmpty {
                             Text(discovery.status).font(.callout)
                         }
                         if let libErr = discovery.library_error, !libErr.isEmpty {
-                            Text(libErr).font(.callout).foregroundStyle(.red)
+                            Text(libErr).font(.callout).foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         } else if !discovery.library_status.isEmpty {
                             Text(discovery.library_status).foregroundStyle(.secondary)
+                        }
+                        if let issues = discovery.sync_issues, !issues.isEmpty {
+                            DisclosureGroup("Sync history (\(issues.count))") {
+                                ForEach(Array(issues.enumerated()), id: \.offset) { _, message in
+                                    Text(message).font(.caption).foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 4)
+                                }
+                            }
                         }
                         if !discovery.cart_status.isEmpty {
                             Text("Bandcamp · \(discovery.cart_status)").font(.callout)

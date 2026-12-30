@@ -2,9 +2,10 @@ use crate::inbox::{Inbox, Link};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -80,7 +81,10 @@ fn parse_playlist(data: &[u8]) -> Result<Vec<Link>> {
     Ok(links)
 }
 
-fn soundcloud_client() -> Result<(rekord_ripper::acquire::soundcloud::SoundCloud, Option<String>)> {
+fn soundcloud_client() -> Result<(
+    rekord_ripper::acquire::soundcloud::SoundCloud,
+    Option<String>,
+)> {
     let cfg = rekord_ripper::config::Config::load(&rekord_ripper::paths::config_path(None)?)?;
     let oauth = (!cfg.soundcloud.cookies_file.trim().is_empty())
         .then(|| crate::discovery::soundcloud_oauth_from_jar(cfg.soundcloud.cookies_file.trim()))
@@ -298,14 +302,18 @@ pub fn shortcuts(dir: &Path) -> Result<(Vec<Link>, Vec<String>)> {
 #[derive(Default)]
 pub struct LinkWatch {
     seen: HashSet<(PathBuf, String)>,
+    cleanup_after: HashMap<(PathBuf, String), Instant>,
+}
+
+#[derive(Default)]
+pub struct LinkScan {
+    pub added: usize,
+    pub issues: Vec<String>,
 }
 
 impl LinkWatch {
-    pub fn check(&mut self, db: &mut Inbox, dir: &Path) -> Result<usize> {
-        self.check_with(db, dir, |source| {
-            crate::platform::move_to_trash(source)
-                .context("Links saved, but could not move file to Trash")
-        })
+    pub fn check(&mut self, db: &mut Inbox, dir: &Path) -> Result<LinkScan> {
+        self.check_with(db, dir, crate::platform::move_to_trash)
     }
 
     fn check_with(
@@ -313,7 +321,7 @@ impl LinkWatch {
         db: &mut Inbox,
         dir: &Path,
         mut trash: impl FnMut(&Path) -> Result<()>,
-    ) -> Result<usize> {
+    ) -> Result<LinkScan> {
         use crate::filing::stamp;
 
         ensure!(
@@ -321,8 +329,7 @@ impl LinkWatch {
             "Check the music URL inbox folder"
         );
         let previous = std::mem::take(&mut self.seen);
-        let mut added = 0;
-        let mut failure = None;
+        let mut scan = LinkScan::default();
         for path in text_files(dir)? {
             let result = (|| -> Result<()> {
                 let key = (path.clone(), stamp(&path)?);
@@ -331,25 +338,42 @@ impl LinkWatch {
                 if !stable {
                     return Ok(());
                 }
-                let links = read_links(&path)?;
-                ensure!(stamp(&path)? == key.1, "File is still changing");
-                added += db.save(&links)?;
+                if let Some(retry_at) = self.cleanup_after.get(&key) {
+                    if Instant::now() < *retry_at {
+                        return Ok(());
+                    }
+                } else {
+                    let links = read_links(&path)?;
+                    ensure!(stamp(&path)? == key.1, "File is still changing");
+                    scan.added += db.save(&links)?;
+                }
                 ensure!(
                     stamp(&path)? == key.1 && crate::platform::same_canonical_path(dir)?,
                     "File changed after import"
                 );
-                trash(&path)?;
-                self.seen.remove(&key);
+                match trash(&path) {
+                    Ok(()) => {
+                        self.seen.remove(&key);
+                        self.cleanup_after.remove(&key);
+                    }
+                    Err(error) => {
+                        scan.issues.push(format!(
+                            "Links saved. Left {} in the inbox because cleanup could not move it to Trash: {error:#}",
+                            plain(&path.display().to_string())
+                        ));
+                        self.cleanup_after
+                            .insert(key, Instant::now() + Duration::from_secs(300));
+                    }
+                }
                 Ok(())
             })();
             if let Err(e) = result {
-                failure.get_or_insert_with(|| e.context(plain(&path.display().to_string())));
+                scan.issues
+                    .push(format!("{}: {e:#}", plain(&path.display().to_string())));
             }
         }
-        if let Some(e) = failure {
-            return Err(e);
-        }
-        Ok(added)
+        self.cleanup_after.retain(|key, _| self.seen.contains(key));
+        Ok(scan)
     }
 }
 
@@ -381,15 +405,17 @@ mod tests {
             fs::rename(p, trash.join("links.TXT"))?;
             Ok(())
         };
-        assert_eq!(watch.check_with(&mut db, &dir, consume)?, 0);
+        assert_eq!(watch.check_with(&mut db, &dir, consume)?.added, 0);
         fs::write(
             &input,
             format!("\u{feff}{url}\r\n\nhttps://example.org/two\r{url}"),
         )?;
-        let err = watch.check_with(&mut db, &dir, consume).unwrap_err();
-        assert!(format!("{err:#}").contains("line 2"));
+        let scan = watch.check_with(&mut db, &dir, consume)?;
+        assert!(scan.issues.iter().any(|issue| issue.contains("line 2")));
         assert!(db.items()?.is_empty() && input.exists());
-        assert!(watch.check_with(&mut db, &dir, consume).is_err());
+        let scan = watch.check_with(&mut db, &dir, consume)?;
+        assert_eq!(scan.added, 2);
+        assert!(!scan.issues.is_empty());
         assert!(!input.exists() && trash.join("links.TXT").exists());
         assert!(bad.exists() && dir.join(".hidden.txt").exists());
         #[cfg(unix)]
@@ -420,16 +446,19 @@ mod tests {
         )?;
         assert!(
             watch
-                .check_with(&mut db, &dir, |_| panic!("save failed"))
-                .is_err()
+                .check_with(&mut db, &dir, |_| panic!("save failed"))?
+                .issues
+                .len()
+                == 1
         );
         assert!(db.items()?.is_empty() && input.exists());
         db.0.execute_batch("DROP TRIGGER fail")?;
-        assert!(
-            watch
-                .check_with(&mut db, &dir, |_| anyhow::bail!("Trash unavailable"))
-                .is_err()
-        );
+        let scan = watch.check_with(&mut db, &dir, |_| anyhow::bail!("Trash unavailable"))?;
+        assert_eq!(scan.added, 2);
+        assert!(scan.issues[0].starts_with("Links saved."));
+        let scan = watch.check_with(&mut db, &dir, |_| panic!("cleanup must back off"))?;
+        assert_eq!(scan.added, 0);
+        assert!(scan.issues.is_empty());
         drop(db);
         let mut db = Inbox::init(Connection::open(db_path)?)?;
         assert_eq!(db.items()?.len(), 2);
@@ -437,12 +466,40 @@ mod tests {
         let mut restarted = LinkWatch::default();
         restarted.check_with(&mut db, &dir, |_| panic!("too early"))?;
         assert_eq!(
-            restarted.check_with(&mut db, &dir, |path| {
-                fs::rename(path, dir.join("trashed"))?;
-                Ok(())
-            })?,
+            restarted
+                .check_with(&mut db, &dir, |path| {
+                    fs::rename(path, dir.join("trashed"))?;
+                    Ok(())
+                })?
+                .added,
             0
         );
+        assert_eq!(db.items()?.len(), 2);
+        assert!(!input.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn link_watch_imports_changed_files_while_old_cleanup_is_backing_off() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+        let mut watch = LinkWatch::default();
+        let input = dir.join("links.txt");
+        fs::write(&input, "https://example.org/first")?;
+        watch.check_with(&mut db, &dir, |_| panic!("file must settle"))?;
+        let saved = watch.check_with(&mut db, &dir, |_| anyhow::bail!("Permission denied"))?;
+        assert_eq!(saved.added, 1);
+        assert_eq!(saved.issues.len(), 1);
+        assert!(watch.check_with(&mut db, &dir, |_| panic!("cleanup must back off"))?.issues.is_empty());
+        fs::write(&input, "https://example.org/second-link")?;
+        watch.check_with(&mut db, &dir, |_| panic!("changed file must settle"))?;
+        let saved = watch.check_with(&mut db, &dir, |path| {
+            fs::rename(path, dir.join("trashed"))?;
+            Ok(())
+        })?;
+        assert_eq!(saved.added, 1);
+        assert!(saved.issues.is_empty());
         assert_eq!(db.items()?.len(), 2);
         assert!(!input.exists());
         Ok(())
@@ -475,7 +532,10 @@ mod tests {
     fn soundcloud_client_passes_configured_yt_dlp_cookies_and_extra_args() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let jar = dir.path().join("cookies.txt");
-        fs::write(&jar, ".soundcloud.com\tTRUE\t/\tTRUE\t0\toauth_token\tabc\n")?;
+        fs::write(
+            &jar,
+            ".soundcloud.com\tTRUE\t/\tTRUE\t0\toauth_token\tabc\n",
+        )?;
         let cfg = rekord_ripper::config::SoundCloud {
             yt_dlp_path: "/opt/homebrew/bin/yt-dlp".into(),
             cookies_file: jar.to_string_lossy().into_owned(),
