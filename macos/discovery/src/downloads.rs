@@ -227,15 +227,19 @@ impl Downloads {
         }) {
             let Some(r) = row.request else { continue };
             let q = Query::new(&r);
-            let bc_query = approved_bc.get(&r.item.id).map(|rel| {
-                let mut bc_req = r.clone();
-                let mut meta = bc_req.meta.clone().unwrap_or_default();
-                meta.artist = rel.artist.clone();
-                meta.title = rel.title.clone();
-                meta.count = rel.count;
-                bc_req.custom = None;
-                bc_req.meta = Some(meta);
-                Query::new(&bc_req)
+            let bc_rel = approved_bc.get(&r.item.id);
+            let bc_query = bc_rel.and_then(|rel| {
+                // Single-track Bandcamp query (`count = 0` so `matches_track` runs).
+                (rel.count == 0).then(|| {
+                    let mut bc_req = r.clone();
+                    let mut meta = bc_req.meta.clone().unwrap_or_default();
+                    meta.artist = rel.artist.clone();
+                    meta.title = rel.title.clone();
+                    meta.count = 0;
+                    bc_req.custom = None;
+                    bc_req.meta = Some(meta);
+                    Query::new(&bc_req)
+                })
             });
             let matches: Vec<_> = self
                 .cache
@@ -254,20 +258,59 @@ impl Downloads {
             if let [(key, _)] = matches.as_slice() {
                 chosen.insert((*key).clone());
             }
-            if let Some(m) = r.meta
-                && m.count > 0
-                && !m.artist.is_empty()
-            {
+            let album_specs: Vec<(String, String, usize)> = {
+                let mut specs = Vec::new();
+                if let Some(m) = r.meta.as_ref()
+                    && m.count > 0
+                    && !m.artist.is_empty()
+                {
+                    specs.push((m.artist.clone(), m.title.clone(), m.count));
+                }
+                if let Some(rel) = bc_rel
+                    && rel.count > 0
+                    && !rel.artist.is_empty()
+                {
+                    specs.push((rel.artist.clone(), rel.title.clone(), rel.count));
+                }
+                specs
+            };
+            for (alb_artist, alb_title, alb_count) in album_specs {
+                let norm_artist = queue::norm(&alb_artist);
+                let norm_title = queue::norm(&alb_title);
+                let norm_folder = queue::norm(&format!("{alb_artist} - {alb_title}"));
                 let albums: Vec<_> = self
                     .cache
                     .iter()
-                    .filter(|(_, v)| {
-                        queue::norm(&m.title) == queue::norm(&v.album)
-                            && (queue::norm(&v.artist).starts_with(&queue::norm(&m.artist))
-                                || queue::norm(&v.album_artist) == queue::norm(&m.artist))
+                    .filter(|((p, _), v)| {
+                        let parsed_alb = (v.album.is_empty() && v.artist.is_empty())
+                            .then(|| queue::parse_untagged_filename(&v.stem()))
+                            .flatten();
+                        let v_album = if !v.album.is_empty() {
+                            queue::norm(&v.album)
+                        } else {
+                            parsed_alb.as_ref().map(|(_, _, a)| a.clone()).unwrap_or_default()
+                        };
+                        let v_artist = if !v.artist.is_empty() {
+                            queue::norm(&v.artist)
+                        } else {
+                            parsed_alb.as_ref().map(|(a, _, _)| a.clone()).unwrap_or_default()
+                        };
+                        let tag_match = !v_album.is_empty()
+                            && v_album == norm_title
+                            && (v_artist.starts_with(&norm_artist)
+                                || queue::norm(&v.album_artist) == norm_artist
+                                || v.album.is_empty());
+                        let folder_match = p.parent().is_some_and(|parent| {
+                            parent != dir
+                                && parent
+                                    .file_name()
+                                    .map(|n| queue::norm(&n.to_string_lossy()))
+                                    .is_some_and(|fnm| fnm == norm_folder || fnm == norm_title)
+                        });
+                        tag_match || folder_match
                     })
                     .collect();
-                if albums.len() == m.count
+                if albums.len() == alb_count
                     && albums.iter().all(|(k, _)| {
                         k.0.parent() == (albums[0].0).0.parent() && !is_pending(&k.0)
                     })
@@ -284,15 +327,27 @@ impl Downloads {
                 continue;
             }
             let parent = key.0.parent().unwrap();
-            let album = &self.cache[&key].album;
-            let siblings: Vec<_> = self
-                .cache
-                .iter()
-                .filter(|((p, _), v)| {
-                    p.parent() == Some(parent) && !album.is_empty() && v.album == *album
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
+            let entry = &self.cache[&key];
+            let album = &entry.album;
+            let siblings: Vec<_> = if parent != dir {
+                if !album.is_empty() {
+                    self.cache
+                        .iter()
+                        .filter(|((p, _), v)| p.parent() == Some(parent) && v.album == *album)
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                } else {
+                    // Untagged WAV album subfolder: group sibling audio files in
+                    // the same folder so the entire album moves together.
+                    self.cache
+                        .iter()
+                        .filter(|((p, _), _)| p.parent() == Some(parent) && !is_pending(p))
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                }
+            } else {
+                Vec::new()
+            };
             let tracks = if siblings.len() > 1 && parent != dir {
                 siblings
             } else {
@@ -578,6 +633,53 @@ mod tests {
         assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 2);
         assert!(out.join("NVADRZ - he says, she says.wav").is_file());
         assert!(out.join("NVADRZ - Big EP - 02 Track Two.wav").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn unzipped_wav_album_subfolder_moves_together_to_albums() -> Result<()> {
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+        db.0.execute("INSERT INTO settings VALUES('baseline','0')", [])?;
+        let mut link = Link::parse("https://soundcloud.com/nvadrz/he-says-she-says")?;
+        link.meta = Some(Meta {
+            artist: "NVADRZ".into(),
+            title: "he says, she says".into(),
+            seconds: 1,
+            ..Default::default()
+        });
+        db.save(&[link])?;
+        let home = tempfile::tempdir()?;
+        let alb_dir = home.path().join("Downloads/Various Artists - Big Compilation");
+        let albums_out = home.path().join("Documents/albums/Various Artists - Big Compilation");
+        fs::create_dir_all(&alb_dir)?;
+        fs::create_dir_all(home.path().join("Documents/albums"))?;
+        fs::create_dir_all(home.path().join("Documents/dj"))?;
+        for name in [
+            "NVADRZ - he says, she says.wav",
+            "Other Artist - Sibling Track.wav",
+        ] {
+            let status = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=1",
+                    "-c:a",
+                    "pcm_s24le",
+                ])
+                .arg(alb_dir.join(name))
+                .status()?;
+            assert!(status.success());
+        }
+        let mut watch = Downloads::default();
+        assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 0);
+        assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 2);
+        assert!(!alb_dir.exists());
+        assert!(albums_out.join("NVADRZ - he says, she says.wav").is_file());
+        assert!(albums_out.join("Other Artist - Sibling Track.wav").is_file());
         Ok(())
     }
 }

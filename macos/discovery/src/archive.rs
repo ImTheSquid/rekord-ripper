@@ -330,12 +330,12 @@ fn unpack(
         let track = Local::probe(&path)?;
         // Bandcamp WAV files carry no embedded tags; fall back to Bandcamp's
         // canonical filename pattern (`Artist - Album - 01 Title` or `Artist - Title`).
+        let untagged = track.title.is_empty() && track.artist.is_empty();
         let mut track_artist = norm(&track.artist);
         let track_album_artist = norm(&track.album_artist);
         let mut track_album = norm(&track.album);
         let mut track_title = norm(&track.title);
-        if track_title.is_empty()
-            && track_artist.is_empty()
+        if untagged
             && let Some((fa, ft, falb)) = crate::queue::parse_untagged_filename(&track.stem())
         {
             track_artist = fa;
@@ -347,9 +347,19 @@ fn unpack(
         let rel_artist = norm(&release.artist);
         let rel_title = norm(&release.title);
         if is_album {
+            let in_tracklist = !release.tracks.is_empty()
+                && release
+                    .tracks
+                    .iter()
+                    .any(|t| norm(t) == track_title || norm(t) == norm(&track.stem()));
+            let album_ok = track_album == rel_title
+                || (untagged && track_album.is_empty() && (release.tracks.is_empty() || in_tracklist));
+            let artist_ok = track_artist == rel_artist
+                || track_album_artist == rel_artist
+                || (untagged && (track_album == rel_title || in_tracklist));
             ensure!(
-                track_album == rel_title
-                    && (track_artist == rel_artist || track_album_artist == rel_artist)
+                album_ok
+                    && artist_ok
                     && !track_title.is_empty()
                     && tracks.insert(track_title),
                 "Ambiguous album tags"
