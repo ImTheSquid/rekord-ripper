@@ -223,7 +223,9 @@ impl Review {
                     "covered":covered.contains(&e.id()), "included":included.contains(&e.id()),
                     "approved":e.page(), "editable":e.editable(), "state":e.state,
                     "offer_warning": e.req.offer.as_ref().and_then(|o| o.warning_summary()),
-                    "page": e.page().then(|| e.pick.choice.as_ref().and_then(|c| c.url.as_deref())).flatten()
+                    "page": e.page().then(|| e.pick.choice.as_ref().and_then(|c| c.url.as_deref())).flatten(),
+                    "open_url": e.pick.choice.as_ref().and_then(|c| c.url.as_deref()),
+                    "sc_cookies_hint": e.provider() == Some("SC Free DL") && e.pick.fetch().is_none()
                 })
             }).collect();
         let cart_items = plan

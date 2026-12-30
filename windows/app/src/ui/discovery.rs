@@ -96,7 +96,8 @@ pub fn visible_discovery_rows(state: &AppState) -> Vec<&serde_json::Value> {
             let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
             let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let hay = format!("{title} {detail} {source}").to_lowercase();
+            let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            let hay = format!("{title} {detail} {source} {status}").to_lowercase();
             q_terms.iter().all(|term| hay.contains(term))
         })
         .collect();
@@ -118,7 +119,7 @@ pub fn visible_discovery_rows(state: &AppState) -> Vec<&serde_json::Value> {
                         || matches!(status, "Check" | "Wanted" | "Loading…" | "Review" | "Retry")
                     {
                         0
-                    } else if matches!(status, "Offer ↗" | "Soulseek" | "Artist ↗")
+                    } else if matches!(status, "SC Free DL" | "Offer ↗" | "Soulseek" | "Artist ↗")
                         || job_state == "pick"
                     {
                         1
@@ -659,6 +660,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                     TONE_WARN
                 } else if status.eq_ignore_ascii_case("Filed")
                     || status.eq_ignore_ascii_case("Downloaded")
+                    || status == "SC Free DL"
                 {
                     TONE_GOOD
                 } else {
@@ -1597,6 +1599,15 @@ fn build_batch_item_row(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let page = item.get("page").and_then(|v| v.as_str()).map(str::to_owned);
+    let open_url = item
+        .get("open_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let sc_cookies_hint = item
+        .get("sc_cookies_hint")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let offer_warning = item
         .get("offer_warning")
         .and_then(|v| v.as_str())
@@ -1661,6 +1672,16 @@ fn build_batch_item_row(
                 })
                 .font_size(11.5)
                 .foreground(Brush::Solid(TONE_WARN))
+                .into(),
+        );
+    }
+    if sc_cookies_hint {
+        left_col.push(
+            TextBlock::new()
+                .text("Tip: set SoundCloud cookies in Settings to auto-download originals, or open the page in your browser.")
+                .font_size(11.0)
+                .foreground(Brush::Solid(TONE_WARN))
+                .text_wrapping(TextWrapping::Wrap)
                 .into(),
         );
     }
@@ -1770,6 +1791,33 @@ fn build_batch_item_row(
                 })
                 .into(),
         ];
+        if !approved
+            && sc_cookies_hint
+            && let Some(ref url) = open_url
+        {
+            let u = url.clone();
+            toggle_row.push(
+                Button::new()
+                    .content("Open Page")
+                    .padding(Thickness::xy(8.0, 3.0))
+                    .on_click(move || {
+                        let _ = crate::os_win::open_with_default_app(&u);
+                    })
+                    .into(),
+            );
+        }
+        if sc_cookies_hint {
+            let s_set = sender.clone();
+            toggle_row.push(
+                Button::new()
+                    .content("SoundCloud Settings…")
+                    .padding(Thickness::xy(8.0, 3.0))
+                    .on_click(move || {
+                        let _ = s_set.send(AppMessage::OpenSettings);
+                    })
+                    .into(),
+            );
+        }
         if (included || approved) && provider == Some("Bandcamp") {
             let s_amt = sender.clone();
             let t_amt = title.clone();

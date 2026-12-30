@@ -673,6 +673,7 @@ impl Worker {
                                 retention: Retention::Keep,
                                 overwrite: job.overwrite,
                                 deadline: Instant::now() + fetch_budget,
+                                original_only: false,
                             },
                         )
                     })

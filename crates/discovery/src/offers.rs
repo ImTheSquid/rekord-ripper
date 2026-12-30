@@ -19,6 +19,8 @@ impl Choice {
     pub fn provider(&self) -> Option<&'static str> {
         if self.is_search() || self.key().is_empty() {
             None
+        } else if self.source == "SC Free DL" {
+            Some("SC Free DL")
         } else if self.soulseek() {
             Some("Soulseek")
         } else if self.fetch.is_some() {
@@ -68,26 +70,74 @@ impl Choice {
     }
 }
 
+pub(crate) fn soundcloud_cookies_configured() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        rekord_ripper::paths::config_path(None)
+            .ok()
+            .and_then(|p| rekord_ripper::config::Config::load(&p).ok())
+            .is_some_and(|cfg| {
+                matches!(
+                    rekord_ripper::acquire::soundcloud::Cookies::from_config(
+                        &cfg.soundcloud.cookies_from_browser,
+                        &cfg.soundcloud.cookies_file,
+                    ),
+                    rekord_ripper::acquire::soundcloud::Cookies::Browser(_)
+                        | rekord_ripper::acquire::soundcloud::Cookies::File(_)
+                )
+            })
+    }
+}
+
 pub fn choices(r: &Request) -> Vec<Choice> {
+    choices_with_sc_auth(r, soundcloud_cookies_configured())
+}
+
+pub(crate) fn choices_with_sc_auth(r: &Request, sc_cookies: bool) -> Vec<Choice> {
     let mut list = Vec::new();
     let q = shop::query(r);
     let seconds = r.meta.as_ref().map_or(0, |m| m.seconds);
+    if let Some(link) = r.artist_link()
+        && crate::acquire::direct_name(link).is_some()
+    {
+        list.push(Choice {
+            source: "Direct audio".into(),
+            label: plain(&r.label()),
+            detail: plain(link),
+            url: None,
+            fetch: Some(Selection {
+                album: None,
+                backups: vec![],
+                target: link.into(),
+                format: String::new(),
+                duration: seconds,
+            }),
+        });
+    }
+    if r.sc_free_download() {
+        list.push(Choice {
+            source: "SC Free DL".into(),
+            label: if sc_cookies {
+                "Free original on SoundCloud · artist-enabled download".into()
+            } else {
+                "Free original on SoundCloud · open page to download (set SoundCloud cookies in Settings for auto-download)".into()
+            },
+            detail: plain(&r.item.url),
+            url: web(&r.item.url),
+            fetch: sc_cookies.then(|| Selection {
+                album: None,
+                backups: vec![],
+                target: r.item.url.clone(),
+                format: "original".into(),
+                duration: seconds,
+            }),
+        });
+    }
     if let Some(link) = r.artist_link() {
-        if crate::acquire::direct_name(link).is_some() {
-            list.push(Choice {
-                source: "Direct audio".into(),
-                label: plain(&r.label()),
-                detail: plain(link),
-                url: None,
-                fetch: Some(Selection {
-                    album: None,
-                    backups: vec![],
-                    target: link.into(),
-                    format: String::new(),
-                    duration: seconds,
-                }),
-            });
-        }
         list.push(Choice::page(
             "Artist link",
             &format!(
@@ -137,6 +187,26 @@ pub fn choices(r: &Request) -> Vec<Choice> {
             } else if h.backend == "soulseek" || (h.backend == "soundcloud" && !shop::direct_sc(r))
             {
                 let slsk = h.backend == "soulseek";
+                if !slsk && h.artist_original {
+                    list.push(Choice {
+                        source: "SC Free DL".into(),
+                        label: if sc_cookies {
+                            format!("{label} · Free original on SoundCloud")
+                        } else {
+                            format!("{label} · Free original on SoundCloud (open page or set SoundCloud cookies in Settings)")
+                        },
+                        detail: plain(&h.url),
+                        url: web(&h.url),
+                        fetch: sc_cookies.then(|| Selection {
+                            album: None,
+                            backups: vec![],
+                            target: h.item_ref.clone(),
+                            format: "original".into(),
+                            duration: h.duration_secs.unwrap_or_default(),
+                        }),
+                    });
+                    continue;
+                }
                 let mut c = Choice {
                     source: if slsk {
                         format!("Slsk {}", h.format())
