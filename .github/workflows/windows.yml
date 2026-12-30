@@ -106,7 +106,7 @@ jobs:
           cargo test -p rekord-ripper-discovery --locked
 
   package-windows:
-    needs: [test-windows, test-macos]
+    needs: [test-windows]
     if: >-
       success() && (
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
