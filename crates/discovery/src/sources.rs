@@ -317,7 +317,7 @@ impl LinkWatch {
         use crate::filing::stamp;
 
         ensure!(
-            dir.canonicalize()? == dir,
+            crate::platform::same_canonical_path(dir)?,
             "Check the music URL inbox folder"
         );
         let previous = std::mem::take(&mut self.seen);
@@ -335,7 +335,7 @@ impl LinkWatch {
                 ensure!(stamp(&path)? == key.1, "File is still changing");
                 added += db.save(&links)?;
                 ensure!(
-                    stamp(&path)? == key.1 && dir.canonicalize()? == dir,
+                    stamp(&path)? == key.1 && crate::platform::same_canonical_path(dir)?,
                     "File changed after import"
                 );
                 trash(&path)?;

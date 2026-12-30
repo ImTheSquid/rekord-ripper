@@ -341,12 +341,12 @@ pub fn apply(home: &Path, files: &[Task]) -> Result<Vec<(PathBuf, String)>> {
     } in files
     {
         let result = (|| -> Result<String> {
-            let canonical = fs::canonicalize(path)?;
+            let canonical = crate::platform::canonicalize_clean(path)?;
             ensure!(
                 crate::config::get()
                     .roots(home)
                     .iter()
-                    .any(|root| canonical.starts_with(root)),
+                    .any(|root| crate::platform::path_within(&canonical, root)),
                 "Outside music folders"
             );
             ensure!(stamp(path)? == *expected, "File changed before import");

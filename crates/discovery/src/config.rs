@@ -164,10 +164,14 @@ pub(crate) fn link_inbox(input: &str, home: &Path) -> Result<Option<PathBuf>> {
     if input.is_empty() {
         return Ok(None);
     }
-    let path = home.join(input.strip_prefix("~/").unwrap_or(input));
+    let stripped = input
+        .strip_prefix("~/")
+        .or_else(|| input.strip_prefix("~\\"))
+        .unwrap_or(input);
+    let path = home.join(stripped);
     check_path(&path)?;
     ensure!(path.is_dir(), "Choose an existing music URL inbox folder");
-    Ok(Some(path.canonicalize()?))
+    Ok(Some(crate::platform::canonicalize_clean(&path)?))
 }
 
 pub(crate) fn playlist_url(input: &str) -> Result<String> {

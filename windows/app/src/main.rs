@@ -606,6 +606,21 @@ impl Component for RekordRipperApp {
                             r#"{"action":"refresh_all_offers"}"#.into(),
                         ));
                     }
+                    if self.state.discovery_settings_dirty && !self.state.discovery.live {
+                        let d = &self.state.discovery_settings_draft;
+                        let cmd = serde_json::json!({
+                            "action": "save_settings",
+                            "profile": d.soundcloud.as_deref().unwrap_or(""),
+                            "soundcloud_playlist": d.soundcloud_playlist.as_deref().unwrap_or(""),
+                            "link_inbox": d.link_inbox.as_deref().unwrap_or(""),
+                            "singles": d.singles,
+                            "albums": d.albums,
+                            "downloads": d.downloads,
+                            "playlist": d.playlist_prefix.as_deref().unwrap_or("").trim(),
+                        })
+                        .to_string();
+                        self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                    }
                 }
             }
             AppMessage::CheckForUpdates => {
@@ -1576,7 +1591,6 @@ impl Component for RekordRipperApp {
                     "playlist": d.playlist_prefix.as_deref().unwrap_or("").trim(),
                 })
                 .to_string();
-                self.state.discovery_settings_dirty = false;
                 self.core.send(CoreCommand::DiscoveryCommand(cmd));
             }
 

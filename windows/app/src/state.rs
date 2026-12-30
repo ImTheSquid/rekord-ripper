@@ -1058,8 +1058,12 @@ impl AppState {
             if parsed.cart_completed > self.discovery.cart_completed {
                 self.activity_shown = true;
             }
-            if !self.discovery_settings_dirty {
+            let settings_changed = parsed.settings != self.discovery.settings;
+            if !self.discovery_settings_dirty || settings_changed {
                 self.discovery_settings_draft = parsed.settings.clone();
+                if settings_changed {
+                    self.discovery_settings_dirty = false;
+                }
             }
             if let Some(ref p) = parsed.plan
                 && p.get("token").and_then(|v| v.as_str())

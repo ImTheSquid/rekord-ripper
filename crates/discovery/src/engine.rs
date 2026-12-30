@@ -467,7 +467,7 @@ impl Engine {
             for path in settings.folders(&self.home) {
                 fs::create_dir_all(&path)?;
                 ensure!(
-                    path.canonicalize()? == path,
+                    crate::platform::same_canonical_path(&path)?,
                     "Check folder {}",
                     path.display()
                 );
@@ -698,6 +698,22 @@ impl Engine {
                 playlist,
             } => {
                 ensure!(!self.live, "Switch to Preview before changing settings.");
+                let clean_folder = |raw: &str| -> PathBuf {
+                    let s = raw.trim();
+                    let s = s
+                        .strip_prefix("~/")
+                        .or_else(|| s.strip_prefix("~\\"))
+                        .unwrap_or(s);
+                    let trimmed = s.trim_end_matches(['/', '\\']);
+                    // Preserve drive root like "D:\" if user typed "D:\"
+                    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+                        PathBuf::from(format!("{trimmed}\\"))
+                    } else if trimmed.is_empty() && s.starts_with('/') {
+                        PathBuf::from("/")
+                    } else {
+                        PathBuf::from(trimmed)
+                    }
+                };
                 let settings = Settings {
                     soundcloud: (!profile.trim().is_empty())
                         .then(|| config::profile(profile.trim()))
@@ -706,9 +722,9 @@ impl Engine {
                         .then(|| config::playlist_url(soundcloud_playlist.trim()))
                         .transpose()?,
                     link_inbox: config::link_inbox(link_inbox.trim(), &self.home)?,
-                    singles: singles.trim().into(),
-                    albums: albums.trim().into(),
-                    downloads: downloads.trim().into(),
+                    singles: clean_folder(&singles),
+                    albums: clean_folder(&albums),
+                    downloads: clean_folder(&downloads),
                     playlist_prefix: (!playlist.trim().is_empty())
                         .then(|| format!("{} ", playlist.trim())),
                     ssh_host: None,

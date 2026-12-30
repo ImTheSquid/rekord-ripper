@@ -9,12 +9,69 @@ use std::{
     process::{Child, Command},
 };
 
+/// Strip the Windows `\\?\` verbatim prefix that `std::fs::canonicalize` adds
+/// so paths compare cleanly against user-selected `C:\...` / `D:\...` folders.
+pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+/// Canonicalize `path` and strip any Windows `\\?\` verbatim prefix.
+pub(crate) fn canonicalize_clean(path: &Path) -> io::Result<PathBuf> {
+    Ok(strip_verbatim(fs::canonicalize(path)?))
+}
+
+/// True when `path` is already its own canonical (non-symlink) path.
+/// Handles Windows `\\?\` prefixes and drive-letter casing cleanly.
+pub(crate) fn same_canonical_path(path: &Path) -> io::Result<bool> {
+    let canon = canonicalize_clean(path)?;
+    let clean = strip_verbatim(path.to_path_buf());
+    #[cfg(windows)]
+    {
+        let a = canon.to_string_lossy().replace('/', "\\");
+        let b = clean.to_string_lossy().replace('/', "\\");
+        let a = a.trim_end_matches('\\');
+        let b = b.trim_end_matches('\\');
+        Ok(a.eq_ignore_ascii_case(b))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(canon == clean)
+    }
+}
+
+/// True when `path` is inside (or equal to) `root`, normalizing canonical forms
+/// and Windows case-insensitivity.
+pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
+    let p = canonicalize_clean(path).unwrap_or_else(|_| strip_verbatim(path.to_path_buf()));
+    let r = canonicalize_clean(root).unwrap_or_else(|_| strip_verbatim(root.to_path_buf()));
+    #[cfg(windows)]
+    {
+        let ps = PathBuf::from(p.to_string_lossy().replace('/', "\\").to_lowercase());
+        let rs = PathBuf::from(r.to_string_lossy().replace('/', "\\").to_lowercase());
+        ps.starts_with(&rs)
+    }
+    #[cfg(not(windows))]
+    {
+        p.starts_with(&r)
+    }
+}
+
 /// Current user's home directory (`HOME` on macOS/Unix, `USERPROFILE` on Windows).
 pub(crate) fn user_home() -> Result<PathBuf> {
     let raw = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .context("Home directory unavailable")?;
-    Ok(PathBuf::from(raw).canonicalize()?)
+    Ok(canonicalize_clean(Path::new(&raw))?)
 }
 
 /// Stable `(volume/device, inode/file-index)` identity for a regular file.

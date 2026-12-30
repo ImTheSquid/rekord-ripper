@@ -87,7 +87,7 @@ fn phaseit_modes() -> Vec<(String, String)> {
 #[rustfmt::skip]
 pub const FIELDS: &[Field] = &[
     field("general.download_dir", DOWNLOADS, "Download folder", Kind::Path,
-        "Default: app data incoming folder."),
+        "For automated Soulseek/SoundCloud fetches. Discovery's watched browser downloads folder is in Settings → Discovery."),
     field("general.format_preference", DOWNLOADS, "Format preference", Kind::List,
         "Tried in order."),
     field("general.max_downloads", DOWNLOADS, "Max concurrent downloads", int(1, 8), ""),

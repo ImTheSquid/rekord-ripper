@@ -588,7 +588,7 @@ fn build_discovery_settings_rows(
         "Downloads",
         &draft.downloads,
         "downloads",
-        "",
+        "Watched in Live mode for Bandcamp & manual browser downloads.",
         locked,
         sender.clone(),
     ));
@@ -597,7 +597,7 @@ fn build_discovery_settings_rows(
         "Documents\\dj",
         &draft.singles,
         "singles",
-        "",
+        "Destination for single tracks moved from Browser downloads or fetched by Discovery.",
         locked,
         sender.clone(),
     ));
@@ -606,7 +606,7 @@ fn build_discovery_settings_rows(
         "Documents\\albums",
         &draft.albums,
         "albums",
-        "",
+        "Destination for album folders unpacked or moved by Discovery.",
         locked,
         sender.clone(),
     ));
@@ -625,7 +625,11 @@ fn build_discovery_settings_rows(
     let s_save = sender;
     rows.push(
         Button::new()
-            .content("Save Discovery Settings")
+            .content(if state.discovery_settings_dirty {
+                "Save Discovery Settings *"
+            } else {
+                "Save Discovery Settings"
+            })
             .is_enabled(!locked)
             .on_click(move || {
                 let _ = s_save.send(AppMessage::SaveDiscoverySettings);
@@ -720,6 +724,8 @@ fn discovery_folder_field(
                                 field,
                                 value: folder.to_string_lossy().into_owned(),
                             });
+                            // Auto-save folder picks immediately (1:1 parity with macOS).
+                            let _ = s_pick.send(AppMessage::SaveDiscoverySettings);
                         }
                     }),
             ))
