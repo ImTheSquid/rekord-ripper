@@ -163,26 +163,55 @@ pub fn upsert_library_entry(db: &Inbox, entry: &Entry) -> Result<()> {
     Ok(())
 }
 
+fn normalize_folder(p: PathBuf) -> PathBuf {
+    crate::platform::strip_verbatim(p)
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let a = crate::platform::strip_verbatim(a.to_path_buf());
+    let b = crate::platform::strip_verbatim(b.to_path_buf());
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(b.to_string_lossy().replace('/', "\\").trim_end_matches('\\'))
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
 // Older databases used the default paths. Only a newly selected root
 // needs an initial review pass. Leave the other folder's automation alone.
 fn previous_folders(db: &Inbox, home: &Path) -> Result<[PathBuf; 3]> {
     if let Some(data) = setting(db, "watch_folders")? {
-        return Ok(serde_json::from_str(&data)?);
+        let [a, b, c]: [PathBuf; 3] = serde_json::from_str(&data)?;
+        return Ok([
+            normalize_folder(a),
+            normalize_folder(b),
+            normalize_folder(c),
+        ]);
     }
     Ok(crate::config::Settings::default().folders(home))
 }
 
 fn newly_watched(path: &Path, previous: &[PathBuf; 3], current: &[PathBuf; 3]) -> bool {
-    (0..2).any(|i| current[i] != previous[i] && path.starts_with(&current[i]))
+    (0..2).any(|i| {
+        !same_folder(&current[i], &previous[i]) && crate::platform::path_within(path, &current[i])
+    })
 }
 
 fn record_folders(db: &Inbox, previous: &[PathBuf; 3], current: &[PathBuf; 3]) -> Result<()> {
+    let downloads_changed = !same_folder(&previous[2], &current[2]);
+    let any_changed = (0..3).any(|i| !same_folder(&previous[i], &current[i]));
     db.0.execute(
         "INSERT INTO settings VALUES('baseline',unixepoch())
          ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ?1",
-        [previous[2] != current[2]],
+        [downloads_changed],
     )?;
-    if previous != current || setting(db, "watch_folders")?.is_none() {
+    if any_changed || setting(db, "watch_folders")?.is_none() {
         db.0.execute(
             "INSERT OR REPLACE INTO settings VALUES('watch_folders',?1)",
             [serde_json::to_string(current)?],

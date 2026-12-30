@@ -153,13 +153,66 @@ impl Downloads {
         let Some(start) = catalog::setting(db, "baseline")? else {
             return Ok(0);
         };
+        let (moved, _, _) = self.check_inner(home, db, linked, start.parse()?, false)?;
+        Ok(moved)
+    }
+
+    /// Explicitly scan all matching files in the configured `Browser downloads`
+    /// directory regardless of the baseline timestamp, returning `(moved, summary)`.
+    pub fn scan_now(
+        &mut self,
+        home: &Path,
+        db: &Inbox,
+        linked: &LinkedFiles,
+    ) -> Result<(usize, String)> {
         let dir = home.join(&crate::config::get().downloads);
         if !dir.try_exists()? {
-            return Ok(0);
+            return Ok((0, format!("Browser downloads folder not found: {}", dir.display())));
         }
-        let imported = self.archives.check(home, db, &dir)?;
+        let zip_count = fs::read_dir(&dir)?
+            .flatten()
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+            })
+            .count();
+        let (moved, audio_count, probed_count) = self.check_inner(home, db, linked, 0, true)?;
+        let summary = if moved > 0 {
+            format!("Scanned {} · moved {moved} file(s)", dir.display())
+        } else if audio_count == 0 && zip_count == 0 {
+            format!("Scanned {} · no audio or ZIP files found", dir.display())
+        } else {
+            format!(
+                "Scanned {} · 0 matched ({audio_count} audio [{probed_count} probed], {zip_count} ZIP)",
+                dir.display()
+            )
+        };
+        Ok((moved, summary))
+    }
+
+    fn check_inner(
+        &mut self,
+        home: &Path,
+        db: &Inbox,
+        linked: &LinkedFiles,
+        baseline: u64,
+        immediate: bool,
+    ) -> Result<(usize, usize, usize)> {
+        let dir = home.join(&crate::config::get().downloads);
+        if !dir.try_exists()? {
+            return Ok((0, 0, 0));
+        }
+        let imported = self.archives.check_with_options(
+            home,
+            db,
+            &dir,
+            immediate.then_some(0),
+            immediate,
+        )?;
         let mut paths = vec![];
-        incoming(&dir, start.parse()?, 0, &mut paths)?;
+        incoming(&dir, baseline, 0, &mut paths)?;
+        let audio_count = paths.len();
         let mut current = HashSet::new();
         let mut pending_dirs = HashSet::new();
         let mut pending_files = HashSet::new();
@@ -176,7 +229,7 @@ impl Downloads {
                 continue;
             }
             let k = (p, sig);
-            if !self.seen.contains(&k) {
+            if !immediate && !self.seen.contains(&k) {
                 let parent = k.0.parent().unwrap();
                 if parent == dir {
                     pending_files.insert(k.0.clone());
@@ -199,8 +252,9 @@ impl Downloads {
                 self.cache.insert(k.clone(), v);
             }
         }
+        let probed_count = self.cache.len();
         if self.cache.is_empty() {
-            return Ok(imported);
+            return Ok((imported, audio_count, probed_count));
         }
         // Also match against approved Bandcamp releases whose artist/title may
         // differ slightly from the SoundCloud discovery metadata.
@@ -362,7 +416,7 @@ impl Downloads {
         if let Some(err) = failure {
             return Err(err);
         }
-        Ok(count)
+        Ok((count, audio_count, probed_count))
     }
 }
 

@@ -258,6 +258,11 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             "Load All Public SoundCloud Likes",
         ));
     }
+    act_items.push(if d.live {
+        MenuItem::item("scan_downloads", "Scan Browser Downloads Now")
+    } else {
+        MenuItem::disabled("scan_downloads", "Scan Browser Downloads Now")
+    });
     act_items.push(MenuItem::separator("d_s1"));
     let pause_lbl = if d.paused {
         "Resume Downloads"
@@ -304,6 +309,11 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         Some("sync_all") => {
             let _ = s_act.send(AppMessage::DiscoveryCommand(
                 r#"{"action":"sync_all"}"#.into(),
+            ));
+        }
+        Some("scan_downloads") => {
+            let _ = s_act.send(AppMessage::DiscoveryCommand(
+                r#"{"action":"scan_downloads"}"#.into(),
             ));
         }
         Some("toggle_pause") => {

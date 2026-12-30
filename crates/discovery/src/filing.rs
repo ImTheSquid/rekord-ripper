@@ -10,7 +10,6 @@ use rekord_ripper::{
 };
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
     path::{Path, PathBuf},
 };
 
