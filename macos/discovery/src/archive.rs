@@ -55,9 +55,14 @@ impl Archives {
         let prices = batch::prices(db)?;
         let mut wanted = vec![];
         for e in batch::entries(db)?.into_iter().filter(|e| e.page()) {
-            let Some(url) = e.pick.bc().filter(|s| s.contains("/album/")) else {
+            let Some(url) = e
+                .pick
+                .bc()
+                .filter(|s| s.contains("/album/") || s.contains("/track/"))
+            else {
                 continue;
             };
+            let is_album = url.contains("/album/");
             let release = prices.get(&url).cloned().or_else(|| {
                 let m = e.req.meta.as_ref()?;
                 if crate::bandcamp::canonical(&e.req.item.url).as_ref() != Some(&url) {
@@ -71,14 +76,11 @@ impl Archives {
                 })
             });
             let Some(r) = release else { continue };
-            if r.count == 0 || norm(&r.artist).is_empty() || norm(&r.title).is_empty() {
+            if (is_album && r.count == 0) || norm(&r.artist).is_empty() || norm(&r.title).is_empty()
+            {
                 continue;
             }
-            let since: i64 =
-                db.0.query_row("SELECT updated FROM batch WHERE id=?1", [e.id()], |r| {
-                    r.get(0)
-                })?;
-            wanted.push((e.id(), since.max(baseline), r, url));
+            wanted.push((e.id(), baseline, r, url, is_album));
         }
         if wanted.is_empty() {
             return Ok(0);
@@ -112,13 +114,18 @@ impl Archives {
             let born = created.max(modified);
             let matches = wanted
                 .iter()
-                .filter(|(_, since, r, _)| {
-                    born as i64 >= *since && name == norm(&format!("{} - {}", r.artist, r.title))
+                .filter(|(_, since, r, _, _)| {
+                    let artist_norm = norm(&r.artist);
+                    let title_norm = norm(&r.title);
+                    born as i64 >= *since
+                        && (name == norm(&format!("{} - {}", r.artist, r.title))
+                            || (title_norm.starts_with(&artist_norm) && name == title_norm))
                 })
                 .collect::<Vec<_>>();
-            let [(id, _, release, url)] = matches.as_slice() else {
+            let [(id, _, release, url, is_album)] = matches.as_slice() else {
                 continue;
             };
+            let is_album = *is_album;
             let key = (path.clone(), stamp(&path)?);
             now.insert(key.clone());
             let failed = (key.0.clone(), key.1.clone(), *id);
@@ -132,18 +139,24 @@ impl Archives {
             {
                 continue;
             }
-            let result = (|| -> Result<()> {
-                let root = home.join(&crate::config::get().albums);
+            let result = (|| -> Result<usize> {
+                let root = if is_album {
+                    home.join(&crate::config::get().albums)
+                } else {
+                    home.join(&crate::config::get().singles)
+                };
                 ensure!(
                     fs::symlink_metadata(&root)?.is_dir(),
-                    "Check your albums folder"
+                    if is_album {
+                        "Check your albums folder"
+                    } else {
+                        "Check your singles folder"
+                    }
                 );
-                let dest = root.join(path.file_stem().context("Invalid album name")?);
-                ensure!(!dest.try_exists()?, "Album folder already exists");
                 let stage = tempfile::Builder::new()
                     .prefix(".magpie-")
                     .tempdir_in(&root)?;
-                let manifest = unpack(&path, stage.path(), release)?;
+                let (manifest, single_audio) = unpack(&path, stage.path(), release, is_album)?;
                 ensure!(stamp(&path)? == key.1, "ZIP is still changing");
                 let tx = db.writer()?;
                 ensure!(
@@ -152,15 +165,25 @@ impl Archives {
                         .any(|e| e.id() == *id && e.page() && e.pick.key() == *url),
                     "Selection changed"
                 );
-                let album = norm(&release.title);
-                ensure!(
-                    !catalog::inventory(db)?
-                        .iter()
-                        .any(|v| norm(&v.file.album) == album
-                            && (norm(&v.file.artist) == norm(&release.artist)
-                                || norm(&v.file.album_artist) == norm(&release.artist))),
-                    "Possible duplicate album · check your library"
-                );
+                let (src_to_move, dest, count) = if is_album {
+                    let dest = root.join(path.file_stem().context("Invalid album name")?);
+                    ensure!(!dest.try_exists()?, "Album folder already exists");
+                    let album = norm(&release.title);
+                    ensure!(
+                        !catalog::inventory(db)?
+                            .iter()
+                            .any(|v| norm(&v.file.album) == album
+                                && (norm(&v.file.artist) == norm(&release.artist)
+                                    || norm(&v.file.album_artist) == norm(&release.artist))),
+                        "Possible duplicate album · check your library"
+                    );
+                    (stage.path().to_path_buf(), dest, release.count)
+                } else {
+                    let audio_path = single_audio.context("Missing track in single ZIP")?;
+                    let dest = root.join(audio_path.file_name().context("Invalid track name")?);
+                    ensure!(!dest.try_exists()?, "Track file already exists");
+                    (audio_path, dest, 1)
+                };
                 tx.execute(
                     "INSERT OR REPLACE INTO copied(source,stamp,destination) VALUES(?1,?2,?3)",
                     params![path.to_str(), key.1, dest.to_str()],
@@ -171,7 +194,14 @@ impl Archives {
                     "DELETE FROM pending_zip_cleanup WHERE source=?1",
                     [path.to_str()],
                 )?;
-                if let Some(files) = manifest {
+                let cleanup_manifest = if is_album {
+                    manifest
+                } else {
+                    // Single-track ZIP only moves the audio file to Singles; keep
+                    // the ZIP if it also contained artwork/extras.
+                    manifest.filter(|m| m.extras.is_empty())
+                };
+                if let Some(files) = cleanup_manifest {
                     tx.execute(
                         "INSERT INTO pending_zip_cleanup(source,stamp,files) VALUES(?1,?2,?3)",
                         params![path.to_str(), key.1, serde_json::to_string(&files)?],
@@ -180,12 +210,12 @@ impl Archives {
                     tx.execute("UPDATE batch SET note='ZIP kept in Downloads · contains additional files' WHERE id=?1",[id])?;
                 }
                 use rustix::fs::{CWD, RenameFlags, renameat_with};
-                renameat_with(CWD, stage.path(), CWD, &dest, RenameFlags::NOREPLACE)?;
+                renameat_with(CWD, &src_to_move, CWD, &dest, RenameFlags::NOREPLACE)?;
                 tx.commit()?;
-                Ok(())
+                Ok(count)
             })();
             match result {
-                Ok(()) => imported += release.count,
+                Ok(n) => imported += n,
                 Err(err) => {
                     self.failed.insert(failed);
                     db.0.execute(
@@ -208,7 +238,12 @@ struct Manifest {
     extras: HashSet<String>,
 }
 
-fn unpack(zip: &Path, stage: &Path, release: &Release) -> Result<Option<Manifest>> {
+fn unpack(
+    zip: &Path,
+    stage: &Path,
+    release: &Release,
+    is_album: bool,
+) -> Result<(Option<Manifest>, Option<PathBuf>)> {
     use zip::ZipArchive;
     const MAX: u64 = 4 * 1024 * 1024 * 1024;
     let file = fs::File::open(zip)?;
@@ -217,6 +252,7 @@ fn unpack(zip: &Path, stage: &Path, release: &Release) -> Result<Option<Manifest
     ensure!(archive.len() <= 512, "Too many files");
     let mut remaining = MAX;
     let mut tracks = HashSet::new();
+    let mut single_audio = None;
     let mut manifest = Manifest::default();
     let mut complete = true;
     for i in 0..archive.len() {
@@ -292,20 +328,59 @@ fn unpack(zip: &Path, stage: &Path, release: &Release) -> Result<Option<Manifest
             },
         )?;
         let track = Local::probe(&path)?;
-        ensure!(
-            norm(&track.album) == norm(&release.title)
-                && (norm(&track.artist) == norm(&release.artist)
-                    || norm(&track.album_artist) == norm(&release.artist))
-                && !norm(&track.title).is_empty()
-                && tracks.insert(norm(&track.title)),
-            "Ambiguous album tags"
-        );
+        // Bandcamp WAV files carry no embedded tags; fall back to Bandcamp's
+        // canonical filename pattern (`Artist - Album - 01 Title` or `Artist - Title`).
+        let mut track_artist = norm(&track.artist);
+        let track_album_artist = norm(&track.album_artist);
+        let mut track_album = norm(&track.album);
+        let mut track_title = norm(&track.title);
+        if track_title.is_empty()
+            && track_artist.is_empty()
+            && let Some((fa, ft, falb)) = crate::queue::parse_untagged_filename(&track.stem())
+        {
+            track_artist = fa;
+            track_title = ft;
+            if track_album.is_empty() {
+                track_album = falb;
+            }
+        }
+        let rel_artist = norm(&release.artist);
+        let rel_title = norm(&release.title);
+        if is_album {
+            ensure!(
+                track_album == rel_title
+                    && (track_artist == rel_artist || track_album_artist == rel_artist)
+                    && !track_title.is_empty()
+                    && tracks.insert(track_title),
+                "Ambiguous album tags"
+            );
+        } else {
+            let stem_norm = norm(&track.stem());
+            let title_ok = track_title == rel_title
+                || stem_norm == rel_title
+                || stem_norm == norm(&format!("{} - {}", release.artist, release.title));
+            let artist_ok = track_artist.is_empty()
+                || track_artist == rel_artist
+                || track_album_artist == rel_artist;
+            ensure!(
+                title_ok
+                    && artist_ok
+                    && tracks.insert(if track_title.is_empty() {
+                        stem_norm
+                    } else {
+                        track_title
+                    }),
+                "Ambiguous track tags"
+            );
+            single_audio = Some(path);
+        }
     }
+    let expected_count = if is_album { release.count } else { 1 };
     ensure!(
-        tracks.len() == release.count && !tracks.is_empty(),
+        tracks.len() == expected_count && !tracks.is_empty(),
         "Unexpected track count"
     );
-    Ok(complete.then_some(manifest))
+    Ok((complete.then_some(manifest), single_audio))
 }
 
 /// Called only after a successful live inventory scan, including on restart.
@@ -348,6 +423,7 @@ fn cleanup_with(
     }
     let downloads = home.join(&crate::config::get().downloads);
     let albums = home.join(&crate::config::get().albums);
+    let singles = home.join(&crate::config::get().singles);
     ensure!(
         fs::symlink_metadata(&downloads)?.is_dir() && fs::symlink_metadata(&albums)?.is_dir(),
         "Check Downloads and albums before ZIP cleanup"
@@ -359,14 +435,16 @@ fn cleanup_with(
     )?;
     for (source, expected, dest, raw) in pending {
         // Leave work belonging to an earlier folder configuration untouched.
-        if source.parent() != Some(downloads.as_path()) || dest.parent() != Some(albums.as_path()) {
+        let in_albums = dest.parent() == Some(albums.as_path());
+        let in_singles = dest.parent() == Some(singles.as_path());
+        if source.parent() != Some(downloads.as_path()) || (!in_albums && !in_singles) {
             continue;
         }
         ensure!(
             source
                 .extension()
                 .is_some_and(|v| v.eq_ignore_ascii_case("zip"))
-                && dest.file_name() == source.file_stem(),
+                && (!in_albums || dest.file_name() == source.file_stem()),
             "Unexpected ZIP cleanup path"
         );
         let forget = || {
@@ -380,18 +458,33 @@ fn cleanup_with(
             continue;
         }
         let mut manifest: Manifest = serde_json::from_str(&raw)?;
-        if manifest.audio.is_empty() || !fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir()) {
+        if manifest.audio.is_empty() {
             continue;
         }
-        for entry in fs::read_dir(&dest)? {
-            let path = entry?.path();
-            let Ok(sig) = stamp(&path) else { continue };
-            if manifest.audio.contains(&sig)
-                && filed.query_row(params![path.to_str(), sig], |r| r.get::<_, bool>(0))?
+        if in_albums {
+            if !fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            for entry in fs::read_dir(&dest)? {
+                let path = entry?.path();
+                let Ok(sig) = stamp(&path) else { continue };
+                if manifest.audio.contains(&sig)
+                    && filed.query_row(params![path.to_str(), sig], |r| r.get::<_, bool>(0))?
+                {
+                    manifest.audio.remove(&sig);
+                }
+                manifest.extras.remove(&sig);
+            }
+        } else {
+            if !fs::symlink_metadata(&dest).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            if let Ok(sig) = stamp(&dest)
+                && manifest.audio.contains(&sig)
+                && filed.query_row(params![dest.to_str(), sig], |r| r.get::<_, bool>(0))?
             {
                 manifest.audio.remove(&sig);
             }
-            manifest.extras.remove(&sig);
         }
         if manifest.audio.is_empty() && manifest.extras.is_empty() && stamp(&source)? == expected {
             trash(&source)?;
@@ -420,7 +513,7 @@ mod tests {
                 z.start_file("../escape.flac", SimpleFileOptions::default())?;
             }
             z.finish()?;
-            assert!(unpack(&zip, tmp.path(), &Release::default()).is_err());
+            assert!(unpack(&zip, tmp.path(), &Release::default(), true).is_err());
             assert!(!tmp.path().join("link.flac").exists());
         }
         Ok(())
@@ -573,9 +666,60 @@ mod tests {
             count: 1,
             ..Default::default()
         };
-        assert!(unpack(&zip, tmp.path(), &release)?.is_none());
+        assert!(unpack(&zip, tmp.path(), &release, true)?.0.is_none());
         assert!(tmp.path().join("track.flac").is_file());
         assert!(zip.is_file() && !tmp.path().join("bonus.bin").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn bandcamp_single_track_wav_zip_unpacks_to_singles() -> Result<()> {
+        let mut db = Inbox::init(rusqlite::Connection::open_in_memory()?)?;
+        db.0.execute("INSERT INTO settings VALUES('baseline','0')", [])?;
+        let mut link = Link::parse("https://nvadrz.bandcamp.com/track/he-says-she-says")?;
+        link.meta = Some(Meta {
+            title: "he says, she says".into(),
+            artist: "NVADRZ".into(),
+            seconds: 1,
+            ..Default::default()
+        });
+        db.save(&[link])?;
+        batch::Plan::new(&batch::entries(&db)?, &batch::Prices::new()).approve(&db, false)?;
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("Downloads");
+        let singles = home.path().join("Documents/dj");
+        let albums = home.path().join("Documents/albums");
+        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(&singles)?;
+        fs::create_dir_all(&albums)?;
+        let wav = home.path().join("NVADRZ - he says, she says.wav");
+        ensure!(
+            Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=1",
+                    "-c:a",
+                    "pcm_s24le"
+                ])
+                .arg(&wav)
+                .status()?
+                .success(),
+            "wav fixture"
+        );
+        let zip = dir.join("NVADRZ - he says, she says.zip");
+        let mut z = ZipWriter::new(fs::File::create(&zip)?);
+        z.start_file("NVADRZ - he says, she says.wav", SimpleFileOptions::default())?;
+        z.write_all(&fs::read(&wav)?)?;
+        z.finish()?;
+        let mut archives = Archives::default();
+        assert_eq!(archives.check(home.path(), &db, &dir)?, 0);
+        assert_eq!(archives.check(home.path(), &db, &dir)?, 1);
+        assert!(singles.join("NVADRZ - he says, she says.wav").is_file());
         Ok(())
     }
 }

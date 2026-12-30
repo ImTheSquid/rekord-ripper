@@ -204,19 +204,52 @@ impl Downloads {
         if self.cache.is_empty() {
             return Ok(imported);
         }
+        // Also match against approved Bandcamp releases whose artist/title may
+        // differ slightly from the SoundCloud discovery metadata.
+        let bc_prices = crate::batch::prices(db)?;
+        let mut approved_bc: HashMap<i64, crate::bandcamp::Release> = HashMap::new();
+        for e in crate::batch::entries(db)?.into_iter().filter(|e| e.page()) {
+            let Some(url) = e.pick.bc() else { continue };
+            if let Some(rel) = bc_prices.get(&url) {
+                approved_bc.insert(e.id(), rel.clone());
+            }
+        }
         let mut chosen = HashSet::new();
         for row in queue::snapshot(db)?.into_iter().filter(|r| {
             r.group == Group::Need
-                && r.hint
+                && (r
+                    .hint
                     .as_ref()
                     .is_none_or(|h| h.reason == "Missing")
+                    || r.request
+                        .as_ref()
+                        .is_some_and(|req| approved_bc.contains_key(&req.item.id)))
         }) {
             let Some(r) = row.request else { continue };
             let q = Query::new(&r);
+            let bc_query = approved_bc.get(&r.item.id).map(|rel| {
+                let mut bc_req = r.clone();
+                let mut meta = bc_req.meta.clone().unwrap_or_default();
+                meta.artist = rel.artist.clone();
+                meta.title = rel.title.clone();
+                meta.count = rel.count;
+                bc_req.custom = None;
+                bc_req.meta = Some(meta);
+                Query::new(&bc_req)
+            });
             let matches: Vec<_> = self
                 .cache
                 .iter()
-                .filter(|((p, _), v)| !is_pending(p) && q.matches_download(&Key::new(v)))
+                .filter(|((p, _), v)| {
+                    if is_pending(p) {
+                        return false;
+                    }
+                    let key = Key::new(v);
+                    q.matches_download(&key)
+                        || bc_query
+                            .as_ref()
+                            .is_some_and(|bq| bq.matches_download(&key))
+                })
                 .collect();
             if let [(key, _)] = matches.as_slice() {
                 chosen.insert((*key).clone());
@@ -486,6 +519,65 @@ mod tests {
         assert!(attempt().is_err());
         assert_eq!(fs::read(&source)?, b"changed");
         assert!(!dest.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn untagged_wav_and_bandcamp_three_part_filenames_match_downloads() -> Result<()> {
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+        db.0.execute("INSERT INTO settings VALUES('baseline','0')", [])?;
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("Downloads");
+        let out = home.path().join("Documents/dj");
+        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(&out)?;
+
+        // Case 1: SoundCloud title already includes "Artist - Title" uploaded by a label,
+        // downloaded as an untagged 24-bit WAV.
+        let mut link1 = Link::parse("https://soundcloud.com/somelabel/he-says-she-says")?;
+        link1.meta = Some(Meta {
+            artist: "SomeLabel".into(),
+            uploader: "SomeLabel".into(),
+            title: "NVADRZ - he says, she says".into(),
+            seconds: 1,
+            ..Default::default()
+        });
+        // Case 2: Bandcamp 3-part single filename "Artist - Album - 02 Title.wav".
+        let mut link2 = Link::parse("https://soundcloud.com/nvadrz/track-two")?;
+        link2.meta = Some(Meta {
+            artist: "NVADRZ".into(),
+            title: "Track Two".into(),
+            seconds: 1,
+            ..Default::default()
+        });
+        db.save(&[link1, link2])?;
+
+        for name in [
+            "NVADRZ - he says, she says.wav",
+            "NVADRZ - Big EP - 02 Track Two.wav",
+        ] {
+            let status = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=1",
+                    "-c:a",
+                    "pcm_s24le",
+                ])
+                .arg(dir.join(name))
+                .status()?;
+            assert!(status.success());
+        }
+
+        let mut watch = Downloads::default();
+        assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 0);
+        assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 2);
+        assert!(out.join("NVADRZ - he says, she says.wav").is_file());
+        assert!(out.join("NVADRZ - Big EP - 02 Track Two.wav").is_file());
         Ok(())
     }
 }
