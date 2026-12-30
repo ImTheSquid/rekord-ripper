@@ -1327,6 +1327,7 @@ private struct SourceMenu: View {
 private enum BatchSortOrder: String, CaseIterable, Identifiable {
     case `default` = "Default Order"
     case awaitingSource = "Awaiting Source First"
+    case source = "Source Type"
     case title = "Title (A–Z)"
     var id: String { rawValue }
 }
@@ -1348,6 +1349,25 @@ private struct DiscoveryBatch: View {
             return items
         case .title:
             return items.enumerated().sorted { lhs, rhs in
+                let cmp = lhs.element.title.localizedCaseInsensitiveCompare(rhs.element.title)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        case .source:
+            func key(_ item: DiscoverySnapshot.Batch.Item) -> (Int, String) {
+                if (item.included || item.approved || item.covered),
+                   let p = item.provider, !p.isEmpty {
+                    return (0, p.lowercased())
+                }
+                if let first = item.sources.first, !first.isEmpty {
+                    return (1, first.lowercased())
+                }
+                return (2, "")
+            }
+            return items.enumerated().sorted { lhs, rhs in
+                let kl = key(lhs.element)
+                let kr = key(rhs.element)
+                if kl != kr { return kl < kr }
                 let cmp = lhs.element.title.localizedCaseInsensitiveCompare(rhs.element.title)
                 if cmp != .orderedSame { return cmp == .orderedAscending }
                 return lhs.offset < rhs.offset

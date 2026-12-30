@@ -572,6 +572,7 @@ pub enum DiscoveryBatchSort {
     #[default]
     Default,
     AwaitingSource,
+    Source,
     Title,
 }
 
@@ -580,6 +581,7 @@ impl DiscoveryBatchSort {
         match self {
             Self::Default => "Default",
             Self::AwaitingSource => "Awaiting Source",
+            Self::Source => "Source Type",
             Self::Title => "Title (A–Z)",
         }
     }

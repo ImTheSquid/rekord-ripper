@@ -1131,11 +1131,13 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
             vec![
                 MenuItem::item("default", "Default Order"),
                 MenuItem::item("awaiting_source", "Awaiting Source First"),
+                MenuItem::item("source", "Source Type"),
                 MenuItem::item("title", "Title (A–Z)"),
             ],
             move |k: Key| {
                 let next = match k.as_str() {
                     Some("awaiting_source") => DiscoveryBatchSort::AwaitingSource,
+                    Some("source") => DiscoveryBatchSort::Source,
                     Some("title") => DiscoveryBatchSort::Title,
                     _ => DiscoveryBatchSort::Default,
                 };
@@ -1274,6 +1276,43 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
                             }
                         };
                         tier(a).cmp(&tier(b)).then_with(|| ia.cmp(ib))
+                    });
+                }
+                DiscoveryBatchSort::Source => {
+                    ordered.sort_by(|(ia, a), (ib, b)| {
+                        let key = |item: &serde_json::Value| -> (u8, String, String) {
+                            let approved =
+                                item.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let covered =
+                                item.get("covered").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let included =
+                                item.get("included").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let provider = item
+                                .get("provider")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty());
+                            let first_src = item
+                                .get("sources")
+                                .and_then(|v| v.as_array())
+                                .and_then(|arr| arr.first())
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty());
+                            let title = item
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_lowercase();
+                            if (included || approved || covered)
+                                && let Some(p) = provider
+                            {
+                                (0, p.to_lowercase(), title)
+                            } else if let Some(s) = first_src {
+                                (1, s.to_lowercase(), title)
+                            } else {
+                                (2, String::new(), title)
+                            }
+                        };
+                        key(a).cmp(&key(b)).then_with(|| ia.cmp(ib))
                     });
                 }
                 DiscoveryBatchSort::Title => {
