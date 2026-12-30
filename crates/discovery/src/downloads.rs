@@ -35,12 +35,17 @@ fn incoming(root: &Path, baseline: u64, depth: usize, paths: &mut Vec<PathBuf>) 
         }
         if depth == 0 {
             let m = e.metadata()?;
-            let born = m
+            let created = m
                 .created()
-                .or_else(|_| m.modified())?
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let born = created.max(modified);
             if born < baseline {
                 continue;
             }
@@ -156,7 +161,8 @@ impl Downloads {
         let mut paths = vec![];
         incoming(&dir, start.parse()?, 0, &mut paths)?;
         let mut current = HashSet::new();
-        let mut pending = HashSet::new();
+        let mut pending_dirs = HashSet::new();
+        let mut pending_files = HashSet::new();
         for p in paths {
             let sig = stamp(&p)?;
             let copied =
@@ -171,14 +177,22 @@ impl Downloads {
             }
             let k = (p, sig);
             if !self.seen.contains(&k) {
-                pending.insert(k.0.parent().unwrap().to_owned());
+                let parent = k.0.parent().unwrap();
+                if parent == dir {
+                    pending_files.insert(k.0.clone());
+                } else {
+                    pending_dirs.insert(parent.to_owned());
+                }
             }
             current.insert(k);
         }
+        let is_pending = |p: &Path| {
+            pending_files.contains(p) || p.parent().is_some_and(|d| pending_dirs.contains(d))
+        };
         self.seen = current;
         self.cache.retain(|k, _| self.seen.contains(k));
         for k in &self.seen {
-            if !pending.contains(k.0.parent().unwrap())
+            if !is_pending(&k.0)
                 && !self.cache.contains_key(k)
                 && let Ok(v) = Local::probe(&k.0)
             {
@@ -189,18 +203,18 @@ impl Downloads {
             return Ok(imported);
         }
         let mut chosen = HashSet::new();
-        for row in queue::snapshot(db)?
-            .into_iter()
-            .filter(|r| r.group == Group::Need && r.hint.is_none())
-        {
+        for row in queue::snapshot(db)?.into_iter().filter(|r| {
+            r.group == Group::Need
+                && r.hint
+                    .as_ref()
+                    .is_none_or(|h| h.reason == "Missing")
+        }) {
             let Some(r) = row.request else { continue };
             let q = Query::new(&r);
             let matches: Vec<_> = self
                 .cache
                 .iter()
-                .filter(|((p, _), v)| {
-                    !pending.contains(p.parent().unwrap()) && q.matches_download(&Key::new(v))
-                })
+                .filter(|((p, _), v)| !is_pending(p) && q.matches_download(&Key::new(v)))
                 .collect();
             if let [(key, _)] = matches.as_slice() {
                 chosen.insert((*key).clone());
@@ -220,8 +234,7 @@ impl Downloads {
                     .collect();
                 if albums.len() == m.count
                     && albums.iter().all(|(k, _)| {
-                        k.0.parent() == (albums[0].0).0.parent()
-                            && !pending.contains(k.0.parent().unwrap())
+                        k.0.parent() == (albums[0].0).0.parent() && !is_pending(&k.0)
                     })
                 {
                     chosen.extend(albums.into_iter().map(|(k, _)| k.clone()));

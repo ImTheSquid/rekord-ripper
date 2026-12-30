@@ -103,7 +103,26 @@ pub(crate) fn open_nofollow_file(path: &Path) -> Result<File> {
     }
 }
 
+#[cfg(windows)]
+fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if ty.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
 /// Atomically rename `from` to `to`, failing if `to` already exists.
+/// On Windows, falls back to staging + atomic rename when moving across drives
+/// (`ERROR_NOT_SAME_DEVICE`, os error 17).
 pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -116,15 +135,59 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-        let src: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
-        let dst: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-        // Omitting MOVEFILE_REPLACE_EXISTING fails with ERROR_ALREADY_EXISTS if `to` exists.
-        let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
-        if ok != 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-                .with_context(|| format!("Cannot move {} to {}", from.display(), to.display()))
+        let move_once = |s: &Path, d: &Path| -> io::Result<()> {
+            let src: Vec<u16> = s.as_os_str().encode_wide().chain(Some(0)).collect();
+            let dst: Vec<u16> = d.as_os_str().encode_wide().chain(Some(0)).collect();
+            // Omitting MOVEFILE_REPLACE_EXISTING fails with ERROR_ALREADY_EXISTS if `d` exists.
+            let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
+            if ok != 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        };
+
+        if to.try_exists().unwrap_or(false) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Destination already exists",
+            ))
+            .with_context(|| format!("Cannot move {} to {}", from.display(), to.display()));
+        }
+        match move_once(from, to) {
+            Ok(()) => Ok(()),
+            Err(err) if err.raw_os_error() == Some(17) => {
+                // ERROR_NOT_SAME_DEVICE: copy to a hidden temp path in `to`'s parent
+                // then atomically move into place before removing the source.
+                let parent = to.parent().context("Destination has no parent folder")?;
+                let meta = fs::symlink_metadata(from)?;
+                if meta.is_dir() {
+                    let stage = tempfile::Builder::new()
+                        .prefix(".rr-move-")
+                        .tempdir_in(parent)?;
+                    copy_dir_recursive(from, stage.path())?;
+                    move_once(stage.path(), to).with_context(|| {
+                        format!("Cannot move {} to {}", from.display(), to.display())
+                    })?;
+                    let _ = stage.keep();
+                    let _ = fs::remove_dir_all(from);
+                    Ok(())
+                } else {
+                    let tmp = tempfile::Builder::new()
+                        .prefix(".rr-move-")
+                        .tempfile_in(parent)?;
+                    let tmp_path = tmp.into_temp_path();
+                    fs::copy(from, &tmp_path)?;
+                    move_once(&tmp_path, to).with_context(|| {
+                        format!("Cannot move {} to {}", from.display(), to.display())
+                    })?;
+                    let _ = tmp_path.keep();
+                    let _ = fs::remove_file(from);
+                    Ok(())
+                }
+            }
+            Err(err) => Err(err)
+                .with_context(|| format!("Cannot move {} to {}", from.display(), to.display())),
         }
     }
 }
