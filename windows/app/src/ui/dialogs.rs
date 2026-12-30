@@ -224,6 +224,83 @@ pub fn build_active_dialog(
                 )
                 .on_closed(on_closed)
         }
+        ActiveDialog::About => {
+            let icon = EncodedImage::new(
+                include_bytes!("../../resources/AppIcon.png").to_vec(),
+            );
+            let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+            let link_btn = |label: &'static str, url: &'static str| -> View {
+                Button::new()
+                    .content(label)
+                    .padding(Thickness::xy(8.0, 3.0))
+                    .on_click(move || {
+                        let _ = crate::os_win::open_with_default_app(url);
+                    })
+                    .into()
+            };
+            ContentDialog::new()
+                .is_open(true)
+                .title("About Rekord Ripper")
+                .primary_button_text("Acknowledgments…")
+                .close_button_text("Close")
+                .default_button(ContentDialogButton::Close)
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Vertical)
+                        .spacing(8.0)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .children((
+                            Image::new()
+                                .width(72.0)
+                                .height(72.0)
+                                .source_data(icon)
+                                .stretch(Stretch::Uniform)
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                            TextBlock::new()
+                                .text("Rekord Ripper")
+                                .font_size(20.0)
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                            TextBlock::new()
+                                .text(version)
+                                .font_size(12.5)
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                            TextBlock::new()
+                                .text("Made by Alluja LLC")
+                                .font_size(12.5)
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                            Border::new()
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .content(link_btn(
+                                    "github.com/Alluja-LLC/rekord-ripper",
+                                    "https://github.com/Alluja-LLC/rekord-ripper",
+                                )),
+                            TextBlock::new()
+                                .text("Beat-grid analysis powered by PhaseIt (Apache-2.0).\n3-band waveform shading adapted from FizzyApple12/dj-tools (MIT).")
+                                .font_size(11.5)
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .text_wrapping(TextWrapping::Wrap)
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(8.0)
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .children((
+                                    link_btn("PhaseIt", "https://github.com/Alluja-LLC/PhaseIt"),
+                                    link_btn(
+                                        "FizzyApple12/dj-tools",
+                                        "https://github.com/FizzyApple12/dj-tools",
+                                    ),
+                                )),
+                            TextBlock::new()
+                                .text("© 2026 Alluja LLC")
+                                .font_size(11.0)
+                                .foreground(Brush::Solid(TEXT_MUTED))
+                                .horizontal_alignment(HorizontalAlignment::Center),
+                        )),
+                )
+                .on_closed(on_closed)
+        }
         ActiveDialog::QuitWarning { detail } => ContentDialog::new()
             .is_open(true)
             .title("Quit Rekord Ripper?")

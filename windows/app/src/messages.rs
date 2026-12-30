@@ -34,6 +34,7 @@ pub enum AppMessage {
     CheckForUpdates,
     OpenAcknowledgments,
     ShowSearchHelp,
+    ShowAbout,
 
     // Table & Selection
     SortBy(String),

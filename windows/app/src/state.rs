@@ -412,6 +412,7 @@ pub enum ActiveDialog {
     BypassRekordbox,
     SearchHelp,
     Acknowledgments,
+    About,
     QuitWarning {
         detail: String,
     },

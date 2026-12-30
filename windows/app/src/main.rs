@@ -632,6 +632,10 @@ impl Component for RekordRipperApp {
             AppMessage::ShowSearchHelp => {
                 self.state.active_dialog = Some(ActiveDialog::SearchHelp);
             }
+            AppMessage::ShowAbout => {
+                self.state.settings_open = false;
+                self.state.active_dialog = Some(ActiveDialog::About);
+            }
 
             // Table & Selection
             AppMessage::SortBy(col) => {
@@ -1987,6 +1991,9 @@ impl Component for RekordRipperApp {
                             .to_string();
                             self.core.send(CoreCommand::DiscoveryCommand(cmd));
                         }
+                    }
+                    ActiveDialog::About => {
+                        self.state.active_dialog = Some(ActiveDialog::Acknowledgments);
                     }
                     ActiveDialog::SearchHelp | ActiveDialog::Acknowledgments => {}
                 }

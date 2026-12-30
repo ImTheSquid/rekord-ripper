@@ -267,6 +267,8 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
             MenuItem::separator("h_sep1"),
             MenuItem::item("updates", "Check for Updates…"),
             MenuItem::item("notices", "Acknowledgments…"),
+            MenuItem::separator("h_sep2"),
+            MenuItem::item("about", "About Rekord Ripper"),
         ],
         move |key: Key| match key.as_str() {
             Some("syntax") => {
@@ -277,6 +279,9 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
             }
             Some("notices") => {
                 let _ = s_help.send(AppMessage::OpenAcknowledgments);
+            }
+            Some("about") => {
+                let _ = s_help.send(AppMessage::ShowAbout);
             }
             _ => {}
         },
