@@ -149,6 +149,20 @@ pub fn decide(db: &Inbox, file: &Entry, decision: &str) -> Result<()> {
     Ok(())
 }
 
+/// Register an existing Rekordbox library track in `inventory` as `filed` so a
+/// manual "Match Local Track" binding can reference it even when its file lives
+/// outside the watched Discovery folders.
+pub fn upsert_library_entry(db: &Inbox, entry: &Entry) -> Result<()> {
+    let path = entry.file.path.to_str().context("Invalid audio path")?;
+    let info = serde_json::to_string(&entry.file)?;
+    db.0.execute(
+        "INSERT INTO inventory(path,stamp,info,decision,active) VALUES(?1,?2,?3,'filed',1)
+         ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,info=excluded.info,decision='filed',active=1,error=NULL",
+        params![path, entry.stamp, info],
+    )?;
+    Ok(())
+}
+
 // Older databases used the default paths. Only a newly selected root
 // needs an initial review pass. Leave the other folder's automation alone.
 fn previous_folders(db: &Inbox, home: &Path) -> Result<[PathBuf; 3]> {
@@ -272,7 +286,31 @@ pub fn scan(db: &mut Inbox, home: &Path) -> Result<LinkedFiles> {
         crate::queue::remember(db)?;
         tx.execute("INSERT INTO settings VALUES('match_memory_v1','1')", [])?;
     }
-    for path in known.keys() {
+    let pinned_manual: HashSet<String> = db
+        .0
+        .prepare(
+            "SELECT manual_path FROM details WHERE manual_path IS NOT NULL AND manual_path <> ''",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (path, entry) in &known {
+        if entry.file.filed
+            && entry.decision == "filed"
+            && path.to_str().is_some_and(|p| pinned_manual.contains(p))
+            && let Ok(sig) = filing::stamp(path)
+        {
+            if sig != entry.stamp
+                && let Some(p) = path.to_str()
+            {
+                changes.push((
+                    p.to_owned(),
+                    sig,
+                    serde_json::to_string(&entry.file)?,
+                    "filed".to_owned(),
+                ));
+            }
+            continue;
+        }
         tx.execute(
             "UPDATE inventory SET active=0 WHERE path=?1",
             [path.to_str()],

@@ -840,6 +840,7 @@ impl Engine {
             }
             Action::Match { id, path } => {
                 let files = catalog::inventory(&self.db)?;
+                let synthesized: Option<catalog::Entry>;
                 let selected = if path.trim().is_empty() {
                     None
                 } else if let Some(exact) = files
@@ -852,11 +853,63 @@ impl Engine {
                         .iter()
                         .filter(|f| f.file.path.to_string_lossy().contains(&path))
                         .collect();
-                    ensure!(
-                        matched.len() == 1,
-                        "Enter a unique part of a local file path."
-                    );
-                    Some(matched[0])
+                    if matched.len() == 1 {
+                        Some(matched[0])
+                    } else {
+                        // Also allow matching any live local track in Rekordbox `master.db`,
+                        // even when its file lives outside the watched Discovery folders.
+                        let lib_locals = crate::library::all_local_tracks().unwrap_or_default();
+                        let norm_target = path.replace('\\', "/");
+                        let exact_lib = lib_locals.iter().find(|l| {
+                            let lp = l.path.to_string_lossy().replace('\\', "/");
+                            if cfg!(windows) {
+                                lp.eq_ignore_ascii_case(&norm_target)
+                            } else {
+                                lp == norm_target
+                            }
+                        });
+                        let chosen = match exact_lib {
+                            Some(l) => l.clone(),
+                            None => {
+                                let needle = norm_target.to_lowercase();
+                                let lib_matched: Vec<_> = lib_locals
+                                    .iter()
+                                    .filter(|l| {
+                                        l.path
+                                            .to_string_lossy()
+                                            .replace('\\', "/")
+                                            .to_lowercase()
+                                            .contains(&needle)
+                                    })
+                                    .collect();
+                                ensure!(
+                                    lib_matched.len() == 1,
+                                    "Enter a unique part of a local file path."
+                                );
+                                lib_matched[0].clone()
+                            }
+                        };
+                        let mut file = chosen;
+                        if !file.path.is_file()
+                            && let Some(tid) = file.track.as_deref()
+                            && let Ok(Some(resolved)) =
+                                crate::library::resolve_track_file_on_disk(tid)
+                        {
+                            file.path = resolved;
+                        }
+                        let stamp = crate::filing::stamp(&file.path).with_context(|| {
+                            format!("Audio file not found on disk: {}", file.path.display())
+                        })?;
+                        let entry = catalog::Entry {
+                            file,
+                            stamp,
+                            decision: "filed".into(),
+                            error: None,
+                        };
+                        catalog::upsert_library_entry(&self.db, &entry)?;
+                        synthesized = Some(entry);
+                        synthesized.as_ref()
+                    }
                 };
                 queue::bind(&self.db, id, selected)?;
                 self.local_search = None;

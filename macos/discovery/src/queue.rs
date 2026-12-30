@@ -903,14 +903,68 @@ fn tokens(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Rank local inventory files for manually associating a discovery request.
+fn path_dedup_key(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s
+    }
+}
+
+/// Rank local inventory files (plus all live local tracks from Rekordbox
+/// `master.db`) for manually associating a discovery request.
 pub fn search_local(
     db: &Inbox,
     id: i64,
     query: &str,
     limit: usize,
 ) -> Result<Vec<LocalMatch>> {
-    let files = catalog::inventory(db)?;
+    #[cfg(not(test))]
+    let extra = crate::library::all_local_tracks().unwrap_or_default();
+    #[cfg(test)]
+    let extra = Vec::new();
+    search_local_with_library(db, id, query, limit, extra)
+}
+
+pub(crate) fn search_local_with_library(
+    db: &Inbox,
+    id: i64,
+    query: &str,
+    limit: usize,
+    library_locals: Vec<Local>,
+) -> Result<Vec<LocalMatch>> {
+    let mut files = catalog::inventory(db)?;
+    let mut seen_paths: HashSet<String> = files
+        .iter()
+        .map(|e| path_dedup_key(&e.file.path))
+        .collect();
+    let mut seen_tracks: HashSet<String> = files
+        .iter()
+        .filter_map(|e| e.file.track.clone())
+        .collect();
+    for local in library_locals {
+        if local
+            .track
+            .as_ref()
+            .is_some_and(|tid| seen_tracks.contains(tid))
+        {
+            continue;
+        }
+        let key = path_dedup_key(&local.path);
+        if !seen_paths.insert(key) {
+            continue;
+        }
+        if let Some(tid) = local.track.clone() {
+            seen_tracks.insert(tid);
+        }
+        files.push(Entry {
+            file: local,
+            stamp: String::new(),
+            decision: "filed".into(),
+            error: None,
+        });
+    }
     let row = snapshot(db)?
         .into_iter()
         .find(|r| r.request.as_ref().is_some_and(|req| req.item.id == id));
@@ -1332,6 +1386,45 @@ mod tests {
             .0
             .query_row("SELECT count(*) FROM batch WHERE id=?1", [id], |r| r.get(0))?;
         assert_eq!(saved_rows, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn search_local_includes_rekordbox_library_tracks_outside_watched_folders() -> Result<()> {
+        let db = discovery_db()?;
+        let id = requests(&db)?[0].item.id;
+        let f_lib = tempfile::NamedTempFile::new()?;
+        std::fs::write(f_lib.path(), b"audio-bytes")?;
+
+        let lib_track = Local {
+            path: f_lib.path().to_path_buf(),
+            title: "Illegal Girl Anthem (Extended Mix)".into(),
+            artist: "Rory In Early 20s".into(),
+            album: String::new(),
+            seconds: 185,
+            track: Some("rb-999".into()),
+            filed: true,
+            moved: false,
+            ..Default::default()
+        };
+
+        let hits = search_local_with_library(&db, id, "extended", 10, vec![lib_track.clone()])?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Illegal Girl Anthem (Extended Mix)");
+        assert!(hits[0].filed);
+
+        // Registering and binding that library track moves the request into Filed.
+        let entry = Entry {
+            stamp: crate::filing::stamp(f_lib.path())?,
+            file: lib_track,
+            decision: "filed".into(),
+            error: None,
+        };
+        catalog::upsert_library_entry(&db, &entry)?;
+        bind(&db, id, Some(&entry))?;
+        let after = snapshot(&db)?.remove(0);
+        assert_eq!(after.group, Group::Filed);
+        assert_eq!(after.local.as_ref().unwrap().file.path, f_lib.path());
         Ok(())
     }
 }
