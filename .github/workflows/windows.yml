@@ -76,19 +76,25 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
+          shared-key: win-test
+          cache-on-failure: true
           workspaces: |
-            .
-            windows/app
+            . -> target
+            windows/app -> target
 
       - name: Test rekord-ripper and discovery crates
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target
         run: |
           cargo test -p rekord-ripper --locked
           cargo test -p rekord-ripper-discovery --locked
 
       - name: Test Windows WinUI 3 + D3D11 + WASAPI app
         working-directory: windows/app
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target
         run: |
-          cargo test --target x86_64-pc-windows-msvc
+          cargo test
 
   test-macos:
     runs-on: macos-latest
@@ -105,6 +111,8 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Test rekord-ripper and discovery crates
         run: |
@@ -158,10 +166,11 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-${{ matrix.target }}
+          shared-key: win-pkg-${{ matrix.channel }}
+          cache-on-failure: true
           workspaces: |
-            .
-            windows/app
+            . -> target
+            windows/app -> target
 
       - name: Fetch release notes if GitHub Release exists
         shell: pwsh

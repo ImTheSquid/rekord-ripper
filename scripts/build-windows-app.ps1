@@ -34,6 +34,13 @@ if ([string]::IsNullOrWhiteSpace($Channel)) {
     $Channel = $Runtime
 }
 
+$TargetDir = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+    $env:CARGO_TARGET_DIR
+} else {
+    Join-Path $Root "target"
+}
+$env:CARGO_TARGET_DIR = $TargetDir
+
 Write-Host "==> Building rekord-ripper CLI ($Target)"
 cargo build --manifest-path (Join-Path $Root "Cargo.toml") --release --target $Target --bin rekord-ripper
 if ($LASTEXITCODE -ne 0) { throw "CLI release build failed ($LASTEXITCODE)" }
@@ -46,8 +53,8 @@ if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "helpers") | Out-Null
 
-$GuiOut = Join-Path $Root "windows\app\target\$Target\release"
-$CliOut = Join-Path $Root "target\$Target\release"
+$GuiOut = Join-Path $TargetDir "$Target\release"
+$CliOut = Join-Path $TargetDir "$Target\release"
 
 # Copy GUI executable + self-contained Windows App Runtime + onnxruntime.dll
 Copy-Item (Join-Path $GuiOut "RekordRipper.exe") $Stage
