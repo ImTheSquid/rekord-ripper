@@ -59,6 +59,7 @@ enum Action {
         older: bool,
     },
     SyncAll,
+    ScanDownloads,
     Add {
         #[serde(alias = "url", deserialize_with = "music_links")]
         links: Vec<Link>,
@@ -717,6 +718,18 @@ impl Engine {
             Action::SyncAll => {
                 ensure!(self.configured, "Set up Discovery first.");
                 self.start_sync(sources::LikeMode::All);
+            }
+            Action::ScanDownloads => {
+                ensure!(self.configured, "Set up Discovery first.");
+                ensure!(self.live, "Enable Live mode to scan Browser downloads.");
+                let writable = self.live && filing_ready();
+                let (moved, summary) =
+                    self.downloads
+                        .scan_now(&self.home, &self.db, &self.watch.linked)?;
+                if moved > 0 {
+                    self.library_status = self.watch.run(&mut self.db, &self.home, writable)?;
+                }
+                return Ok(Some(summary));
             }
             Action::Add { links } => {
                 let added = self.db.save(&links)?;

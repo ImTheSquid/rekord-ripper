@@ -822,6 +822,8 @@ struct DiscoveryToolbar: ToolbarContent {
                 Button("Load All Public SoundCloud Likes") { model.send("sync_all") }
             }
             Button("Refresh All Offers") { model.send("refresh_all_offers", [:]) }
+            Button("Scan Browser Downloads Now") { model.send("scan_downloads", [:]) }
+                .disabled(!state.live)
             Divider()
             Toggle("Sort Awaiting Source First", isOn: $model.awaitingSourceFirst)
             Divider()

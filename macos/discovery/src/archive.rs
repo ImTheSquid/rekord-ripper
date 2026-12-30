@@ -41,6 +41,20 @@ fn strip_copy_suffix(stem: &str) -> &str {
 
 impl Archives {
     pub fn check(&mut self, home: &Path, db: &Inbox, dir: &Path) -> Result<usize> {
+        self.check_with_options(home, db, dir, None, false)
+    }
+
+    pub fn check_with_options(
+        &mut self,
+        home: &Path,
+        db: &Inbox,
+        dir: &Path,
+        baseline_override: Option<i64>,
+        immediate: bool,
+    ) -> Result<usize> {
+        if immediate {
+            self.failed.clear();
+        }
         if !db.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM batch WHERE state IN ('opened','browser'))",
             [],
@@ -48,10 +62,13 @@ impl Archives {
         )? {
             return Ok(0);
         }
-        let baseline = catalog::setting(db, "baseline")?
-            .map(|v| v.parse::<i64>())
-            .transpose()?
-            .unwrap_or(0);
+        let baseline = match baseline_override {
+            Some(v) => v,
+            None => catalog::setting(db, "baseline")?
+                .map(|v| v.parse::<i64>())
+                .transpose()?
+                .unwrap_or(0),
+        };
         let prices = batch::prices(db)?;
         let mut wanted = vec![];
         for e in batch::entries(db)?.into_iter().filter(|e| e.page()) {
@@ -129,7 +146,7 @@ impl Archives {
             let key = (path.clone(), stamp(&path)?);
             now.insert(key.clone());
             let failed = (key.0.clone(), key.1.clone(), *id);
-            if !self.seen.contains(&key)
+            if (!immediate && !self.seen.contains(&key))
                 || self.failed.contains(&failed)
                 || db.0.query_row(
                     "SELECT EXISTS(SELECT 1 FROM copied WHERE source=?1 AND stamp=?2)",
