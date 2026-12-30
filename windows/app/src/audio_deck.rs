@@ -91,7 +91,9 @@ impl DisplayClock {
 }
 
 /// Phase-locked synthesized woodblock metronome (accented 1950 Hz click on Bar 1,
-/// softer 1180 Hz click on beats 2..N).
+/// softer 1180 Hz click on beats 2..N) with a sidechain ducking compressor
+/// envelope so clicks cut cleanly through loud masters without permanently
+/// attenuating the track between beats.
 #[derive(Debug, Clone)]
 pub struct MetronomeSynth {
     pub enabled: bool,
@@ -104,9 +106,36 @@ pub struct MetronomeSynth {
     click_samples_remaining: usize,
     click_total_samples: usize,
     click_gain: f32,
+    /// Sidechain ducker gain multiplier applied to the track audio `(0.0, 1.0]`.
+    duck_gain: f32,
+    /// Target track gain while the ducker hold window is active.
+    duck_target: f32,
+    /// Remaining samples to hold the ducker compressed before releasing.
+    duck_hold_samples: usize,
+}
+
+/// Transparent soft-knee bus limiter: bit-exact linear up to `0.90`, then a
+/// C¹-continuous `tanh` knee approaching `0.995` so track + click sums never
+/// hard-clip.
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.90;
+    const HEADROOM: f32 = 0.095;
+    let ax = x.abs();
+    if ax <= KNEE {
+        x
+    } else {
+        let over = (ax - KNEE) / HEADROOM;
+        x.signum() * (KNEE + HEADROOM * over.tanh())
+    }
 }
 
 impl MetronomeSynth {
+    const DUCK_ATTACK_SEC: f64 = 0.0008;
+    const DUCK_RELEASE_SEC: f64 = 0.055;
+    const DUCK_HOLD_DOWNBEAT_SEC: f64 = 0.026;
+    const DUCK_HOLD_BEAT_SEC: f64 = 0.020;
+
     pub fn new(sample_rate: f64) -> Self {
         Self {
             enabled: false,
@@ -119,25 +148,52 @@ impl MetronomeSynth {
             click_samples_remaining: 0,
             click_total_samples: 1,
             click_gain: 0.0,
+            duck_gain: 1.0,
+            duck_target: 1.0,
+            duck_hold_samples: 0,
         }
     }
 
     pub fn reset_trigger(&mut self) {
         self.last_triggered_index = -1;
         self.click_samples_remaining = 0;
+        self.duck_hold_samples = 0;
+        self.duck_gain = 1.0;
+        self.duck_target = 1.0;
     }
 
     /// Synthesize `count` mono click samples for the track interval `[start_sec, start_sec + count / sr)`.
+    #[allow(dead_code)]
     pub fn render_block(&mut self, start_sec: f64, is_playing: bool, out: &mut [f32]) {
+        self.render_block_with_duck(start_sec, is_playing, out, None);
+    }
+
+    /// Synthesize `count` mono click samples and optional per-sample track
+    /// sidechain ducking gain multipliers (`(0.0, 1.0]`).
+    pub fn render_block_with_duck(
+        &mut self,
+        start_sec: f64,
+        is_playing: bool,
+        out: &mut [f32],
+        mut duck_out: Option<&mut [f32]>,
+    ) {
         if !is_playing {
             self.click_samples_remaining = 0;
+            self.duck_hold_samples = 0;
+            self.duck_gain = 1.0;
+            self.duck_target = 1.0;
             out.fill(0.0);
+            if let Some(d) = duck_out.as_deref_mut() {
+                d.fill(1.0);
+            }
             return;
         }
         let count = out.len();
         let sr = self.sample_rate.max(1.0);
         let dt = 1.0 / sr;
         let end_sec = start_sec + (count as f64) * dt;
+        let attack_coeff = (1.0 - (-1.0 / (Self::DUCK_ATTACK_SEC * sr).max(1.0)).exp()) as f32;
+        let release_coeff = (1.0 - (-1.0 / (Self::DUCK_RELEASE_SEC * sr).max(1.0)).exp()) as f32;
 
         let mut trigger_idx: Option<usize> = None;
         let mut trigger_downbeat = false;
@@ -163,6 +219,18 @@ impl MetronomeSynth {
                 self.click_samples_remaining = self.click_total_samples;
                 self.click_phase = 0.0;
                 self.click_gain = self.volume * if trigger_downbeat { 1.55 } else { 1.05 };
+
+                // Sidechain compressor keyed by each beat tick (~6.5 dB normal, ~8.2 dB downbeat at default 0.85 volume).
+                let depth = (self.volume * if trigger_downbeat { 0.72 } else { 0.62 }).clamp(0.0, 0.80);
+                if depth > 0.001 {
+                    let hold_sec = if trigger_downbeat {
+                        Self::DUCK_HOLD_DOWNBEAT_SEC
+                    } else {
+                        Self::DUCK_HOLD_BEAT_SEC
+                    };
+                    self.duck_target = 1.0 - depth;
+                    self.duck_hold_samples = ((hold_sec * sr) as usize).max(1);
+                }
             }
             if self.click_samples_remaining > 0 {
                 let elapsed = (self.click_total_samples - self.click_samples_remaining) as f64;
@@ -184,6 +252,23 @@ impl MetronomeSynth {
                 self.click_samples_remaining -= 1;
             } else {
                 *sample = 0.0;
+            }
+
+            if self.enabled && self.duck_hold_samples > 0 {
+                self.duck_gain += (self.duck_target - self.duck_gain) * attack_coeff;
+                self.duck_hold_samples -= 1;
+            } else {
+                self.duck_hold_samples = 0;
+                if (1.0 - self.duck_gain).abs() > 1e-5 {
+                    self.duck_gain += (1.0 - self.duck_gain) * release_coeff;
+                } else {
+                    self.duck_gain = 1.0;
+                }
+            }
+            if let Some(d) = duck_out.as_deref_mut() {
+                if i < d.len() {
+                    d[i] = self.duck_gain;
+                }
             }
         }
     }
@@ -379,6 +464,7 @@ struct RealtimeState {
     /// Scratch buffers reused across audio callbacks (zero allocations).
     frame_buf: Vec<StereoFrame>,
     metro_buf: Vec<f32>,
+    duck_buf: Vec<f32>,
     scrub_buf: Vec<f32>,
     diag_cb_count: u64,
     diag_tx: Option<std::sync::mpsc::SyncSender<AudioCbDiag>>,
@@ -569,6 +655,7 @@ impl AudioDeck {
             consumer: None,
             frame_buf: Vec::with_capacity(4096),
             metro_buf: Vec::with_capacity(4096),
+            duck_buf: Vec::with_capacity(4096),
             scrub_buf: Vec::with_capacity(4096),
             diag_cb_count: 0,
             diag_tx: None,
@@ -1017,18 +1104,16 @@ fn audio_callback(
     if rt.metro_buf.len() < frames {
         rt.metro_buf.resize(frames, 0.0);
     }
+    if rt.duck_buf.len() < frames {
+        rt.duck_buf.resize(frames, 1.0);
+    }
     if rt.scrub_buf.len() < frames {
         rt.scrub_buf.resize(frames, 0.0);
     }
 
     let is_playing = rt.is_playing;
     let sr = rt.output_sample_rate.max(1.0);
-    let duck = if rt.metronome.enabled {
-        1.0 - 0.28 * rt.metronome.volume
-    } else {
-        1.0
-    };
-    let track_gain = rt.volume * duck;
+    let base_volume = rt.volume;
 
     // Pop up to `frames` timestamped stereo frames first so metronome + DisplayClock
     // lock directly onto the exact `t_sec` of the audio leaving this callback.
@@ -1062,31 +1147,43 @@ fn audio_callback(
         rt.track_pos_sec
     };
 
-    // Synthesize metronome + scrub in reusable scratch buffers (zero heap allocs).
-    let (metro_ptr, scrub_ptr) = {
+    // Synthesize metronome + sidechain ducking envelope + scrub in reusable scratch buffers (zero heap allocs).
+    let (metro_ptr, duck_ptr, scrub_ptr) = {
         let mut metro = std::mem::take(&mut rt.metro_buf);
+        let mut duck = std::mem::take(&mut rt.duck_buf);
         let mut scrub = std::mem::take(&mut rt.scrub_buf);
-        rt.metronome
-            .render_block(block_start_sec, has_audio, &mut metro[..frames]);
+        rt.metronome.render_block_with_duck(
+            block_start_sec,
+            has_audio,
+            &mut metro[..frames],
+            Some(&mut duck[..frames]),
+        );
         rt.scrub.render_block(&mut scrub[..frames]);
         rt.metro_buf = metro;
+        rt.duck_buf = duck;
         rt.scrub_buf = scrub;
-        (rt.metro_buf.as_ptr(), rt.scrub_buf.as_ptr())
+        (
+            rt.metro_buf.as_ptr(),
+            rt.duck_buf.as_ptr(),
+            rt.scrub_buf.as_ptr(),
+        )
     };
 
     let popped = frame_buf.len();
     for f in 0..frames {
+        // SAFETY: `metro_buf`, `duck_buf`, and `scrub_buf` are owned by `rt` and have length >= `frames`.
+        let m = unsafe { *metro_ptr.add(f) };
+        let duck = unsafe { *duck_ptr.add(f) };
+        let s = unsafe { *scrub_ptr.add(f) };
         let (l, r) = if f < popped {
             let fr = frame_buf[f];
-            (fr.l * track_gain, fr.r * track_gain)
+            let gain = base_volume * duck;
+            (fr.l * gain, fr.r * gain)
         } else {
             (0.0, 0.0)
         };
-        // SAFETY: `metro_buf` and `scrub_buf` are owned by `rt` and have length >= `frames`.
-        let m = unsafe { *metro_ptr.add(f) };
-        let s = unsafe { *scrub_ptr.add(f) };
-        let out_l = (l + m + s).clamp(-1.0, 1.0);
-        let out_r = (r + m + s).clamp(-1.0, 1.0);
+        let out_l = soft_limit(l + m + s);
+        let out_r = soft_limit(r + m + s);
 
         let base = f * channels;
         out[base] = out_l;
@@ -1564,6 +1661,75 @@ mod tests {
         m.render_block(0.0, true, &mut buf);
         let peak = buf.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
         assert!(peak > 0.3, "expected audible click peak, got {peak}");
+    }
+
+    #[test]
+    fn metronome_ducker_compresses_on_beat_and_recovers_cleanly() {
+        let sr = 48_000.0;
+        let mut m = MetronomeSynth::new(sr);
+        m.enabled = true;
+        m.volume = 0.85;
+        m.beats = vec![(0.02, true), (0.50, false)];
+
+        let mut click = vec![0.0f32; 512];
+        let mut duck = vec![1.0f32; 512];
+
+        // Before first beat (0.00..0.01s): no ducking yet.
+        m.render_block_with_duck(0.0, true, &mut click, Some(&mut duck));
+        assert!(duck.iter().all(|&g| (g - 1.0).abs() < 1e-5));
+
+        // Across downbeat at 0.02s: track ducks cleanly without harsh step clicks.
+        let mut downbeat_min = 1.0f32;
+        let mut max_step = 0.0f32;
+        let mut prev = 1.0f32;
+        for blk in 1..6 {
+            let t = (blk * 512) as f64 / sr;
+            m.render_block_with_duck(t, true, &mut click, Some(&mut duck));
+            for &g in &duck {
+                downbeat_min = downbeat_min.min(g);
+                max_step = max_step.max((g - prev).abs());
+                prev = g;
+            }
+        }
+        assert!(
+            downbeat_min < 0.45 && downbeat_min > 0.30,
+            "expected ~8 dB downbeat duck, got min gain {downbeat_min}"
+        );
+        assert!(
+            max_step < 0.05,
+            "expected smooth attack/release without step pops, got step {max_step}"
+        );
+
+        // Advance ~250 ms after downbeat (before next beat at 0.50s): should recover > 0.97.
+        for blk in 6..28 {
+            let t = (blk * 512) as f64 / sr;
+            m.render_block_with_duck(t, true, &mut click, Some(&mut duck));
+        }
+        let recovered = *duck.last().unwrap();
+        assert!(
+            recovered > 0.97,
+            "expected smooth recovery before next beat, got {recovered}"
+        );
+
+        // Across normal beat at 0.50s: slightly lighter duck than downbeat.
+        let mut beat_min = 1.0f32;
+        for blk in 46..52 {
+            let t = (blk * 512) as f64 / sr;
+            m.render_block_with_duck(t, true, &mut click, Some(&mut duck));
+            for &g in &duck {
+                beat_min = beat_min.min(g);
+            }
+        }
+        assert!(
+            beat_min < 0.55 && beat_min > downbeat_min,
+            "expected lighter normal-beat duck ({beat_min}) than downbeat ({downbeat_min})"
+        );
+
+        // Soft limiter stays linear <= 0.90 and never clips past 1.0.
+        assert!((soft_limit(0.85) - 0.85).abs() < 1e-6);
+        assert!((soft_limit(-0.85) + 0.85).abs() < 1e-6);
+        assert!(soft_limit(10.0) < 1.0 && soft_limit(10.0) > 0.99);
+        assert!(soft_limit(-10.0) > -1.0 && soft_limit(-10.0) < -0.99);
     }
 
     #[test]

@@ -1,8 +1,322 @@
 import AVFAudio
+import AudioToolbox
 import Foundation
 import Observation
 import QuartzCore
 import os
+
+/// Transparent soft-knee bus limiter: bit-exact linear up to `0.90`, then a
+/// C¹-continuous `tanh` knee approaching `0.995` so track + click sums never
+/// hard-clip.
+@inline(__always)
+private func softLimit(_ x: Float) -> Float {
+    let knee: Float = 0.90
+    let headroom: Float = 0.095
+    let ax = abs(x)
+    if ax <= knee {
+        return x
+    }
+    let over = (ax - knee) / headroom
+    let limited = knee + headroom * tanh(over)
+    return x < 0 ? -limited : limited
+}
+
+/// Audio-thread-safe state for sample-accurate metronome synthesis and
+/// sidechain ducking compression.
+private struct MetronomeState: Sendable {
+    static let duckAttackSec: Double = 0.0008
+    static let duckReleaseSec: Double = 0.055
+    static let duckHoldDownbeatSec: Double = 0.026
+    static let duckHoldBeatSec: Double = 0.020
+
+    var enabled = false
+    var isPlaying = false
+    var volume: Float = 0.85
+    var sampleRate: Double = 48000
+    /// Anchored hardware host-time <-> track-time mapping synced to `AVAudioPlayerNode`.
+    var anchorHostSec: Double = 0
+    var anchorTrackSec: Double = 0
+    var hasHostAnchor: Bool = false
+    var lastTriggeredIndex: Int = -1
+    /// Sorted beat timestamps + downbeat flag.
+    var beats: [(timeSec: Double, isDownbeat: Bool)] = []
+    /// Active synthesized click envelope state.
+    var clickPhase: Double = 0
+    var clickFreq: Double = 1100
+    var clickSamplesRemaining: Int = 0
+    var clickTotalSamples: Int = 1
+    var clickGain: Float = 0
+    /// Sidechain ducker gain multiplier applied to the track audio `(0.0, 1.0]`.
+    var duckGain: Float = 1.0
+    var duckTarget: Float = 1.0
+    var duckHoldSamples: Int = 0
+
+    mutating func resetClickAndDucker() {
+        clickSamplesRemaining = 0
+        duckHoldSamples = 0
+        duckGain = 1.0
+        duckTarget = 1.0
+    }
+}
+
+/// In-process CoreAudio `AUAudioUnit` inserted inline after `playerMixerNode`
+/// (`playerNode -> playerMixerNode -> duckerNode -> mainMixerNode`).
+/// Synthesizes the phase-locked woodblock click, sidechain-ducks the track
+/// audio on each tick so it cuts cleanly through loud masters, and soft-limits
+/// the summed mix.
+private final class MetronomeDuckerAudioUnit: AUAudioUnit, @unchecked Sendable {
+    static let componentDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: 0x6D64_756B,      // 'mduk'
+        componentManufacturer: 0x726B_6472, // 'rkdr'
+        componentFlags: 0,
+        componentFlagsMask: 0
+    )
+
+    static let registerOnce: Void = {
+        AUAudioUnit.registerSubclass(
+            MetronomeDuckerAudioUnit.self,
+            as: componentDescription,
+            name: "RekordRipper Metronome Ducker",
+            version: 1
+        )
+    }()
+
+    private var _inputBus: AUAudioUnitBus!
+    private var _outputBus: AUAudioUnitBus!
+    private var _inputBusses: AUAudioUnitBusArray!
+    private var _outputBusses: AUAudioUnitBusArray!
+    private var inputBuffer: AVAudioPCMBuffer?
+
+    var metronomeLock: OSAllocatedUnfairLock<MetronomeState>?
+
+    override init(
+        componentDescription: AudioComponentDescription,
+        options: AudioComponentInstantiationOptions = []
+    ) throws {
+        try super.init(componentDescription: componentDescription, options: options)
+        let defaultFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        _inputBus = try AUAudioUnitBus(format: defaultFormat)
+        _outputBus = try AUAudioUnitBus(format: defaultFormat)
+        _inputBusses = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [_inputBus])
+        _outputBusses = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [_outputBus])
+        maximumFramesToRender = 4096
+        inputBuffer = AVAudioPCMBuffer(
+            pcmFormat: defaultFormat,
+            frameCapacity: maximumFramesToRender
+        )
+    }
+
+    override var inputBusses: AUAudioUnitBusArray { _inputBusses }
+    override var outputBusses: AUAudioUnitBusArray { _outputBusses }
+
+    override func allocateRenderResources() throws {
+        if _inputBus.format.channelCount != _outputBus.format.channelCount {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FormatNotSupported))
+        }
+        // Allocate scratch buffer BEFORE `super.allocateRenderResources()` because
+        // `AUAudioUnit` caches `internalRenderBlock` inside `super.allocateRenderResources()`.
+        inputBuffer = AVAudioPCMBuffer(
+            pcmFormat: _inputBus.format,
+            frameCapacity: maximumFramesToRender
+        )
+        try super.allocateRenderResources()
+    }
+
+    override func deallocateRenderResources() {
+        inputBuffer = nil
+        super.deallocateRenderResources()
+    }
+
+    override var internalRenderBlock: AUInternalRenderBlock {
+        let lock = self.metronomeLock
+        let scratchBuf = self.inputBuffer
+        let maxFrames = Int(self.maximumFramesToRender)
+
+        return { actionFlags, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            let count = Int(frameCount)
+            guard count > 0, let pullInputBlock, let scratchBuf, count <= maxFrames else {
+                return kAudioUnitErr_NoConnection
+            }
+
+            let inABL = scratchBuf.mutableAudioBufferList
+            let inList = UnsafeMutableAudioBufferListPointer(inABL)
+            let byteSize = UInt32(count * MemoryLayout<Float>.size)
+            for idx in 0..<inList.count {
+                inList[idx].mDataByteSize = byteSize
+            }
+
+            var pullFlags = AudioUnitRenderActionFlags()
+            let err = pullInputBlock(&pullFlags, timestamp, frameCount, 0, inABL)
+            guard err == noErr else { return err }
+
+            let inputIsSilent = pullFlags.contains(.unitRenderAction_OutputIsSilence)
+            let outList = UnsafeMutableAudioBufferListPointer(outputData)
+            let channels = min(inList.count, outList.count)
+            guard channels > 0 else { return noErr }
+
+            for ch in 0..<channels {
+                if outList[ch].mData == nil {
+                    outList[ch].mData = inList[ch].mData
+                }
+                outList[ch].mDataByteSize = byteSize
+            }
+
+            guard let lock else {
+                for ch in 0..<channels {
+                    guard let dst = outList[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                    if inputIsSilent {
+                        for i in 0..<count { dst[i] = 0 }
+                    } else if let src = inList[ch].mData?.assumingMemoryBound(to: Float.self), src != dst {
+                        dst.update(from: src, count: count)
+                    }
+                }
+                return noErr
+            }
+
+            let ts = timestamp.pointee
+            let hostValid = (ts.mFlags.rawValue & AudioTimeStampFlags.hostTimeValid.rawValue) != 0
+            let bufHostSec = hostValid ? AVAudioTime.seconds(forHostTime: ts.mHostTime) : CACurrentMediaTime()
+
+            var emittedClick = false
+            lock.withLockUnchecked { st in
+                let sr = max(st.sampleRate, 1.0)
+                let dt = 1.0 / sr
+                guard st.isPlaying else {
+                    st.resetClickAndDucker()
+                    for ch in 0..<channels {
+                        guard let dst = outList[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                        if inputIsSilent {
+                            for i in 0..<count { dst[i] = 0 }
+                        } else if let src = inList[ch].mData?.assumingMemoryBound(to: Float.self), src != dst {
+                            dst.update(from: src, count: count)
+                        }
+                    }
+                    return
+                }
+
+                let startSec: Double
+                if st.hasHostAnchor {
+                    startSec = st.anchorTrackSec + (bufHostSec - st.anchorHostSec)
+                } else {
+                    startSec = st.anchorTrackSec
+                    st.anchorTrackSec += Double(count) * dt
+                }
+                let endSec = startSec + Double(count) * dt
+
+                var triggerIdx = -1
+                var triggerDownbeat = false
+                if st.enabled, !st.beats.isEmpty, endSec >= 0 {
+                    var lo = 0
+                    var hi = st.beats.count
+                    while lo < hi {
+                        let mid = (lo + hi) / 2
+                        if st.beats[mid].timeSec < startSec {
+                            lo = mid + 1
+                        } else {
+                            hi = mid
+                        }
+                    }
+                    if lo < st.beats.count, lo != st.lastTriggeredIndex {
+                        let b = st.beats[lo]
+                        if b.timeSec < endSec {
+                            let sampleOff = Int(((b.timeSec - startSec) * sr).rounded())
+                            triggerIdx = max(0, min(count - 1, sampleOff))
+                            triggerDownbeat = b.isDownbeat
+                            st.lastTriggeredIndex = lo
+                        }
+                    }
+                }
+
+                let attackCoeff = Float(1.0 - exp(-1.0 / max(1.0, MetronomeState.duckAttackSec * sr)))
+                let releaseCoeff = Float(1.0 - exp(-1.0 / max(1.0, MetronomeState.duckReleaseSec * sr)))
+
+                let in0 = inList[0].mData?.assumingMemoryBound(to: Float.self)
+                let out0 = outList[0].mData?.assumingMemoryBound(to: Float.self)
+                let in1 = channels >= 2 ? inList[1].mData?.assumingMemoryBound(to: Float.self) : nil
+                let out1 = channels >= 2 ? outList[1].mData?.assumingMemoryBound(to: Float.self) : nil
+
+                for i in 0..<count {
+                    if i == triggerIdx {
+                        st.clickFreq = triggerDownbeat ? 1950.0 : 1180.0
+                        let durSec = triggerDownbeat ? 0.032 : 0.024
+                        st.clickTotalSamples = max(1, Int(durSec * sr))
+                        st.clickSamplesRemaining = st.clickTotalSamples
+                        st.clickPhase = 0
+                        st.clickGain = st.volume * (triggerDownbeat ? 1.55 : 1.05)
+
+                        let depth = min(0.80, max(0.0, st.volume * (triggerDownbeat ? 0.72 : 0.62)))
+                        if depth > 0.001 {
+                            let holdSec = triggerDownbeat
+                                ? MetronomeState.duckHoldDownbeatSec
+                                : MetronomeState.duckHoldBeatSec
+                            st.duckTarget = 1.0 - depth
+                            st.duckHoldSamples = max(1, Int(holdSec * sr))
+                        }
+                    }
+
+                    let clickSample: Float
+                    if st.clickSamplesRemaining > 0 {
+                        let elapsed = Double(st.clickTotalSamples - st.clickSamplesRemaining)
+                        let progress = elapsed / Double(st.clickTotalSamples)
+                        let attack = min(1.0, elapsed / max(1.0, 0.0008 * sr))
+                        let decay = exp(-6.2 * progress)
+                        let transient = elapsed < (0.0018 * sr) ? 0.45 * sin(3.5 * st.clickPhase) : 0.0
+                        let tone = 0.62 * sin(st.clickPhase) + 0.28 * sin(2.0 * st.clickPhase) + 0.14 * sin(3.0 * st.clickPhase) + transient
+                        let raw = Float(tone * attack * decay) * st.clickGain
+                        clickSample = tanh(raw) * 0.96
+                        st.clickPhase += 2.0 * Double.pi * st.clickFreq * dt
+                        st.clickSamplesRemaining -= 1
+                        emittedClick = true
+                    } else {
+                        clickSample = 0
+                    }
+
+                    if st.enabled, st.duckHoldSamples > 0 {
+                        st.duckGain += (st.duckTarget - st.duckGain) * attackCoeff
+                        st.duckHoldSamples -= 1
+                    } else {
+                        st.duckHoldSamples = 0
+                        if abs(1.0 - st.duckGain) > 1e-5 {
+                            st.duckGain += (1.0 - st.duckGain) * releaseCoeff
+                        } else {
+                            st.duckGain = 1.0
+                        }
+                    }
+
+                    let duck = st.duckGain
+                    if let out0 {
+                        let dry0: Float = (inputIsSilent || in0 == nil) ? 0 : in0![i]
+                        out0[i] = softLimit(dry0 * duck + clickSample)
+                    }
+                    if let out1 {
+                        let dry1: Float = (inputIsSilent || in1 == nil) ? 0 : in1![i]
+                        out1[i] = softLimit(dry1 * duck + clickSample)
+                    }
+                }
+
+                // Handle >2 channels if ever negotiated.
+                if channels > 2 {
+                    for ch in 2..<channels {
+                        guard let dst = outList[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                        if inputIsSilent {
+                            for i in 0..<count { dst[i] = 0 }
+                        } else if let src = inList[ch].mData?.assumingMemoryBound(to: Float.self), src != dst {
+                            dst.update(from: src, count: count)
+                        }
+                    }
+                }
+            }
+
+            if emittedClick {
+                actionFlags.pointee.remove(.unitRenderAction_OutputIsSilence)
+            } else if inputIsSilent {
+                actionFlags.pointee.insert(.unitRenderAction_OutputIsSilence)
+            }
+            return noErr
+        }
+    }
+}
 
 /// Sample-accurate `AVAudioEngine` deck player with a phase-locked synthesized
 /// metronome (accented high click on Bar 1, softer click on beats 2..M) and a
@@ -45,13 +359,18 @@ final class AudioDeckController {
     }
 
     private func applyPlayerVolume() {
-        // Gentle headroom scaled by metronome volume so clicks cut cleanly through loud masters without clipping.
-        let duck: Float = metronomeEnabled ? (1.0 - 0.28 * metronomeVolume) : 1.0
+        // Sidechain ducker compresses the track right on each beat tick when
+        // using the inline ducker AU; fall back to gentle static headroom only
+        // if the fallback standalone source node is active.
+        let duck: Float = (!usesInlineDucker && metronomeEnabled) ? (1.0 - 0.28 * metronomeVolume) : 1.0
         playerNode.volume = volume * duck
     }
 
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private let playerNode = AVAudioPlayerNode()
+    @ObservationIgnored private let playerMixerNode = AVAudioMixerNode()
+    @ObservationIgnored private var duckerNode: AVAudioUnitEffect?
+    @ObservationIgnored private var usesInlineDucker = false
     @ObservationIgnored private var metronomeNode: AVAudioSourceNode?
     @ObservationIgnored private var scrubNode: AVAudioSourceNode?
     @ObservationIgnored private var scrubDecodeTask: Task<Void, Never>?
@@ -185,27 +504,6 @@ final class AudioDeckController {
         return max(0, min(pos, durationSec))
     }
 
-    /// Audio-thread-safe state for sample-accurate metronome synthesis.
-    private struct MetronomeState: Sendable {
-        var enabled = false
-        var isPlaying = false
-        var volume: Float = 0.85
-        var sampleRate: Double = 48000
-        /// Anchored hardware host-time <-> track-time mapping synced to `AVAudioPlayerNode`.
-        var anchorHostSec: Double = 0
-        var anchorTrackSec: Double = 0
-        var hasHostAnchor: Bool = false
-        var lastTriggeredIndex: Int = -1
-        /// Sorted beat timestamps + downbeat flag.
-        var beats: [(timeSec: Double, isDownbeat: Bool)] = []
-        /// Active synthesized click envelope state.
-        var clickPhase: Double = 0
-        var clickFreq: Double = 1100
-        var clickSamplesRemaining: Int = 0
-        var clickTotalSamples: Int = 1
-        var clickGain: Float = 0
-    }
-
     @ObservationIgnored private let metronome = OSAllocatedUnfairLock(initialState: MetronomeState())
 
     /// Audio-thread-safe state for real-time forward/reverse CDJ/vinyl waveform scrubbing.
@@ -249,10 +547,22 @@ final class AudioDeckController {
         }
 
         let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: sr, channels: ch)!
-        let src = Self.makeMetronomeNode(format: stereoFormat, lock: metronome)
-        metronomeNode = src
-        engine.attach(src)
-        engine.connect(src, to: mixer, format: stereoFormat)
+        _ = MetronomeDuckerAudioUnit.registerOnce
+        let ducker = AVAudioUnitEffect(audioComponentDescription: MetronomeDuckerAudioUnit.componentDescription)
+        if let duckerAU = ducker.auAudioUnit as? MetronomeDuckerAudioUnit {
+            duckerAU.metronomeLock = metronome
+            duckerNode = ducker
+            usesInlineDucker = true
+            engine.attach(playerMixerNode)
+            engine.attach(ducker)
+            engine.connect(playerMixerNode, to: ducker, format: stereoFormat)
+            engine.connect(ducker, to: mixer, format: stereoFormat)
+        } else {
+            let src = Self.makeMetronomeNode(format: stereoFormat, lock: metronome)
+            metronomeNode = src
+            engine.attach(src)
+            engine.connect(src, to: mixer, format: stereoFormat)
+        }
 
         let scrubSrc = Self.makeScrubNode(format: stereoFormat, lock: scrub)
         scrubNode = scrubSrc
@@ -540,7 +850,11 @@ final class AudioDeckController {
             durationSec = fileSampleRate > 0 ? Double(fileLengthFrames) / fileSampleRate : durationHint
             publishDisplayClock()
             engine.disconnectNodeOutput(playerNode)
-            engine.connect(playerNode, to: engine.mainMixerNode, format: file.processingFormat)
+            engine.connect(
+                playerNode,
+                to: usesInlineDucker ? playerMixerNode : engine.mainMixerNode,
+                format: file.processingFormat
+            )
             startScrubBufferDecode(url: url, generation: gen)
         } catch {
             audioError = "Unable to open audio: \(error.localizedDescription)"
@@ -704,7 +1018,7 @@ final class AudioDeckController {
         isCuePreviewing = false
         metronome.withLock {
             $0.isPlaying = false
-            $0.clickSamplesRemaining = 0
+            $0.resetClickAndDucker()
         }
         ticker?.cancel()
         ticker = nil
@@ -722,7 +1036,7 @@ final class AudioDeckController {
         isPlaying = false
         metronome.withLock {
             $0.isPlaying = false
-            $0.clickSamplesRemaining = 0
+            $0.resetClickAndDucker()
         }
         ticker?.cancel()
         ticker = nil
@@ -850,7 +1164,10 @@ final class AudioDeckController {
                 guard let self, self.playbackToken == token, self.isPlaying else { return }
                 self.isPlaying = false
                 self.playheadSec = self.durationSec
-                self.metronome.withLock { $0.isPlaying = false }
+                self.metronome.withLock {
+                    $0.isPlaying = false
+                    $0.resetClickAndDucker()
+                }
                 self.ticker?.cancel()
                 self.ticker = nil
                 self.publishDisplayClock()
@@ -865,6 +1182,7 @@ final class AudioDeckController {
             $0.anchorHostSec = startHost
             $0.hasHostAnchor = true
             $0.lastTriggeredIndex = -1
+            $0.resetClickAndDucker()
             $0.isPlaying = true
         }
         playerNode.play()
