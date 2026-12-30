@@ -69,6 +69,7 @@ fn main() -> anyhow::Result<()> {
         retention: Retention::Keep,
         overwrite: true,
         deadline: Instant::now() + Duration::from_secs(900),
+        original_only: false,
     };
 
     for f in slsk.fetch(&offer.item_ref, &opts)? {

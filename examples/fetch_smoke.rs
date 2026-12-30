@@ -48,6 +48,7 @@ fn main() -> anyhow::Result<()> {
         retention: Retention::Keep,
         overwrite: true,
         deadline: Instant::now() + Duration::from_secs(180),
+        original_only: false,
     };
 
     let files = sc.fetch(&offer.item_ref, &opts)?;
