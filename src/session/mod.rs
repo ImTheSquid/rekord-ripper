@@ -22,7 +22,8 @@ pub mod transfer;
 pub mod view;
 pub mod worker;
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::analysis::CopyOpts;
@@ -157,6 +158,8 @@ pub struct Session {
     pub safety: SafetyOpts,
 
     pub rows: Vec<TrackRow>,
+    pub(super) row_index_by_id: HashMap<String, usize>,
+    pub(super) playlist_members_cache: RefCell<HashMap<String, Vec<usize>>>,
     /// Bumped whenever `rows` is replaced, so a frontend holding a copy knows
     /// to fetch it again.
     pub rows_revision: u64,
@@ -250,11 +253,18 @@ impl Session {
         let worker = worker::Worker::spawn(&cfg, &creds).ok();
 
         let rows = load_rows(&db)?;
+        let row_index_by_id: HashMap<String, usize> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.clone(), i))
+            .collect();
         let suggested = suggested_destinations(&db)?;
         let mut session = Session {
             db,
             safety,
             rows,
+            row_index_by_id,
+            playlist_members_cache: RefCell::new(HashMap::new()),
             rows_revision: 0,
             playlists_revision: 0,
             rb_running: rekordbox_running(),
@@ -291,6 +301,13 @@ impl Session {
 
     pub fn reload_rows(&mut self) -> anyhow::Result<()> {
         self.rows = load_rows(&self.db)?;
+        self.row_index_by_id = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.clone(), i))
+            .collect();
+        self.playlist_members_cache.borrow_mut().clear();
         self.suggested = suggested_destinations(&self.db)?;
         self.rows_revision += 1;
         Ok(())

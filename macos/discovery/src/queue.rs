@@ -912,19 +912,14 @@ fn path_dedup_key(path: &std::path::Path) -> String {
     }
 }
 
-/// Rank local inventory files (plus all live local tracks from Rekordbox
-/// `master.db`) for manually associating a discovery request.
+#[cfg(test)]
 pub fn search_local(
     db: &Inbox,
     id: i64,
     query: &str,
     limit: usize,
 ) -> Result<Vec<LocalMatch>> {
-    #[cfg(not(test))]
-    let extra = crate::library::all_local_tracks().unwrap_or_default();
-    #[cfg(test)]
-    let extra = Vec::new();
-    search_local_with_library(db, id, query, limit, extra)
+    search_local_with_library(db, id, query, limit, &[])
 }
 
 pub(crate) fn search_local_with_library(
@@ -932,7 +927,7 @@ pub(crate) fn search_local_with_library(
     id: i64,
     query: &str,
     limit: usize,
-    library_locals: Vec<Local>,
+    library_locals: &[Local],
 ) -> Result<Vec<LocalMatch>> {
     let mut files = catalog::inventory(db)?;
     let mut seen_paths: HashSet<String> = files
@@ -943,6 +938,10 @@ pub(crate) fn search_local_with_library(
         .iter()
         .filter_map(|e| e.file.track.clone())
         .collect();
+    let q_terms: Vec<String> = query
+        .split_whitespace()
+        .map(|s| s.to_lowercase())
+        .collect();
     for local in library_locals {
         if local
             .track
@@ -950,6 +949,20 @@ pub(crate) fn search_local_with_library(
             .is_some_and(|tid| seen_tracks.contains(tid))
         {
             continue;
+        }
+        // Fast pre-filter before cloning `Local` when a query is active.
+        if !q_terms.is_empty() {
+            let Some(path_str) = local.path.to_str() else {
+                continue;
+            };
+            let hay = format!(
+                "{} {} {} {}",
+                local.title, local.artist, local.album, path_str
+            )
+            .to_lowercase();
+            if !q_terms.iter().all(|term| hay.contains(term)) {
+                continue;
+            }
         }
         let key = path_dedup_key(&local.path);
         if !seen_paths.insert(key) {
@@ -959,7 +972,7 @@ pub(crate) fn search_local_with_library(
             seen_tracks.insert(tid);
         }
         files.push(Entry {
-            file: local,
+            file: local.clone(),
             stamp: String::new(),
             decision: "filed".into(),
             error: None,
@@ -1408,7 +1421,7 @@ mod tests {
             ..Default::default()
         };
 
-        let hits = search_local_with_library(&db, id, "extended", 10, vec![lib_track.clone()])?;
+        let hits = search_local_with_library(&db, id, "extended", 10, &[lib_track.clone()])?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Illegal Girl Anthem (Extended Mix)");
         assert!(hits[0].filed);

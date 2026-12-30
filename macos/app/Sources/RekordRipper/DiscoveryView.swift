@@ -58,11 +58,19 @@ final class DiscoveryModel {
             if group != oldValue {
                 selectedKeys = []
                 pendingRemoved = []
+                recomputeVisibleRows()
             }
         }
     }
-    var query = ""
+    var query = "" {
+        didSet {
+            if query != oldValue {
+                recomputeVisibleRows()
+            }
+        }
+    }
     var selectedKeys: Set<String> = []
+    private(set) var visibleRows: [DiscoverySnapshot.Row] = []
     var showAdd = false
     var cartReview: [DiscoverySnapshot.Job] = []
     var showLiveConfirmation = false
@@ -239,13 +247,16 @@ final class DiscoveryModel {
         state?.rows.lazy.filter { $0.group == "Wanted" }.count ?? 0
     }
 
-    var visibleRows: [DiscoverySnapshot.Row] {
+    private func recomputeVisibleRows() {
         let rows = (state?.rows ?? []).filter { $0.group == group }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return rows }
+        guard !trimmed.isEmpty else {
+            visibleRows = rows
+            return
+        }
         let folded = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         let tokens = folded.split { !$0.isLetter && !$0.isNumber }
-        return rows.filter { row in
+        visibleRows = rows.filter { row in
             let haystack = row.searchableText
             if tokens.isEmpty { return haystack.contains(folded) }
             return tokens.allSatisfy { haystack.contains($0) }
@@ -339,6 +350,7 @@ final class DiscoveryModel {
             let previousSelection = selectedKeys
             if decoded.library_error == nil { dismissedLibraryError = nil }
             state = decoded
+            recomputeVisibleRows()
             error = ""
             let currentKeys = Set(visibleRows.map(\.key))
             pendingRemoved.formIntersection(currentKeys)
@@ -392,8 +404,27 @@ struct DiscoverySnapshot: Decodable {
         let has_match: Bool
         let loading: Bool
         let offerWarning: String?
-        var searchableText: String {
-            [title, localTitle, candidateTitle, url, source, status]
+        let searchableText: String
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            key = try c.decode(String.self, forKey: .key)
+            title = try c.decode(String.self, forKey: .title)
+            status = try c.decode(String.self, forKey: .status)
+            requestID = try c.decodeIfPresent(Int64.self, forKey: .requestID)
+            trackID = try c.decodeIfPresent(String.self, forKey: .trackID)
+            localTitle = try c.decodeIfPresent(String.self, forKey: .localTitle)
+            candidatePath = try c.decodeIfPresent(String.self, forKey: .candidatePath)
+            candidateTitle = try c.decodeIfPresent(String.self, forKey: .candidateTitle)
+            url = try c.decodeIfPresent(String.self, forKey: .url)
+            source = try c.decodeIfPresent(String.self, forKey: .source)
+            group = try c.decode(String.self, forKey: .group)
+            detail = try c.decodeIfPresent(String.self, forKey: .detail)
+            path = try c.decodeIfPresent(String.self, forKey: .path)
+            has_match = try c.decode(Bool.self, forKey: .has_match)
+            loading = try c.decode(Bool.self, forKey: .loading)
+            offerWarning = try c.decodeIfPresent(String.self, forKey: .offerWarning)
+            searchableText = [title, localTitle, candidateTitle, url, source, status]
                 .compactMap { $0 }
                 .joined(separator: " ")
                 .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
