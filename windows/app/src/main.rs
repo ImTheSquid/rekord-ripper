@@ -29,7 +29,7 @@ use crate::audio_deck::AudioDeck;
 use crate::core_worker::{CoreCommand, CoreHandle};
 use crate::messages::AppMessage;
 use crate::state::{
-    ActiveDialog, AppScope, AppState, DeckEditScope, DiscoveryTab, MoveDir, SearchHint,
+    ActiveDialog, AppScope, AppState, DeckEditScope, MoveDir, SearchHint,
     display_title, slot_index_to_kind,
 };
 use crate::ui::{
@@ -1647,7 +1647,8 @@ impl Component for RekordRipperApp {
             }
             AppMessage::DiscoveryBatchCommands { cmds, remove_keys } => {
                 if !remove_keys.is_empty() {
-                    let removing: HashSet<String> = remove_keys.into_iter().collect();
+                    let removing: std::collections::HashSet<String> =
+                        remove_keys.into_iter().collect();
                     let ordered: Vec<String> = ui::discovery::visible_discovery_rows(&self.state)
                         .into_iter()
                         .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
@@ -1658,7 +1659,7 @@ impl Component for RekordRipperApp {
                         .iter()
                         .any(|k| removing.contains(k));
                     if affected {
-                        let surviving: HashSet<String> = self
+                        let surviving: std::collections::HashSet<String> = self
                             .state
                             .discovery_selected_keys
                             .iter()
