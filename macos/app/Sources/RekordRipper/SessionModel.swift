@@ -48,7 +48,7 @@ final class SessionModel {
         didSet {
             if scope != oldValue {
                 applyCachedVisible()
-                kick()
+                scheduleFastFilter()
             }
         }
     }
@@ -56,10 +56,11 @@ final class SessionModel {
         didSet {
             if query != oldValue {
                 applyCachedVisible()
-                kick()
+                scheduleFastFilter()
             }
         }
     }
+    @ObservationIgnored private var filterTask: Task<Void, Never>?
     private var defaultFilters: [String: String] = [:]
     private var savedSorts: [String: [SavedSort]] = [:]
     private var librarySelection = Set<Track.ID>()
@@ -304,6 +305,40 @@ final class SessionModel {
         sleeper?.cancel()
     }
 
+    /// Runs only the lightweight visibility filter on the core actor so typing
+    /// in the search box updates immediately without a full `poll()`.
+    private func scheduleFastFilter() {
+        filterTask?.cancel()
+        guard scope != .discovery, let core else {
+            kick()
+            return
+        }
+        let targetScope = scope
+        let targetQuery = query
+        let targetFilter = defaultFilter
+        let key = VisibleCacheKey(scope: targetScope, query: targetQuery, filter: targetFilter)
+        if visibleCache[key] != nil {
+            return
+        }
+        filterTask = Task { [weak self] in
+            let v = await core.filterVisible(
+                scope: targetScope,
+                query: targetQuery,
+                defaultFilter: targetFilter
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.visibleCache[key] = v
+            if self.scope == targetScope && self.query == targetQuery && self.defaultFilter == targetFilter {
+                if v != self.visibleIndices || self.lastAppliedVisibleKey != key {
+                    self.visibleIndices = v
+                    self.libraryTracks = v.compactMap { $0 < self.tracks.count ? self.tracks[$0] : nil }
+                    self.lastAppliedVisibleKey = key
+                    self.visibleRevision &+= 1
+                }
+            }
+        }
+    }
+
     private var request: PollRequest {
         PollRequest(
             scope: scope,
@@ -316,7 +351,8 @@ final class SessionModel {
 
     private func apply(_ s: Snapshot) {
         let currentKey = VisibleCacheKey(scope: scope, query: query, filter: defaultFilter)
-        let sameVisibleList = scope != .discovery && lastAppliedVisibleKey == currentKey
+        let willChangeList = s.visible != nil || s.tracks != nil
+        let sameVisibleList = willChangeList && scope != .discovery && lastAppliedVisibleKey == currentKey
         let previousDisplayed = sameVisibleList ? displayedTrackIDs : []
         let previousSelection = librarySelection
         var libraryListUpdated = false

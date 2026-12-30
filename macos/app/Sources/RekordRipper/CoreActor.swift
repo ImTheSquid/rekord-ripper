@@ -118,6 +118,38 @@ actor CoreActor {
         withExtendedLifetime(core.take_library_gate()) { body(core) }
     }
 
+    /// Fast-path visibility filter for typing in the search box or switching
+    /// scopes without triggering a full `poll()` (collection counts, offers,
+    /// downloads, cover JSON, or `rekordbox_running()` checks).
+    func filterVisible(scope: Scope, query: String, defaultFilter: String) -> [Int] {
+        let rev = core.rows_revision()
+        let prev = core.playlists_revision()
+        if rev != revision || prev != playlistsRevision {
+            visibleCache.removeAll()
+        }
+        let vkey = VisibleKey(
+            revision: rev,
+            playlists: prev,
+            scope: scope,
+            query: query,
+            defaultFilter: defaultFilter
+        )
+        if let hit = visibleCache[vkey] {
+            visibleKey = vkey
+            visible = hit
+            return hit
+        }
+        let v: [Int] = switch scope {
+        case .discovery: []
+        case let .collection(code): core.collection_visible(code, query, defaultFilter).map(Int.init)
+        case let .playlist(id): core.playlist_visible(id, query).map(Int.init)
+        }
+        visibleCache[vkey] = v
+        visibleKey = vkey
+        visible = v
+        return v
+    }
+
     func poll(_ req: PollRequest) -> Snapshot {
         let gate = core.take_library_gate()
         defer { withExtendedLifetime(gate) {} }

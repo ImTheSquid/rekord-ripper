@@ -655,6 +655,7 @@ pub struct AppState {
     pub settings_tab: usize,
 
     pub discovery: DiscoverySnapshot,
+    pub discovery_row_haystacks: Vec<String>,
     pub discovery_rev: u64,
     pub discovery_settings_draft: DiscoverySettingsData,
     pub discovery_settings_dirty: bool,
@@ -736,6 +737,7 @@ impl AppState {
             settings_open: false,
             settings_tab: 0,
             discovery: DiscoverySnapshot::default(),
+            discovery_row_haystacks: Vec::new(),
             discovery_rev: 0,
             discovery_settings_draft: DiscoverySettingsData::default(),
             discovery_settings_dirty: false,
@@ -898,33 +900,35 @@ impl AppState {
             })
             .collect();
 
-        entries.sort_by(|a, b| {
-            for s in &sorts {
-                let ra = &rows[a.row_index].row;
-                let rb = &rows[b.row_index].row;
-                let ord = match s.column.as_str() {
-                    "position" => a.position.cmp(&b.position),
-                    "title" => ra
-                        .title
-                        .to_lowercase()
-                        .cmp(&rb.title.to_lowercase()),
-                    "artist" => ra
-                        .artist
-                        .to_lowercase()
-                        .cmp(&rb.artist.to_lowercase()),
-                    "bpm" => ra.bpm.unwrap_or(0).cmp(&rb.bpm.unwrap_or(0)),
-                    "key" => ra.key.cmp(&rb.key),
-                    "time" => ra.length.unwrap_or(0).cmp(&rb.length.unwrap_or(0)),
-                    "source" => source_label(ra).cmp(&source_label(rb)),
-                    "cues" => ra.cue_count.cmp(&rb.cue_count),
-                    _ => std::cmp::Ordering::Equal,
-                };
-                if ord != std::cmp::Ordering::Equal {
-                    return if s.forward { ord } else { ord.reverse() };
+        if sorts.is_empty()
+            || (sorts.len() == 1 && sorts[0].column == "position" && sorts[0].forward)
+        {
+            // Already in native order.
+        } else if sorts.len() == 1 && sorts[0].column == "position" && !sorts[0].forward {
+            entries.reverse();
+        } else {
+            entries.sort_by(|a, b| {
+                for s in &sorts {
+                    let ra = &rows[a.row_index].row;
+                    let rb = &rows[b.row_index].row;
+                    let ord = match s.column.as_str() {
+                        "position" => a.position.cmp(&b.position),
+                        "title" => cmp_ci(&ra.title, &rb.title),
+                        "artist" => cmp_ci(&ra.artist, &rb.artist),
+                        "bpm" => ra.bpm.unwrap_or(0).cmp(&rb.bpm.unwrap_or(0)),
+                        "key" => ra.key.cmp(&rb.key),
+                        "time" => ra.length.unwrap_or(0).cmp(&rb.length.unwrap_or(0)),
+                        "source" => source_label(ra).cmp(&source_label(rb)),
+                        "cues" => ra.cue_count.cmp(&rb.cue_count),
+                        _ => std::cmp::Ordering::Equal,
+                    };
+                    if ord != std::cmp::Ordering::Equal {
+                        return if s.forward { ord } else { ord.reverse() };
+                    }
                 }
-            }
-            a.position.cmp(&b.position)
-        });
+                a.position.cmp(&b.position)
+            });
+        }
 
         self.sorted_rows = Rc::new(entries);
         self.table_rev = self.table_rev.wrapping_add(1);
@@ -1062,6 +1066,17 @@ impl AppState {
             {
                 self.discovery_batch_last_plan = Some(p.clone());
             }
+            self.discovery_row_haystacks = parsed
+                .rows
+                .iter()
+                .map(|row| {
+                    let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+                    let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                    let local_title = row.get("local_title").and_then(|v| v.as_str()).unwrap_or("");
+                    format!("{title} {local_title} {detail} {source}").to_lowercase()
+                })
+                .collect();
             self.discovery = parsed;
             self.discovery_rev = self.discovery_rev.wrapping_add(1);
         }
@@ -1213,6 +1228,34 @@ impl AppState {
             Some(0) => "No offers".into(),
             Some(n) if n > 0 => format!("{n} offer{}", if n == 1 { "" } else { "s" }),
             _ => String::new(),
+        }
+    }
+}
+
+/// Zero-allocation case-insensitive string comparison (ASCII fast path with Unicode fallback).
+fn cmp_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        for (ba, bb) in a.bytes().zip(b.bytes()) {
+            let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        return a.len().cmp(&b.len());
+    }
+    let mut ca = a.chars().flat_map(char::to_lowercase);
+    let mut cb = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (ca.next(), cb.next()) {
+            (Some(x), Some(y)) => {
+                let ord = x.cmp(&y);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
         }
     }
 }

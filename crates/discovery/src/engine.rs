@@ -280,6 +280,7 @@ struct Engine {
     inspected: Option<i64>,
     offers: Vec<Choice>,
     local_search: Option<(i64, String, Vec<queue::LocalMatch>)>,
+    local_library_cache: Option<(u64, Instant, Vec<catalog::Local>)>,
     plan: Option<Review>,
     plan_selected: HashSet<i64>,
     review_error: Option<Value>,
@@ -355,6 +356,7 @@ fn run(commands: mpsc::Receiver<Command>, output: &Mutex<String>) -> Result<()> 
         inspected: None,
         offers: Vec::new(),
         local_search: None,
+        local_library_cache: None,
         plan: None,
         plan_selected: HashSet::new(),
         review_error: None,
@@ -654,6 +656,28 @@ impl Engine {
         Ok(())
     }
 
+    fn ensure_local_library_cache(&mut self, force_refresh: bool) {
+        let rev = crate::library_revision();
+        let stale = force_refresh
+            || match &self.local_library_cache {
+                Some((cached_rev, at, _)) => {
+                    *cached_rev != rev || at.elapsed() > Duration::from_secs(15)
+                }
+                None => true,
+            };
+        if stale {
+            let locals = crate::library::all_local_tracks().unwrap_or_default();
+            self.local_library_cache = Some((rev, Instant::now(), locals));
+        }
+    }
+
+    fn local_library_slice(&self) -> &[catalog::Local] {
+        self.local_library_cache
+            .as_ref()
+            .map(|(_, _, v)| v.as_slice())
+            .unwrap_or(&[])
+    }
+
     fn handle(&mut self, action: Action) -> Result<Option<String>> {
         match action {
             Action::SetLive { enabled } => {
@@ -869,7 +893,8 @@ impl Engine {
                     } else {
                         // Also allow matching any live local track in Rekordbox `master.db`,
                         // even when its file lives outside the watched Discovery folders.
-                        let lib_locals = crate::library::all_local_tracks().unwrap_or_default();
+                        self.ensure_local_library_cache(false);
+                        let lib_locals = self.local_library_slice();
                         let norm_target = path.replace('\\', "/");
                         let exact_lib = lib_locals.iter().find(|l| {
                             let lp = l.path.to_string_lossy().replace('\\', "/");
@@ -927,8 +952,22 @@ impl Engine {
             }
             Action::SearchLocal { id, query } => {
                 self.local_search = match id {
-                    Some(id) => Some((id, query.clone(), queue::search_local(&self.db, id, &query, 60)?)),
-                    None => None,
+                    Some(id) => {
+                        let force = self.local_search.is_none() && query.is_empty();
+                        self.ensure_local_library_cache(force);
+                        let hits = queue::search_local_with_library(
+                            &self.db,
+                            id,
+                            &query,
+                            60,
+                            self.local_library_slice(),
+                        )?;
+                        Some((id, query.clone(), hits))
+                    }
+                    None => {
+                        self.local_library_cache = None;
+                        None
+                    }
                 };
             }
             Action::Edit { id, title } => {
@@ -1586,6 +1625,7 @@ mod tests {
             inspected: None,
             offers: Vec::new(),
             local_search: None,
+            local_library_cache: None,
             plan: None,
             plan_selected: HashSet::new(),
             review_error: None,

@@ -343,22 +343,32 @@ fn worker_main(
     let mut last_visible_key: Option<(u64, u64, Scope, String, String)> = None;
     let mut last_inspected: Option<(u64, Option<String>)> = None;
     let mut last_discovery_json = String::new();
+    let mut last_disc_poll = std::time::Instant::now() - Duration::from_secs(1);
     let mut setting_error: Option<String> = None;
     let mut open_confirm_request: Option<ConfirmKind> = None;
     let mut last_status_sig = String::new();
 
     loop {
         let mut should_quit = false;
-        let mut got_cmd = false;
+        let mut got_mutating_cmd = false;
+        let mut got_discovery_cmd = false;
+        let mut pure_poll_update = false;
 
         match cmd_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(first) => {
-                got_cmd = true;
                 let mut batch = vec![first];
                 while let Ok(more) = cmd_rx.try_recv() {
                     batch.push(more);
                 }
-                let _gate = rekord_ripper_discovery::library_gate();
+                let only_poll_req = batch
+                    .iter()
+                    .all(|c| matches!(c, CoreCommand::UpdatePollRequest(_)));
+                pure_poll_update = only_poll_req;
+                let _gate = if only_poll_req {
+                    None
+                } else {
+                    Some(rekord_ripper_discovery::library_gate())
+                };
                 for cmd in batch {
                     match cmd {
                         CoreCommand::Shutdown => {
@@ -368,6 +378,7 @@ fn worker_main(
                             req = next;
                         }
                         CoreCommand::Reload => {
+                            got_mutating_cmd = true;
                             match session.reload_rows() {
                                 Ok(()) => session
                                     .status
@@ -601,8 +612,12 @@ fn worker_main(
                                 .map(|e| format!("{e:#}"));
                         }
                         CoreCommand::DiscoveryCommand(json) => {
+                            got_discovery_cmd = true;
                             let _ = discovery.command(&json);
                         }
+                    }
+                    if !only_poll_req && !got_discovery_cmd {
+                        got_mutating_cmd = true;
                     }
                 }
             }
@@ -614,7 +629,7 @@ fn worker_main(
             break;
         }
 
-        {
+        if !pure_poll_update {
             let _gate = rekord_ripper_discovery::library_gate();
             let lib_rev = rekord_ripper_discovery::library_revision();
             if lib_rev != last_lib_rev {
@@ -650,8 +665,15 @@ fn worker_main(
         let insp_key = (session.rows_revision, req.inspected_id.clone());
         let inspection_changed = last_inspected.as_ref() != Some(&insp_key);
 
-        let disc_json = discovery.snapshot();
-        let disc_changed = disc_json != last_discovery_json;
+        let (disc_json, disc_changed) =
+            if got_discovery_cmd || (!pure_poll_update && last_disc_poll.elapsed() >= Duration::from_millis(200)) {
+                last_disc_poll = std::time::Instant::now();
+                let dj = discovery.snapshot();
+                let changed = dj != last_discovery_json;
+                (Some(dj), changed)
+            } else {
+                (None, false)
+            };
 
         let notices: Vec<Notice> = session.status.since(last_notice_id).cloned().collect();
         if let Some(last) = notices.last() {
@@ -725,7 +747,8 @@ fn worker_main(
         );
         let status_changed = status_sig != last_status_sig;
 
-        let need_emit = got_cmd
+        let need_emit = got_mutating_cmd
+            || got_discovery_cmd
             || rows_changed
             || playlists_changed
             || config_changed
@@ -778,7 +801,7 @@ fn worker_main(
         } else {
             None
         };
-        let inspection = if inspection_changed || got_cmd {
+        let inspection = if inspection_changed || got_mutating_cmd {
             last_inspected = Some(insp_key);
             Some(req.inspected_id.as_deref().map(|id| TrackInspection {
                 track_id: id.to_owned(),
@@ -910,9 +933,11 @@ fn worker_main(
             .collect::<Vec<_>>()
             .join(", ");
 
-        let discovery_out = if disc_changed {
-            last_discovery_json = disc_json.clone();
-            Some(disc_json)
+        let discovery_out = if disc_changed
+            && let Some(dj) = disc_json
+        {
+            last_discovery_json = dj.clone();
+            Some(dj)
         } else {
             None
         };

@@ -450,25 +450,28 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         DiscoveryTab::Filed => "Filed",
         DiscoveryTab::Excluded => "Excluded",
     };
-    let q = state.discovery_query.to_lowercase();
+    let q = state.discovery_query.trim().to_lowercase();
+    let q_terms: Vec<&str> = q.split_whitespace().collect();
     let mut filtered_rows: Vec<(usize, &serde_json::Value)> = d
         .rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| {
+        .filter(|(idx, row)| {
             let group = row_group(row);
             if !group.eq_ignore_ascii_case(tab_group) {
                 return false;
             }
-            if q.is_empty() {
+            if q_terms.is_empty() {
                 return true;
+            }
+            if let Some(hay) = state.discovery_row_haystacks.get(*idx) {
+                return q_terms.iter().all(|term| hay.contains(term));
             }
             let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
             let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            title.to_lowercase().contains(&q)
-                || detail.to_lowercase().contains(&q)
-                || source.to_lowercase().contains(&q)
+            let hay = format!("{title} {detail} {source}").to_lowercase();
+            q_terms.iter().all(|term| hay.contains(term))
         })
         .collect();
 

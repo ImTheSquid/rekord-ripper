@@ -183,6 +183,7 @@ impl Session {
         for row in &mut self.rows {
             row.playlist_blob = blobs.remove(&row.id).unwrap_or_default();
         }
+        self.playlist_members_cache.borrow_mut().clear();
         self.playlists_revision += 1;
         Ok(())
     }

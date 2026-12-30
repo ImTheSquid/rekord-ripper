@@ -156,15 +156,27 @@ impl Session {
         match scope {
             Scope::Collection(c) => scoped(&self.rows, *c, None, &self.suggested, query, default_filter),
             Scope::Playlist(id) => {
-                let members = crate::playlists::members(&self.db, id).unwrap_or_default();
-                scoped(
-                    &self.rows,
-                    Collection::Library,
-                    Some(&members),
-                    &self.suggested,
-                    query,
-                    default_filter,
-                )
+                let mut cache = self.playlist_members_cache.borrow_mut();
+                let indices = cache.entry(id.clone()).or_insert_with(|| {
+                    crate::playlists::members(&self.db, id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|tid| self.row_index_by_id.get(&tid).copied())
+                        .collect()
+                });
+                let q = Query::parse(query);
+                let default = Query::parse(default_filter);
+                if q.is_empty() && default.is_empty() {
+                    return indices.clone();
+                }
+                indices
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        let f = self.rows[i].fields();
+                        q.matches(f) && default.matches(f)
+                    })
+                    .collect()
             }
         }
     }
