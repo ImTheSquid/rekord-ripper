@@ -361,8 +361,17 @@ impl Session {
             ConfirmKind::ImportRows => self.apply_import_batch(),
             ConfirmKind::ForceApply => self.apply_force_batch(),
             ConfirmKind::ClearQueue => self.clear_queue(),
-            ConfirmKind::Analyze => self.apply_analyze_batch(),
+            ConfirmKind::Analyze => self.apply_analyze_batch_with_lock(None),
         }
+    }
+
+    /// Accept an open `ConfirmKind::Analyze` confirmation, writing beat grids
+    /// without setting the Rekordbox Analysis Lock bit (`0x80`).
+    pub fn accept_analyze_without_lock(&mut self) -> bool {
+        if !self.confirmations.is_open(ConfirmKind::Analyze) {
+            return false;
+        }
+        self.apply_analyze_batch_with_lock(Some(false))
     }
 
     /// Drain the worker. Called every tick; never blocks.

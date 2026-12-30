@@ -209,6 +209,7 @@ mod ffi {
         // What a transfer or force-apply confirmation would write, per track.
         fn plan_reviews(&self, kind: u8) -> Vec<PlanReviewView>;
         fn accept(&mut self, kind: u8) -> bool;
+        fn accept_analyze_without_lock(&mut self) -> bool;
         fn cancel(&mut self, kind: u8);
 
         // The new entry's id, or -1.
@@ -1267,6 +1268,10 @@ impl CoreSession {
 
     fn accept(&mut self, kind: u8) -> bool {
         confirm_kind(kind).is_some_and(|k| self.0.accept(k))
+    }
+
+    fn accept_analyze_without_lock(&mut self) -> bool {
+        self.0.accept_analyze_without_lock()
     }
 
     fn cancel(&mut self, kind: u8) {

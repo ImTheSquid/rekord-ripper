@@ -69,6 +69,12 @@ struct ReviewSheet: View {
             Spacer()
             Button("Cancel", role: .cancel) { model.cancel(confirmation.kind) }
                 .keyboardShortcut(.cancelAction)
+            if confirmation.kind == .analyze && confirmation.accept == "Apply & Lock" {
+                Button("Apply Only") {
+                    model.acceptAnalyzeWithoutLock()
+                }
+                .help("Write beat grids without locking analysis")
+            }
             Button(confirmation.accept, role: confirmation.isDestructive ? .destructive : nil) {
                 model.accept(confirmation.kind)
             }

@@ -66,6 +66,18 @@ struct GridDeckView: View {
                         }
                     }
 
+                    if event.type == .keyDown && (event.keyCode == 123 || event.keyCode == 124) {
+                        let dir = event.keyCode == 123 ? -1 : 1
+                        if mods.isEmpty {
+                            model.jumpBeats(dir)
+                            return nil
+                        }
+                        if mods == .shift {
+                            model.jumpBeats(dir * 8)
+                            return nil
+                        }
+                    }
+
                     guard mods.isEmpty else { return event }
 
                     if event.keyCode == 49 { // Space
@@ -747,7 +759,7 @@ private struct DeckPlayButton: View {
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
         .disabled(disabled)
-        .help("Play / Pause (Space; press while holding CUE to latch playback)")
+        .help("Play / Pause (Space; press while holding CUE to latch playback) · Beat Jump: ← / → (±1 beat), Shift+← / → (±8 beats)")
     }
 }
 
