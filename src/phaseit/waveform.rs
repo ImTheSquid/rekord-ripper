@@ -15,7 +15,7 @@ use crate::anlz::AnlzFile;
 use crate::phaseit::audio::{SAMPLE_RATE, decode_to_mono_22k};
 
 pub const DETAIL_FPS: f32 = 150.0;
-pub const OVERVIEW_COLS: usize = 1200;
+pub const OVERVIEW_COLS: usize = 4096;
 
 /// 3-band RGB waveform data ready for SwiftUI/CoreGraphics rendering.
 #[derive(Debug, Clone)]
@@ -48,10 +48,7 @@ pub fn load_or_compute_waveform(
             let cols = detail.len() / 3;
             let dur = (cols as f64 / fps as f64)
                 .max(length_secs.unwrap_or(0) as f64);
-            let overview = anlz
-                .pwv6_overview_3band()
-                .filter(|o| !o.is_empty())
-                .unwrap_or_else(|| downsample_overview(&detail, OVERVIEW_COLS));
+            let overview = downsample_overview(&detail, OVERVIEW_COLS);
             return Ok(Waveform3Band {
                 fps,
                 duration_sec: dur,
@@ -69,10 +66,7 @@ pub fn load_or_compute_waveform(
             let cols = detail.len() / 3;
             let dur = (cols as f64 / fps as f64)
                 .max(length_secs.unwrap_or(0) as f64);
-            let overview = anlz
-                .pwv4_overview_color()
-                .filter(|o| !o.is_empty())
-                .unwrap_or_else(|| downsample_overview(&detail, OVERVIEW_COLS));
+            let overview = downsample_overview(&detail, OVERVIEW_COLS);
             return Ok(Waveform3Band {
                 fps,
                 duration_sec: dur,

@@ -1888,6 +1888,24 @@ impl Component for RekordRipperApp {
                     selected_path: None,
                 });
             }
+            AppMessage::DiscoveryPickLocalFile { id } => {
+                let filters = [
+                    (
+                        "Audio files",
+                        "*.wav;*.flac;*.mp3;*.aiff;*.aif;*.m4a;*.aac;*.ogg;*.opus",
+                    ),
+                    ("All files", "*.*"),
+                ];
+                if let Ok(Some(path)) = os_win::pick_file(None, "Choose Audio File", &filters) {
+                    let cmd = serde_json::json!({
+                        "action": "match",
+                        "id": id,
+                        "path": path.to_string_lossy(),
+                    })
+                    .to_string();
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                }
+            }
             AppMessage::DiscoveryOpenBandcampAmount { id, title } => {
                 self.state.active_dialog = Some(ActiveDialog::SetBandcampAmount {
                     id,
@@ -2032,6 +2050,26 @@ impl Component for RekordRipperApp {
                     *selected_path = Some(opt);
                 }
             }
+            AppMessage::DialogPickLocalFile => {
+                let filters = [
+                    (
+                        "Audio files",
+                        "*.wav;*.flac;*.mp3;*.aiff;*.aif;*.m4a;*.aac;*.ogg;*.opus",
+                    ),
+                    ("All files", "*.*"),
+                ];
+                if let Ok(Some(path)) = os_win::pick_file(None, "Choose Audio File", &filters)
+                    && let Some(ActiveDialog::MatchLocalTrack {
+                        query,
+                        selected_path,
+                        ..
+                    }) = self.state.active_dialog.as_mut()
+                {
+                    let p = path.to_string_lossy().into_owned();
+                    *query = p.clone();
+                    *selected_path = Some(p);
+                }
+            }
             AppMessage::DialogPrimary => {
                 let Some(dialog) = self.state.active_dialog.take() else {
                     return;
@@ -2161,9 +2199,16 @@ impl Component for RekordRipperApp {
                         }
                     }
                     ActiveDialog::MatchLocalTrack {
-                        id, selected_path, ..
+                        id,
+                        query,
+                        selected_path,
+                        ..
                     } => {
-                        if let Some(path) = selected_path {
+                        let chosen = selected_path.or_else(|| {
+                            let q = query.trim().trim_matches('"').trim_matches('\'').trim();
+                            (!q.is_empty()).then(|| q.to_owned())
+                        });
+                        if let Some(path) = chosen {
                             let cmd = serde_json::json!({
                                 "action": "match",
                                 "id": id,

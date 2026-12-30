@@ -1,6 +1,7 @@
 import AppKit
 import RekordRipperBridge
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Given items in visual order, the current selection, and items being removed
 /// (plus any already pending removal), returns the next selection: keeps any
@@ -1111,6 +1112,19 @@ func promptDiscoveryField(title: String, placeholder: String, initial: String, s
     }
 }
 
+@MainActor
+private func pickLocalAudioFile() -> String? {
+    let panel = NSOpenPanel()
+    panel.title = "Choose Audio File"
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    panel.allowedContentTypes = [
+        .audio,
+    ]
+    return panel.runModal() == .OK ? panel.url?.path : nil
+}
+
 private struct MatchLocalTrackSheet: View {
     let model: DiscoveryModel
     let target: DiscoveryModel.MatchTarget
@@ -1121,6 +1135,18 @@ private struct MatchLocalTrackSheet: View {
     private var matches: [DiscoverySnapshot.LocalMatch] {
         guard let search = model.state?.local_search, search.id == target.id else { return [] }
         return search.matches
+    }
+
+    private var pastedFilePath: String? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) else { return nil }
+        return trimmed
+    }
+
+    private var effectivePath: String? {
+        selectedPath ?? pastedFilePath
     }
 
     private func formatDuration(_ secs: Int64) -> String {
@@ -1139,16 +1165,27 @@ private struct MatchLocalTrackSheet: View {
                 Text("Match Local Track").font(.title2.bold())
                 Text(target.title).foregroundStyle(.secondary).lineLimit(2)
             }
-            TextField("Search title, artist, album, or filename…", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .onChange(of: query) { _, value in
-                    model.send("search_local", ["id": target.id, "query": value])
+            HStack(spacing: 8) {
+                TextField("Search library or paste an audio file path…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: query) { _, value in
+                        model.send("search_local", ["id": target.id, "query": value])
+                    }
+                Button("Choose File…") {
+                    if let path = pickLocalAudioFile() {
+                        bind(path)
+                    }
                 }
+            }
             if matches.isEmpty {
                 ContentUnavailableView(
-                    query.isEmpty ? "No Local Tracks Found" : "No Matching Tracks",
-                    systemImage: "magnifyingglass",
-                    description: Text("Tracks in your configured Rekordbox playlist and watched folders appear here.")
+                    query.isEmpty ? "No Local Tracks Found" : (pastedFilePath != nil ? "Ready to Import Audio File" : "No Matching Tracks"),
+                    systemImage: pastedFilePath != nil ? "doc.badge.plus" : "magnifyingglass",
+                    description: Text(
+                        pastedFilePath != nil
+                            ? "Click Associate to import this file into Singles and match it with Discovery."
+                            : "Tracks in your Rekordbox library and watched folders appear here, or use Choose File… to pick any audio file on disk."
+                    )
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1196,10 +1233,10 @@ private struct MatchLocalTrackSheet: View {
                     dismiss()
                 }
                 Button("Associate") {
-                    if let path = selectedPath { bind(path) }
+                    if let path = effectivePath { bind(path) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(selectedPath == nil)
+                .disabled(effectivePath == nil)
             }
         }
         .padding(20)
@@ -1244,6 +1281,13 @@ struct DiscoveryJobView: View {
             HStack {
                 if let url = job.url.flatMap(URL.init(string:)), job.state == "browser" || job.state == "opened" {
                     Link("Open Release", destination: url)
+                }
+                if ["browser", "opened", "queued", "running", "failed"].contains(job.state) {
+                    Button("Choose File…") {
+                        if let path = pickLocalAudioFile() {
+                            model.bindMatch(id: job.id, path: path)
+                        }
+                    }
                 }
                 if live, let item = job.cart_item {
                     CartActionButton { model.send("add_to_cart", ["items": [item.fields]]) }

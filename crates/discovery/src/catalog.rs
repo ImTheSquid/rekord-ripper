@@ -149,18 +149,27 @@ pub fn decide(db: &Inbox, file: &Entry, decision: &str) -> Result<()> {
     Ok(())
 }
 
+/// Register an audio file in `inventory` with the entry's decision (`"auto"`
+/// for newly imported files awaiting automatic Filing, or `"filed"` for tracks
+/// already in Rekordbox).
+pub fn upsert_entry(db: &Inbox, entry: &Entry) -> Result<()> {
+    let path = entry.file.path.to_str().context("Invalid audio path")?;
+    let info = serde_json::to_string(&entry.file)?;
+    db.0.execute(
+        "INSERT INTO inventory(path,stamp,info,decision,active) VALUES(?1,?2,?3,?4,1)
+         ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,info=excluded.info,decision=excluded.decision,active=1,error=NULL",
+        params![path, entry.stamp, info, entry.decision],
+    )?;
+    Ok(())
+}
+
 /// Register an existing Rekordbox library track in `inventory` as `filed` so a
 /// manual "Match Local Track" binding can reference it even when its file lives
 /// outside the watched Discovery folders.
 pub fn upsert_library_entry(db: &Inbox, entry: &Entry) -> Result<()> {
-    let path = entry.file.path.to_str().context("Invalid audio path")?;
-    let info = serde_json::to_string(&entry.file)?;
-    db.0.execute(
-        "INSERT INTO inventory(path,stamp,info,decision,active) VALUES(?1,?2,?3,'filed',1)
-         ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,info=excluded.info,decision='filed',active=1,error=NULL",
-        params![path, entry.stamp, info],
-    )?;
-    Ok(())
+    let mut filed = entry.clone();
+    filed.decision = "filed".into();
+    upsert_entry(db, &filed)
 }
 
 fn normalize_folder(p: PathBuf) -> PathBuf {

@@ -572,6 +572,55 @@ pub fn build_active_dialog(
                     .collect()
             };
 
+            let s_pick = sender.clone();
+            let chosen_note: Option<View> = selected_path
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(|p| {
+                    TextBlock::new()
+                        .text(format!("Selected: {p}"))
+                        .font_size(11.5)
+                        .foreground(Brush::Solid(crate::ui::TONE_GOOD))
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .into()
+                });
+            let mut body_children: Vec<View> = vec![
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        TextBox::new()
+                            .placeholder_text("Search library or paste an audio file path…")
+                            .text(query.as_str())
+                            .grid_column(0)
+                            .on_text_changed(move |t: std::rc::Rc<str>| {
+                                let _ = s_txt.send(AppMessage::DialogTextChanged(t.to_string()));
+                            }),
+                        Button::new()
+                            .content("Choose File…")
+                            .grid_column(1)
+                            .on_click(move || {
+                                let _ = s_pick.send(AppMessage::DialogPickLocalFile);
+                            }),
+                    ))
+                    .into(),
+            ];
+            if let Some(note) = chosen_note {
+                body_children.push(note);
+            }
+            body_children.push(
+                ScrollViewer::new()
+                    .height(220.0)
+                    .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Vertical)
+                            .spacing(2.0)
+                            .children(matches),
+                    )
+                    .into(),
+            );
+
             let mut cd = ContentDialog::new()
                 .is_open(true)
                 .title(format!("Match Local Track — {title}"))
@@ -583,23 +632,7 @@ pub fn build_active_dialog(
                         .orientation(Orientation::Vertical)
                         .spacing(8.0)
                         .width(492.0)
-                        .children((
-                            TextBox::new()
-                                .placeholder_text("Search title, artist, album, or filename…")
-                                .text(query.as_str())
-                                .on_text_changed(move |t: std::rc::Rc<str>| {
-                                    let _ = s_txt.send(AppMessage::DialogTextChanged(t.to_string()));
-                                }),
-                            ScrollViewer::new()
-                                .height(220.0)
-                                .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-                                .content(
-                                    StackPanel::new()
-                                        .orientation(Orientation::Vertical)
-                                        .spacing(2.0)
-                                        .children(matches),
-                                ),
-                        )),
+                        .children(body_children),
                 )
                 .on_closed(on_closed);
             if current_path.is_some() {

@@ -266,6 +266,9 @@ pub enum AppMessage {
         title: String,
         current_path: Option<String>,
     },
+    DiscoveryPickLocalFile {
+        id: i64,
+    },
     DiscoveryOpenBandcampAmount {
         id: i64,
         title: String,
@@ -285,6 +288,7 @@ pub enum AppMessage {
     DialogTextChanged(String),
     DialogBoolChanged(bool),
     DialogSelectOption(String),
+    DialogPickLocalFile,
     DialogPrimary,
     DialogSecondary,
     DialogClose,

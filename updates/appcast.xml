@@ -8,6 +8,27 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.3</title>
+      <pubDate>Wed, 30 Dec 2026 22:22:02 GMT</pubDate>
+      <sparkle:version>3.0.3</sparkle:version>
+      <sparkle:shortVersionString>3.0.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Beat Grid Deck &amp;amp; Waveform Rendering&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Crisp 1x / 5K2K display rendering (macOS &amp;amp; Windows):&lt;/strong&gt; Fixed bar-number badge glyph corruption on 1x (non-Retina / 100% DPI) displays by sampling exact pixel centers (&lt;code&gt;in.position.xy&lt;/code&gt;) and snapping bar-number text origins to integer pixels.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Zero-shimmer scrolling on 1x displays:&lt;/strong&gt; Added 4× horizontal sub-pixel coverage supersampling in the detail waveform shader when downsampling (&lt;code&gt;fSpan &amp;gt; 0.75&lt;/code&gt; or &lt;code&gt;1x&lt;/code&gt; scale).&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;High-resolution overview waveform:&lt;/strong&gt; Increased overview waveform resolution to 4,096 columns downsampled from the full 150-FPS detail waveform (with smooth linear interpolation when upsampling on ultrawide displays).&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2&gt;Discovery &amp;amp; Acquisition&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Manual file override &amp;amp; arbitrary local file matching (macOS &amp;amp; Windows):&lt;/strong&gt; &lt;strong&gt;Match Local Track&lt;/strong&gt; now accepts any audio file on disk via a &lt;strong&gt;Choose File…&lt;/strong&gt; picker or pasted path, moves files outside watched folders into Singles for full Discovery auto-organization/Filing, and clears waiting browser/queue jobs automatically.&lt;/li&gt;
+&lt;li&gt;Added a 1-click &lt;strong&gt;Choose File…&lt;/strong&gt; button directly on waiting/active Discovery download jobs.&lt;/li&gt;
+&lt;li&gt;Includes all &lt;strong&gt;v3.0.2&lt;/strong&gt; changes for Windows (&lt;code&gt;win-x64&lt;/code&gt; &amp;amp; &lt;code&gt;win-arm64&lt;/code&gt;), including quiet collapsible Activity &lt;strong&gt;Sync history&lt;/strong&gt; and dismissible direct-command error banners.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.3/RekordRipper-macos-arm64.zip" length="35866042" type="application/octet-stream" sparkle:edSignature="s5CfCDmJPRPconQdKF+JuD30WFTTN+YWvCsAHXoV3itWu8SaTaVg0vnDaCkN7X44C9mPK4MatJjf21wOz4y1Cw=="></enclosure>
+    </item>
+    <item>
       <title>Version 3.0.2</title>
       <pubDate>Wed, 30 Dec 2026 21:47:44 GMT</pubDate>
       <sparkle:version>3.0.2</sparkle:version>
@@ -190,6 +211,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: do7cn48gGwBZhfNOHysGKGua9SyHCTFVpohGbhqLWW2sVfP7ePURxwhW4h2i3bZsfskRiXkm/NW86q1aNfQ4Ag==
-length: 24200
+edSignature: U3ScU4/91Zh5U08DZgEL/mEHyfbIPUjmmGa0L5Zo9Pe89p1cTZwfOO/+80ex4O4HCOJH/TYs/YOkIGr/2gheBg==
+length: 26803
 -->

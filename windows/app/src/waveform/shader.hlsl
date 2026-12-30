@@ -85,7 +85,7 @@ float sampleDigit(uint digit, int gx, int gy) {
     return ((DIGIT_FONT[digit] >> bit) & 1u) != 0u ? 1.0 : 0.0;
 }
 
-float sampleBarNumber(uint barNum, float localX, float localY, float cellPx, uint nDigits) {
+float sampleBarNumberPoint(uint barNum, float localX, float localY, float cellPx, uint nDigits) {
     int gy = int(floor(localY / cellPx));
     if (gy < 0 || gy >= 5) return 0.0;
     float glyphAdvance = 5.0 * cellPx;
@@ -103,6 +103,20 @@ float sampleBarNumber(uint barNum, float localX, float localY, float cellPx, uin
     }
     uint digit = (barNum / div) % 10u;
     return sampleDigit(digit, gx, gy);
+}
+
+float sampleBarNumber(uint barNum, float localX, float localY, float cellPx, uint nDigits) {
+    float x0 = localX - 0.5;
+    float x1 = localX + 0.5;
+    float boundary = floor(x1 / cellPx) * cellPx;
+    if (boundary > x0 && boundary < x1) {
+        float w0 = boundary - x0;
+        float w1 = x1 - boundary;
+        float s0 = sampleBarNumberPoint(barNum, x0 + 0.5 * w0, localY, cellPx, nDigits);
+        float s1 = sampleBarNumberPoint(barNum, boundary + 0.5 * w1, localY, cellPx, nDigits);
+        return s0 * w0 + s1 * w1;
+    }
+    return sampleBarNumberPoint(barNum, localX, localY, cellPx, nDigits);
 }
 
 uint countDigits(uint n) {
@@ -139,12 +153,54 @@ VSOut waveformVertex(uint vid : SV_VertexID) {
     return o;
 }
 
+float verticalLineCoverage(float dx, float widthPx) {
+    float halfW = 0.5 * widthPx;
+    return max(0.0, min(halfW, dx + 0.5) - max(-halfW, dx - 0.5));
+}
+
+float3 lerpLinearLight(float3 dst, float3 src, float a) {
+    float3 d2 = dst * dst;
+    float3 s2 = src * src;
+    return sqrt(max(lerp(d2, s2, saturate(a)), float3(0.0, 0.0, 0.0)));
+}
+
+float3 sampleDetailBands(int maxIdx, float fc, float radius) {
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float wSum = 0.0;
+    if (radius <= 8.0) {
+        int cMin = clamp(int(floor(fc - radius)), 0, maxIdx);
+        int cMax = clamp(int(ceil(fc + radius)), 0, maxIdx);
+        for (int c = cMin; c <= cMax; ++c) {
+            float d = (float(c) - fc) / radius;
+            if (abs(d) >= 1.0) continue;
+            float wt = 0.5 + 0.5 * cos(3.14159265 * d);
+            float3 cv = unpackCol(cols[c]);
+            acc += wt * (cv * cv);
+            wSum += wt;
+        }
+    } else {
+        for (int k = 0; k < 15; ++k) {
+            float d = ((float(k) + 0.5) / 15.0) * 2.0 - 1.0;
+            float fk = fc + d * radius;
+            int i0 = clamp(int(floor(fk)), 0, maxIdx);
+            int i1 = clamp(i0 + 1, 0, maxIdx);
+            float fr = saturate(fk - floor(fk));
+            float3 cv = lerp(unpackCol(cols[i0]), unpackCol(cols[i1]), fr);
+            float wt = 0.5 + 0.5 * cos(3.14159265 * d);
+            acc += wt * (cv * cv);
+            wSum += wt;
+        }
+    }
+    return (wSum > 1e-5) ? sqrt(max(acc / wSum, float3(0.0, 0.0, 0.0))) : float3(0.0, 0.0, 0.0);
+}
+
 float4 waveformFragment(VSOut inp) : SV_Target {
     float w = max(viewportWidth, 1.0);
     float h = max(viewportHeight, 1.0);
     float s = max(backingScale, 1.0);
-    float x = inp.uv.x * w;
-    float y = inp.uv.y * h;
+    // Exact pixel centers (px + 0.5, py + 0.5) avoid triangle-UV ULP drift at 1x DPI.
+    float x = inp.position.x;
+    float y = inp.position.y;
 
     float3 bg          = float3(0.032, 0.038, 0.050);
     float3 railBg      = float3(0.020, 0.024, 0.032);
@@ -185,119 +241,96 @@ float4 waveformFragment(VSOut inp) : SV_Target {
         }
     }
 
-    // 2. 3-band RGB waveform (sub-pixel Hann-windowed L3 band-limited filter)
+    // 2. 3-band RGB waveform (sub-pixel interpolated / 4x horizontal SSAA -> zero scrolling shimmer)
     if (totalCols > 0u && (isOverview != 0u || y >= topRailPx)) {
         int maxIdx = int(totalCols) - 1;
-        float low = 0.0;
-        float mid = 0.0;
-        float high = 0.0;
-        bool inBounds = true;
 
         if (isOverview != 0u) {
-            float f0 = (x / w) * float(totalCols);
-            float f1 = ((x + 1.0) / w) * float(totalCols);
-            int c0 = clamp(int(floor(f0)), 0, maxIdx);
-            int c1 = clamp(max(c0, int(floor(f1))), 0, maxIdx);
-            int stride = max(1, (c1 - c0 + 1) / 16);
-            uint lMax = 0u, mMax = 0u, hMax = 0u;
-            for (int c = c0; c <= c1; c += stride) {
-                uint p = cols[c];
-                lMax = max(lMax, p & 0xFFu);
-                mMax = max(mMax, (p >> 8) & 0xFFu);
-                hMax = max(hMax, (p >> 16) & 0xFFu);
+            float f0 = ((x - 0.5) / w) * float(totalCols);
+            float f1 = ((x + 0.5) / w) * float(totalCols);
+            float fSpan = f1 - f0;
+            float low = 0.0;
+            float mid = 0.0;
+            float high = 0.0;
+            if (fSpan < 1.0) {
+                float fc = clamp((x / w) * float(maxIdx), 0.0, float(maxIdx));
+                int i0 = clamp(int(floor(fc)), 0, maxIdx);
+                int i1 = clamp(i0 + 1, 0, maxIdx);
+                float fr = saturate(fc - floor(fc));
+                float3 cv = lerp(unpackCol(cols[i0]), unpackCol(cols[i1]), fr);
+                low = cv.x;
+                mid = cv.y;
+                high = cv.z;
+            } else {
+                int c0 = clamp(int(floor(f0)), 0, maxIdx);
+                int c1 = clamp(max(c0, int(floor(f1))), 0, maxIdx);
+                int stride = max(1, (c1 - c0 + 1) / 16);
+                uint lMax = 0u, mMax = 0u, hMax = 0u;
+                for (int c = c0; c <= c1; c += stride) {
+                    uint p = cols[c];
+                    lMax = max(lMax, p & 0xFFu);
+                    mMax = max(mMax, (p >> 8) & 0xFFu);
+                    hMax = max(hMax, (p >> 16) & 0xFFu);
+                }
+                low  = float(lMax) / 255.0;
+                mid  = float(mMax) / 255.0;
+                high = float(hMax) / 255.0;
             }
-            low  = float(lMax) / 255.0;
-            mid  = float(mMax) / 255.0;
-            high = float(hMax) / 255.0;
+
+            float baseY = h - 2.0 * s;
+            float maxH = max(h - 5.0 * s, 4.0);
+            float normDist = (y <= baseY) ? ((baseY - y) / maxH) : 2.0;
+            float aa = 1.15 / maxH;
+
+            float peak = max(low, max(mid, high));
+            float bandSum = max(low + mid + high, 1e-4);
+            float hLow = peak * (low / bandSum);
+            float hMid = peak * ((low + mid) / bandSum);
+
+            float covHigh = (peak > 0.008) ? (1.0 - smoothstep(peak - aa, peak + aa, normDist)) : 0.0;
+            float covMid  = (hMid > 0.008) ? (1.0 - smoothstep(hMid - aa, hMid + aa, normDist)) : 0.0;
+            float covLow  = (hLow > 0.008) ? (1.0 - smoothstep(hLow - aa, hLow + aa, normDist)) : 0.0;
+
+            float3 waveCol = color;
+            waveCol = lerp(waveCol, float3(1.0, 1.0, 1.0), covHigh);
+            waveCol = lerp(waveCol, colMid, covMid);
+            waveCol = lerp(waveCol, colLow, covLow);
+
+            float passed = (durationSec > 0.0 && curSec < playheadSec) ? 1.0 : 0.0;
+            waveCol = lerp(waveCol, lerp(bg, waveCol, 0.48), passed * covHigh);
+            color = waveCol;
         } else {
-            float t0 = tMin + (x / w) * span;
-            float t1 = tMin + ((x + 1.0) / w) * span;
+            float t0 = tMin + ((x - 0.5) / w) * span;
+            float t1 = tMin + ((x + 0.5) / w) * span;
             float f0 = t0 * waveformFPS;
             float f1 = t1 * waveformFPS;
-            if (t1 < 0.0 || f0 >= float(totalCols)) {
-                inBounds = false;
-            } else {
+            if (t1 >= 0.0 && f0 < float(totalCols)) {
                 float fSpan = max(f1 - f0, 0.0001);
-                float fc = 0.5 * (f0 + f1);
-                float radius = max(1.05, 1.15 * fSpan);
-                float3 acc = float3(0.0, 0.0, 0.0);
-                float wSum = 0.0;
-
-                if (radius <= 8.0) {
-                    int cMin = clamp(int(floor(fc - radius)), 0, maxIdx);
-                    int cMax = clamp(int(ceil(fc + radius)), 0, maxIdx);
-                    for (int c = cMin; c <= cMax; ++c) {
-                        float d = (float(c) - fc) / radius;
-                        if (abs(d) >= 1.0) continue;
-                        float wt = 0.5 + 0.5 * cos(3.14159265 * d);
-                        float3 cv = unpackCol(cols[c]);
-                        acc += wt * (cv * cv * cv);
-                        wSum += wt;
-                    }
-                } else {
-                    for (int k = 0; k < 15; ++k) {
-                        float d = ((float(k) + 0.5) / 15.0) * 2.0 - 1.0;
-                        float fk = fc + d * radius;
-                        int i0 = clamp(int(floor(fk)), 0, maxIdx);
-                        int i1 = clamp(i0 + 1, 0, maxIdx);
-                        float fr = saturate(fk - floor(fk));
-                        float3 cv = lerp(unpackCol(cols[i0]), unpackCol(cols[i1]), fr);
-                        float wt = 0.5 + 0.5 * cos(3.14159265 * d);
-                        acc += wt * (cv * cv * cv);
-                        wSum += wt;
-                    }
-                }
-
-                float3 v = (wSum > 1e-5)
-                    ? pow(max(acc / wSum, float3(0.0, 0.0, 0.0)), float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0))
-                    : float3(0.0, 0.0, 0.0);
-                low = v.x;
-                mid = v.y;
-                high = v.z;
-            }
-        }
-
-        if (inBounds) {
-            if (isOverview != 0u) {
-                float baseY = h - 2.0 * s;
-                float maxH = max(h - 5.0 * s, 4.0);
-                float normDist = (y <= baseY) ? ((baseY - y) / maxH) : 2.0;
-                float aa = 1.15 / maxH;
-
-                float peak = max(low, max(mid, high));
-                float bandSum = max(low + mid + high, 1e-4);
-                float hLow = peak * (low / bandSum);
-                float hMid = peak * ((low + mid) / bandSum);
-
-                float covHigh = (peak > 0.008) ? (1.0 - smoothstep(peak - aa, peak + aa, normDist)) : 0.0;
-                float covMid  = (hMid > 0.008) ? (1.0 - smoothstep(hMid - aa, hMid + aa, normDist)) : 0.0;
-                float covLow  = (hLow > 0.008) ? (1.0 - smoothstep(hLow - aa, hLow + aa, normDist)) : 0.0;
-
-                float3 waveCol = color;
-                waveCol = lerp(waveCol, float3(1.0, 1.0, 1.0), covHigh);
-                waveCol = lerp(waveCol, colMid, covMid);
-                waveCol = lerp(waveCol, colLow, covLow);
-
-                float passed = (durationSec > 0.0 && curSec < playheadSec) ? 1.0 : 0.0;
-                waveCol = lerp(waveCol, lerp(bg, waveCol, 0.48), passed * covHigh);
-                color = waveCol;
-            } else {
+                float radius = max(1.05, 1.40 * fSpan);
                 float waveH = max(h - topRailPx - 4.0 * s, 10.0);
                 float midY = topRailPx + waveH * 0.5;
                 float halfH = max(waveH * 0.46, 4.0);
                 float normDist = abs(y - midY) / halfH;
                 float aa = 1.1 / halfH;
 
-                float covLow  = (low  > 0.008) ? (1.0 - smoothstep(low  - aa, low  + aa, normDist)) : 0.0;
-                float covMid  = (mid  > 0.008) ? (1.0 - smoothstep(mid  - aa, mid  + aa, normDist)) : 0.0;
-                float covHigh = (high > 0.008) ? (1.0 - smoothstep(high - aa, high + aa, normDist)) : 0.0;
+                int subCount = (fSpan > 0.75 || s < 1.5) ? 4 : 1;
+                float3 accumColor = float3(0.0, 0.0, 0.0);
+                for (int si = 0; si < subCount; ++si) {
+                    float frac = (float(si) + 0.5) / float(subCount);
+                    float fc = f0 + frac * fSpan;
+                    float3 v = sampleDetailBands(maxIdx, fc, radius);
+                    float covLow  = (v.x > 0.008) ? (1.0 - smoothstep(v.x - aa, v.x + aa, normDist)) : 0.0;
+                    float covMid  = (v.y > 0.008) ? (1.0 - smoothstep(v.y - aa, v.y + aa, normDist)) : 0.0;
+                    float covHigh = (v.z > 0.008) ? (1.0 - smoothstep(v.z - aa, v.z + aa, normDist)) : 0.0;
 
-                float3 waveCol = color;
-                waveCol = lerp(waveCol, colLow, covLow);
-                waveCol = lerp(waveCol, colMid, covMid);
-                waveCol = lerp(waveCol, colOverlap, min(covLow, covMid));
-                waveCol = lerp(waveCol, waveCol * 0.30 + float3(0.70, 0.70, 0.70), covHigh);
-                color = min(waveCol, float3(1.0, 1.0, 1.0));
+                    float3 waveCol = color;
+                    waveCol = lerp(waveCol, colLow, covLow);
+                    waveCol = lerp(waveCol, colMid, covMid);
+                    waveCol = lerp(waveCol, colOverlap, min(covLow, covMid));
+                    waveCol = lerp(waveCol, waveCol * 0.30 + float3(0.70, 0.70, 0.70), covHigh);
+                    accumColor += min(waveCol, float3(1.0, 1.0, 1.0));
+                }
+                color = accumColor / float(subCount);
             }
         }
     }
@@ -316,11 +349,15 @@ float4 waveformFragment(VSOut inp) : SV_Target {
 
             if (y >= topRailPx) {
                 if (isDownbeat) {
-                    float lineCov = 1.0 - smoothstep(0.45 * s, 1.25 * s, abs(dx));
-                    color = lerp(color, colDownbeat, lineCov);
+                    float lineCov = verticalLineCoverage(dx, 1.4 * s);
+                    if (lineCov > 0.0) {
+                        color = lerpLinearLight(color, colDownbeat, lineCov);
+                    }
                 } else {
-                    float lineCov = 1.0 - smoothstep(0.25 * s, 1.05 * s, abs(dx));
-                    color = lerp(color, float3(1.0, 1.0, 1.0), lineCov * 0.44);
+                    float lineCov = verticalLineCoverage(dx, 1.0 * s);
+                    if (lineCov > 0.0) {
+                        color = lerpLinearLight(color, float3(1.0, 1.0, 1.0), lineCov * 0.42);
+                    }
                 }
             } else if (isDownbeat) {
                 uint nDigits = countDigits(b.barNumber);
@@ -335,18 +372,26 @@ float4 waveformFragment(VSOut inp) : SV_Target {
 
                 float lx = x - pillX;
                 float ly = y - pillY;
-                if (lx >= 0.0 && lx <= pillW && ly >= 0.0 && ly <= pillH) {
+                if (lx >= -1.0 && lx <= pillW + 1.0 && ly >= -1.0 && ly <= pillH + 1.0) {
                     float r = 2.5 * s;
                     float2 halfSize = float2(pillW, pillH) * 0.5;
                     float2 q = abs(float2(lx, ly) - halfSize) - (halfSize - float2(r, r));
                     float sdf = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
-                    float pillCov = 1.0 - smoothstep(-0.5, 0.75, sdf);
-                    color = lerp(color, colDownbeat, pillCov);
-
-                    float tx = lx - (pillW - textW) * 0.5;
-                    float ty = ly - (pillH - textH) * 0.5;
-                    float digitCov = sampleBarNumber(b.barNumber, tx, ty, cellPx, nDigits);
-                    color = lerp(color, float3(1.0, 1.0, 1.0), digitCov * pillCov);
+                    float pillCov = saturate(0.5 - sdf);
+                    if (pillCov > 0.0) {
+                        color = lerpLinearLight(color, colDownbeat, pillCov);
+                        // Keep Y snapped to integer pixels (static vertical position,
+                        // zero ULP row drops at 1x), while X stays continuous in lockstep
+                        // with the pill using 1px horizontal box-filter AA in linear light.
+                        float textX = pillX + (pillW - textW) * 0.5;
+                        float textY = round(pillY + (pillH - textH) * 0.5);
+                        float tx = x - textX;
+                        float ty = y - textY;
+                        float digitCov = sampleBarNumber(b.barNumber, tx, ty, cellPx, nDigits);
+                        if (digitCov > 0.0) {
+                            color = lerpLinearLight(color, float3(1.0, 1.0, 1.0), digitCov * pillCov);
+                        }
+                    }
                 }
             }
         }
@@ -373,8 +418,10 @@ float4 waveformFragment(VSOut inp) : SV_Target {
                         float cov = 1.0 - smoothstep(3.8 * s, 4.8 * s, manh);
                         color = lerp(color, colAnchor, cov);
                     } else {
-                        float cov = 1.0 - smoothstep(0.35 * s, 0.9 * s, abs(x - ax));
-                        color = lerp(color, colAnchor, cov * 0.65);
+                        float cov = verticalLineCoverage(x - ax, 1.0 * s);
+                        if (cov > 0.0) {
+                            color = lerpLinearLight(color, colAnchor, cov * 0.65);
+                        }
                     }
                 }
             }
@@ -402,8 +449,10 @@ float4 waveformFragment(VSOut inp) : SV_Target {
             } else {
                 float cx = (c.startSec - tMin) * pxPerSec;
                 if (y >= topRailPx && abs(x - cx) <= 1.2 * s) {
-                    float tickCov = 1.0 - smoothstep(0.3 * s, 1.0 * s, abs(x - cx));
-                    color = lerp(color, cCol, tickCov * 0.55);
+                    float tickCov = verticalLineCoverage(x - cx, 1.0 * s);
+                    if (tickCov > 0.0) {
+                        color = lerpLinearLight(color, cCol, tickCov * 0.55);
+                    }
                 }
                 float triH = 7.0 * s;
                 if (y >= h - triH && abs(x - cx) <= 5.0 * s) {

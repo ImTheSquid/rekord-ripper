@@ -940,28 +940,30 @@ impl Engine {
                 self.scan_at = Instant::now();
             }
             Action::Match { id, path } => {
+                let raw = path.trim().trim_matches('"').trim_matches('\'').trim();
                 let files = catalog::inventory(&self.db)?;
                 let synthesized: Option<catalog::Entry>;
-                let selected = if path.trim().is_empty() {
+                let selected = if raw.is_empty() {
                     None
                 } else if let Some(exact) = files
                     .iter()
-                    .find(|f| f.file.path.to_str() == Some(path.as_str()))
+                    .find(|f| f.file.path == Path::new(raw))
                 {
                     Some(exact)
                 } else {
                     let matched: Vec<_> = files
                         .iter()
-                        .filter(|f| f.file.path.to_string_lossy().contains(&path))
+                        .filter(|f| f.file.path.to_string_lossy().contains(raw))
                         .collect();
                     if matched.len() == 1 {
                         Some(matched[0])
                     } else {
-                        // Also allow matching any live local track in Rekordbox `master.db`,
-                        // even when its file lives outside the watched Discovery folders.
+                        // Allow matching any live local track in Rekordbox `master.db`,
+                        // or directly importing an arbitrary audio file from disk (e.g. a
+                        // manual browser download override) into Singles for auto-filing.
                         self.ensure_local_library_cache(false);
                         let lib_locals = self.local_library_slice();
-                        let norm_target = path.replace('\\', "/");
+                        let norm_target = raw.replace('\\', "/");
                         let exact_lib = lib_locals.iter().find(|l| {
                             let lp = l.path.to_string_lossy().replace('\\', "/");
                             if cfg!(windows) {
@@ -970,8 +972,8 @@ impl Engine {
                                 lp == norm_target
                             }
                         });
-                        let chosen = match exact_lib {
-                            Some(l) => l.clone(),
+                        let lib_choice = match exact_lib {
+                            Some(l) => Some(l.clone()),
                             None => {
                                 let needle = norm_target.to_lowercase();
                                 let lib_matched: Vec<_> = lib_locals
@@ -984,36 +986,82 @@ impl Engine {
                                             .contains(&needle)
                                     })
                                     .collect();
-                                ensure!(
-                                    lib_matched.len() == 1,
-                                    "Enter a unique part of a local file path."
-                                );
-                                lib_matched[0].clone()
+                                (lib_matched.len() == 1).then(|| lib_matched[0].clone())
                             }
                         };
-                        let mut file = chosen;
-                        if !file.path.is_file()
-                            && let Some(tid) = file.track.as_deref()
-                            && let Ok(Some(resolved)) =
-                                crate::library::resolve_track_file_on_disk(tid)
-                        {
-                            file.path = resolved;
+                        if let Some(mut file) = lib_choice {
+                            if !file.path.is_file()
+                                && let Some(tid) = file.track.as_deref()
+                                && let Ok(Some(resolved)) =
+                                    crate::library::resolve_track_file_on_disk(tid)
+                            {
+                                file.path = resolved;
+                            }
+                            let stamp = crate::filing::stamp(&file.path).with_context(|| {
+                                format!("Audio file not found on disk: {}", file.path.display())
+                            })?;
+                            let entry = catalog::Entry {
+                                file,
+                                stamp,
+                                decision: "filed".into(),
+                                error: None,
+                            };
+                            catalog::upsert_library_entry(&self.db, &entry)?;
+                            synthesized = Some(entry);
+                            synthesized.as_ref()
+                        } else if Path::new(raw).is_file() {
+                            let src = crate::platform::canonicalize_clean(Path::new(raw))
+                                .unwrap_or_else(|_| PathBuf::from(raw));
+                            let mut local = catalog::Local::probe(&src).with_context(|| {
+                                format!("Could not read audio file: {}", src.display())
+                            })?;
+                            let settings = config::get();
+                            let in_watched = settings
+                                .roots(&self.home)
+                                .iter()
+                                .any(|root| crate::platform::path_within(&src, root));
+                            if !in_watched {
+                                let singles = self.home.join(&settings.singles);
+                                fs::create_dir_all(&singles)?;
+                                let dest = unique_dest_path(&singles, &src)?;
+                                if crate::platform::rename_exclusive(&src, &dest).is_err() {
+                                    fs::copy(&src, &dest).with_context(|| {
+                                        format!(
+                                            "Could not copy {} into {}",
+                                            src.display(),
+                                            singles.display()
+                                        )
+                                    })?;
+                                }
+                                local.path = dest;
+                            }
+                            let stamp = crate::filing::stamp(&local.path)?;
+                            let entry = catalog::Entry {
+                                file: local,
+                                stamp,
+                                decision: "auto".into(),
+                                error: None,
+                            };
+                            catalog::upsert_entry(&self.db, &entry)?;
+                            synthesized = Some(entry);
+                            synthesized.as_ref()
+                        } else {
+                            anyhow::bail!(
+                                "No matching local track or audio file found for \"{raw}\"."
+                            );
                         }
-                        let stamp = crate::filing::stamp(&file.path).with_context(|| {
-                            format!("Audio file not found on disk: {}", file.path.display())
-                        })?;
-                        let entry = catalog::Entry {
-                            file,
-                            stamp,
-                            decision: "filed".into(),
-                            error: None,
-                        };
-                        catalog::upsert_library_entry(&self.db, &entry)?;
-                        synthesized = Some(entry);
-                        synthesized.as_ref()
                     }
                 };
                 queue::bind(&self.db, id, selected)?;
+                if selected.is_some() {
+                    let _ = self.scheduler.cancel(&self.db, &HashSet::from([id]));
+                    self.db.0.execute(
+                        "UPDATE batch SET state='saved', note='Saved · manual file', updated=unixepoch()
+                         WHERE id=?1 AND state IN ('browser','opened','pick','review','failed','queued','running')",
+                        [id],
+                    )?;
+                    self.scan_at = Instant::now();
+                }
                 self.local_search = None;
             }
             Action::SearchLocal { id, query } => {
@@ -1443,6 +1491,30 @@ impl Engine {
     }
 }
 
+fn unique_dest_path(dir: &Path, src: &Path) -> Result<PathBuf> {
+    let name = src.file_name().context("Invalid audio filename")?;
+    let candidate = dir.join(name);
+    if !candidate.try_exists()? {
+        return Ok(candidate);
+    }
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("track");
+    let ext = src.extension().and_then(|s| s.to_str());
+    for n in 1..=999 {
+        let numbered = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({n}).{ext}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let next = dir.join(numbered);
+        if !next.try_exists()? {
+            return Ok(next);
+        }
+    }
+    anyhow::bail!("Could not pick a unique filename in {}", dir.display())
+}
+
 fn filing_ready() -> bool {
     crate::filing::guard().is_ok()
 }
@@ -1729,6 +1801,108 @@ mod tests {
             engine.record_sync_issue(format!("Background issue {index}"));
         }
         assert_eq!(engine.sync_issues.len(), 50);
+        Ok(())
+    }
+
+    #[test]
+    fn manual_match_imports_arbitrary_audio_file_into_singles_and_clears_waiting_job() -> Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let singles = home.path().join("Documents").join("dj");
+        let outside = home.path().join("Desktop");
+        fs::create_dir_all(&singles)?;
+        fs::create_dir_all(&outside)?;
+
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+        let mut link = Link::parse("https://soundcloud.com/artist/manual-override")?;
+        link.meta = Some(crate::discovery::Meta {
+            artist: "Artist".into(),
+            uploader: "Artist".into(),
+            title: "Manual Override".into(),
+            seconds: 2,
+            ..Default::default()
+        });
+        db.save(&[link])?;
+        let mut entry = batch::entries(&db)?.remove(0);
+        let id = entry.id();
+        entry.pick = Pick::new(Choice::page(
+            "Bandcamp",
+            "Artist — Manual Override",
+            "https://artist.bandcamp.com/track/manual-override",
+        ));
+        entry.set(&db, "browser", "Waiting for download")?;
+
+        let src_wav = outside.join("override_bounce.wav");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=2",
+                "-c:a",
+                "pcm_s24le",
+            ])
+            .arg(&src_wav)
+            .status()?;
+        assert!(status.success());
+
+        let scheduler = Scheduler::new(&db, true)?;
+        let mut engine = Engine {
+            home: home.path().to_path_buf(),
+            db,
+            configured: true,
+            live: false,
+            scheduler,
+            legacy_lock: None,
+            watch: Watch::default(),
+            link_watch: sources::LinkWatch::default(),
+            downloads: Downloads::default(),
+            cart: cart::Worker::default(),
+            status: String::new(),
+            error_seq: 0,
+            error: None,
+            sync_issues: Vec::new(),
+            library_status: String::new(),
+            library_error: None,
+            inspected: None,
+            offers: Vec::new(),
+            local_search: None,
+            local_library_cache: Some((0, Instant::now(), Vec::new())),
+            plan: None,
+            plan_selected: HashSet::new(),
+            review_error: None,
+            lookup: None,
+            soulseek_search: None,
+            source_sync: None,
+            sync_pending: false,
+            settings_error: String::new(),
+            priority: Arc::new(AtomicI64::new(0)),
+            scan_at: Instant::now(),
+            next_lookup: Instant::now(),
+        };
+
+        // Pass quoted path just like a user copying a path from Explorer/Finder.
+        engine.handle(Action::Match {
+            id,
+            path: format!("\"{}\"", src_wav.display()),
+        })?;
+
+        let dest_wav = singles.join("override_bounce.wav");
+        assert!(dest_wav.is_file(), "expected audio file moved into Singles");
+        let inv = catalog::inventory(&engine.db)?;
+        assert_eq!(inv.len(), 1);
+        assert_eq!(inv[0].decision, "auto");
+        let rows = queue::snapshot(&engine.db)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].group, Group::Downloaded);
+        let state: String = engine
+            .db
+            .0
+            .query_row("SELECT state FROM batch WHERE id=?1", [id], |r| r.get(0))?;
+        assert_eq!(state, "saved");
         Ok(())
     }
 }

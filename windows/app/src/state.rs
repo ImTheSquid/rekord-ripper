@@ -541,6 +541,7 @@ impl DiscoverySnapshot {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct DiscoveryError {
+    pub id: u64,
     pub message: String,
 }
 

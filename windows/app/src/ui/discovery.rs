@@ -562,10 +562,10 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             Button::new()
                 .content("✕")
                 .padding(Thickness::xy(8.0, 3.0))
-                .tooltip("Dismiss")
                 .on_click(move || {
                     let _ = s_dismiss.send(AppMessage::DismissDiscoveryError(err_id));
                 })
+                .tooltip("Dismiss")
                 .into(),
         );
         top_items.push(
@@ -2650,6 +2650,18 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                         .padding(Thickness::xy(8.0, 2.0))
                         .on_click(move || {
                             let _ = crate::os_win::open_with_default_app(&u);
+                        })
+                        .into(),
+                );
+            }
+            if matches!(jstate, "browser" | "opened" | "queued" | "running" | "failed") {
+                let s_pick = sender.clone();
+                jbtns.push(
+                    Button::new()
+                        .content("Choose File…")
+                        .padding(Thickness::xy(8.0, 2.0))
+                        .on_click(move || {
+                            let _ = s_pick.send(AppMessage::DiscoveryPickLocalFile { id: jid });
                         })
                         .into(),
                 );
