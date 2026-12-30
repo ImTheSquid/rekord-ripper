@@ -679,35 +679,21 @@ impl Component for RekordRipperApp {
             }
             AppMessage::SelectAllVisible => {
                 if self.state.scope == AppScope::Discovery {
-                    let tab_group = match self.state.discovery_tab {
-                        DiscoveryTab::Wanted => "Wanted",
-                        DiscoveryTab::Downloaded => "Downloaded",
-                        DiscoveryTab::Filed => "Filed",
-                        DiscoveryTab::Excluded => "Excluded",
-                    };
-                    let q = self.state.discovery_query.to_lowercase();
+                    let keys: Vec<String> = ui::discovery::visible_discovery_rows(&self.state)
+                        .into_iter()
+                        .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+                        .collect();
                     self.state.discovery_selected_keys.clear();
-                    for row in &self.state.discovery.rows {
-                        let group = row
-                            .get("group")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if !group.eq_ignore_ascii_case(tab_group) {
-                            continue;
-                        }
-                        let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                        let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-                        let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                        if !q.is_empty()
-                            && !title.to_lowercase().contains(&q)
-                            && !detail.to_lowercase().contains(&q)
-                            && !source.to_lowercase().contains(&q)
-                        {
-                            continue;
-                        }
-                        if let Some(k) = row.get("key").and_then(|v| v.as_str()) {
-                            self.state.discovery_selected_keys.insert(k.to_owned());
-                        }
+                    for k in &keys {
+                        self.state.discovery_selected_keys.insert(k.clone());
+                    }
+                    if self
+                        .state
+                        .discovery_selected_key
+                        .as_ref()
+                        .is_none_or(|p| !self.state.discovery_selected_keys.contains(p))
+                    {
+                        self.state.discovery_selected_key = keys.first().cloned();
                     }
                 } else if !self.state.sorted_rows.is_empty() {
                     self.state.selection.clear();
@@ -1609,8 +1595,30 @@ impl Component for RekordRipperApp {
             AppMessage::DiscoveryQueryChanged(q) => {
                 self.state.discovery_query = q;
             }
-            AppMessage::DiscoverySelectRow { key, ctrl } => {
-                if ctrl {
+            AppMessage::DiscoverySelectRow { key, ctrl, shift } => {
+                if shift
+                    && let Some(ref anchor) = self.state.discovery_selected_key
+                {
+                    let ordered: Vec<String> = ui::discovery::visible_discovery_rows(&self.state)
+                        .into_iter()
+                        .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+                        .collect();
+                    if let (Some(a), Some(b)) = (
+                        ordered.iter().position(|k| k == anchor),
+                        ordered.iter().position(|k| k == &key),
+                    ) {
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        if !ctrl {
+                            self.state.discovery_selected_keys.clear();
+                        }
+                        for k in &ordered[lo..=hi] {
+                            self.state.discovery_selected_keys.insert(k.clone());
+                        }
+                    } else {
+                        self.state.discovery_selected_keys.insert(key.clone());
+                        self.state.discovery_selected_key = Some(key.clone());
+                    }
+                } else if ctrl {
                     if !self.state.discovery_selected_keys.remove(&key) {
                         self.state.discovery_selected_keys.insert(key.clone());
                     }
@@ -1621,12 +1629,13 @@ impl Component for RekordRipperApp {
                     self.state.discovery_selected_key = Some(key.clone());
                 }
                 if self.state.discovery_selected_keys.len() == 1
+                    && let Some(only_key) = self.state.discovery_selected_keys.iter().next()
                     && let Some(row) = self
                         .state
                         .discovery
                         .rows
                         .iter()
-                        .find(|r| r.get("key").and_then(|v| v.as_str()) == Some(key.as_str()))
+                        .find(|r| r.get("key").and_then(|v| v.as_str()) == Some(only_key.as_str()))
                     && let Some(id) = row.get("id").and_then(|v| v.as_i64())
                 {
                     let cmd = serde_json::json!({ "action": "inspect", "id": id }).to_string();
@@ -1635,6 +1644,71 @@ impl Component for RekordRipperApp {
             }
             AppMessage::DiscoveryCommand(json) => {
                 self.core.send(CoreCommand::DiscoveryCommand(json));
+            }
+            AppMessage::DiscoveryBatchCommands { cmds, remove_keys } => {
+                if !remove_keys.is_empty() {
+                    let removing: HashSet<String> = remove_keys.into_iter().collect();
+                    let ordered: Vec<String> = ui::discovery::visible_discovery_rows(&self.state)
+                        .into_iter()
+                        .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+                        .collect();
+                    let affected = self
+                        .state
+                        .discovery_selected_keys
+                        .iter()
+                        .any(|k| removing.contains(k));
+                    if affected {
+                        let surviving: HashSet<String> = self
+                            .state
+                            .discovery_selected_keys
+                            .iter()
+                            .filter(|k| !removing.contains(*k))
+                            .cloned()
+                            .collect();
+                        if !surviving.is_empty() {
+                            self.state.discovery_selected_keys = surviving;
+                            if self
+                                .state
+                                .discovery_selected_key
+                                .as_ref()
+                                .is_none_or(|k| !self.state.discovery_selected_keys.contains(k))
+                            {
+                                self.state.discovery_selected_key = ordered
+                                    .iter()
+                                    .find(|k| self.state.discovery_selected_keys.contains(*k))
+                                    .cloned();
+                            }
+                        } else {
+                            let first_idx = ordered
+                                .iter()
+                                .position(|k| {
+                                    self.state.discovery_selected_keys.contains(k)
+                                        && removing.contains(k)
+                                })
+                                .unwrap_or(0);
+                            let next = ordered[first_idx..]
+                                .iter()
+                                .find(|k| !removing.contains(*k))
+                                .or_else(|| {
+                                    ordered[..first_idx]
+                                        .iter()
+                                        .rev()
+                                        .find(|k| !removing.contains(*k))
+                                })
+                                .cloned();
+                            self.state.discovery_selected_keys.clear();
+                            if let Some(nk) = next {
+                                self.state.discovery_selected_keys.insert(nk.clone());
+                                self.state.discovery_selected_key = Some(nk);
+                            } else {
+                                self.state.discovery_selected_key = None;
+                            }
+                        }
+                    }
+                }
+                for cmd in cmds {
+                    self.core.send(CoreCommand::DiscoveryCommand(cmd));
+                }
             }
             AppMessage::DiscoveryToggleLive => {
                 if self.state.discovery.live {

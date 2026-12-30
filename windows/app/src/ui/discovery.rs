@@ -54,6 +54,119 @@ fn bandcamp_cart_configured(state: &AppState) -> bool {
         .all(|k| state.credentials.iter().any(|(c, st)| c.key == *k && st.set))
 }
 
+fn jobs_state_map(d: &DiscoverySnapshot) -> HashMap<i64, String> {
+    d.jobs
+        .iter()
+        .filter_map(|j| {
+            let id = j.get("id").and_then(|v| v.as_i64())?;
+            let st = j.get("state").and_then(|v| v.as_str())?;
+            Some((id, st.to_owned()))
+        })
+        .collect()
+}
+
+/// Ordered list of visible Discovery rows for the active tab, search query,
+/// and sort order. Shared by rendering, Shift-click range selection, Ctrl+A,
+/// and post-removal selection advancement.
+pub fn visible_discovery_rows(state: &AppState) -> Vec<&serde_json::Value> {
+    let d = &state.discovery;
+    let tab_group = match state.discovery_tab {
+        DiscoveryTab::Wanted => "Wanted",
+        DiscoveryTab::Downloaded => "Downloaded",
+        DiscoveryTab::Filed => "Filed",
+        DiscoveryTab::Excluded => "Excluded",
+    };
+    let q = state.discovery_query.trim().to_lowercase();
+    let q_terms: Vec<&str> = q.split_whitespace().collect();
+    let mut filtered_rows: Vec<(usize, &serde_json::Value)> = d
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(idx, row)| {
+            let group = row_group(row);
+            if !group.eq_ignore_ascii_case(tab_group) {
+                return false;
+            }
+            if q_terms.is_empty() {
+                return true;
+            }
+            if let Some(hay) = state.discovery_row_haystacks.get(*idx) {
+                return q_terms.iter().all(|term| hay.contains(term));
+            }
+            let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+            let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            let hay = format!("{title} {detail} {source}").to_lowercase();
+            q_terms.iter().all(|term| hay.contains(term))
+        })
+        .collect();
+
+    let jobs_by_id = jobs_state_map(d);
+    match state.discovery_sort {
+        DiscoverySort::Default => {}
+        DiscoverySort::AwaitingSource => {
+            filtered_rows.sort_by(|(ia, a), (ib, b)| {
+                let rank = |row: &serde_json::Value| -> u8 {
+                    let status = row
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let job_state = row_id(row)
+                        .and_then(|id| jobs_by_id.get(&id).map(String::as_str))
+                        .unwrap_or("");
+                    if matches!(job_state, "review" | "failed")
+                        || matches!(status, "Check" | "Wanted" | "Loading…" | "Review" | "Retry")
+                    {
+                        0
+                    } else if matches!(status, "Offer ↗" | "Soulseek" | "Artist ↗")
+                        || job_state == "pick"
+                    {
+                        1
+                    } else if matches!(job_state, "queued" | "running" | "browser" | "opened")
+                        || status == "Queued"
+                    {
+                        2
+                    } else {
+                        3
+                    }
+                };
+                rank(a).cmp(&rank(b)).then_with(|| ia.cmp(ib))
+            });
+        }
+        DiscoverySort::Title => {
+            filtered_rows.sort_by(|(ia, a), (ib, b)| {
+                let ta = a
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let tb = b
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                ta.cmp(&tb).then_with(|| ia.cmp(ib))
+            });
+        }
+        DiscoverySort::Status => {
+            filtered_rows.sort_by(|(ia, a), (ib, b)| {
+                let sa = a
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let sb = b
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                sa.cmp(&sb).then_with(|| ia.cmp(ib))
+            });
+        }
+    }
+    filtered_rows.into_iter().map(|(_, r)| r).collect()
+}
+
 pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -> View {
     let d = &state.discovery;
     if !d.configured {
@@ -443,110 +556,15 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             .into();
     }
 
-    // Rows list filtered by active tab (`group`) & search query
+    // Rows list filtered by active tab (`group`), search query, and sort order
     let tab_group = match state.discovery_tab {
         DiscoveryTab::Wanted => "Wanted",
         DiscoveryTab::Downloaded => "Downloaded",
         DiscoveryTab::Filed => "Filed",
         DiscoveryTab::Excluded => "Excluded",
     };
-    let q = state.discovery_query.trim().to_lowercase();
-    let q_terms: Vec<&str> = q.split_whitespace().collect();
-    let mut filtered_rows: Vec<(usize, &serde_json::Value)> = d
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(idx, row)| {
-            let group = row_group(row);
-            if !group.eq_ignore_ascii_case(tab_group) {
-                return false;
-            }
-            if q_terms.is_empty() {
-                return true;
-            }
-            if let Some(hay) = state.discovery_row_haystacks.get(*idx) {
-                return q_terms.iter().all(|term| hay.contains(term));
-            }
-            let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
-            let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-            let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-            let hay = format!("{title} {detail} {source}").to_lowercase();
-            q_terms.iter().all(|term| hay.contains(term))
-        })
-        .collect();
-
-    let jobs_by_id: HashMap<i64, String> = d
-        .jobs
-        .iter()
-        .filter_map(|j| {
-            let id = j.get("id").and_then(|v| v.as_i64())?;
-            let st = j.get("state").and_then(|v| v.as_str())?;
-            Some((id, st.to_owned()))
-        })
-        .collect();
-
-    match state.discovery_sort {
-        DiscoverySort::Default => {}
-        DiscoverySort::AwaitingSource => {
-            filtered_rows.sort_by(|(ia, a), (ib, b)| {
-                let rank = |row: &serde_json::Value| -> u8 {
-                    let status = row
-                        .get("status")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let job_state = row_id(row)
-                        .and_then(|id| jobs_by_id.get(&id).map(String::as_str))
-                        .unwrap_or("");
-                    if matches!(job_state, "review" | "failed")
-                        || matches!(status, "Check" | "Wanted" | "Loading…" | "Review" | "Retry")
-                    {
-                        0
-                    } else if matches!(status, "Offer ↗" | "Soulseek" | "Artist ↗")
-                        || job_state == "pick"
-                    {
-                        1
-                    } else if matches!(job_state, "queued" | "running" | "browser" | "opened")
-                        || status == "Queued"
-                    {
-                        2
-                    } else {
-                        3
-                    }
-                };
-                rank(a).cmp(&rank(b)).then_with(|| ia.cmp(ib))
-            });
-        }
-        DiscoverySort::Title => {
-            filtered_rows.sort_by(|(ia, a), (ib, b)| {
-                let ta = a
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let tb = b
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                ta.cmp(&tb).then_with(|| ia.cmp(ib))
-            });
-        }
-        DiscoverySort::Status => {
-            filtered_rows.sort_by(|(ia, a), (ib, b)| {
-                let sa = a
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let sb = b
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                sa.cmp(&sb).then_with(|| ia.cmp(ib))
-            });
-        }
-    }
+    let filtered_rows = visible_discovery_rows(state);
+    let jobs_by_id = jobs_state_map(d);
 
     let body: View = if filtered_rows.is_empty() {
         let empty_msg = if d.syncing {
@@ -569,12 +587,13 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             .into()
     } else {
         let rows_rc: Rc<Vec<serde_json::Value>> =
-            Rc::new(filtered_rows.into_iter().map(|(_, r)| r.clone()).collect());
+            Rc::new(filtered_rows.into_iter().cloned().collect());
         let rows_for_key = Rc::clone(&rows_rc);
         let jobs_rc = Rc::new(jobs_by_id);
         let selected_keys: Rc<HashSet<String>> = Rc::new(state.discovery_selected_keys.clone());
         let selected_single: Rc<Option<String>> = Rc::new(state.discovery_selected_key.clone());
         let live = d.live;
+        let searching_slsk = d.searching_soulseek_id;
 
         let mut hasher = DefaultHasher::new();
         state.discovery_rev.hash(&mut hasher);
@@ -582,6 +601,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         (state.discovery_sort as u8).hash(&mut hasher);
         state.discovery_query.hash(&mut hasher);
         state.discovery_selected_key.hash(&mut hasher);
+        searching_slsk.hash(&mut hasher);
         let mut sel_sorted: Vec<&str> = state
             .discovery_selected_keys
             .iter()
@@ -634,10 +654,30 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 } else {
                     ACCENT_BLUE
                 };
-                let job_state = row_id(row)
-                    .and_then(|id| jobs_rc.get(&id).map(String::as_str))
-                    .unwrap_or("");
-                let ctx_menu = build_row_context_menu(row, live, job_state, sender.clone());
+                // Right-clicking any row in a multi-selection operates on the
+                // entire selected batch (1:1 parity with macOS Table context menu).
+                let target_rows: Vec<&serde_json::Value> = if selected_keys.len() > 1
+                    && selected_keys.contains(&key)
+                {
+                    rows_rc
+                        .iter()
+                        .filter(|r| {
+                            r.get("key")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|k| selected_keys.contains(k))
+                        })
+                        .collect()
+                } else {
+                    vec![row]
+                };
+                let ctx_menu = build_rows_context_menu(
+                    &target_rows,
+                    live,
+                    searching_slsk,
+                    &jobs_rc,
+                    true,
+                    sender.clone(),
+                );
 
                 Border::new()
                     .height(34.0)
@@ -652,9 +692,11 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                     .on_pointer_pressed(move |p: PointerEventInfo| {
                         if p.is_left_button_pressed {
                             let ctrl = p.modifiers.contains(InputModifiers::CONTROL);
+                            let shift = p.modifiers.contains(InputModifiers::SHIFT);
                             let _ = s_sel.send(AppMessage::DiscoverySelectRow {
                                 key: key_sel.clone(),
                                 ctrl,
+                                shift,
                             });
                         }
                     })
@@ -728,164 +770,342 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         .into()
 }
 
-fn build_row_context_menu(
-    row: &serde_json::Value,
+/// Context / Review Actions menu for 1 or many selected Discovery rows
+/// (1:1 port of macOS `DiscoveryReviewMenuContent`).
+fn build_rows_context_menu(
+    rows: &[&serde_json::Value],
     live: bool,
-    job_state: &str,
+    searching_soulseek_id: Option<i64>,
+    jobs_by_id: &HashMap<i64, String>,
+    include_links: bool,
     sender: LocalSender<AppMessage>,
 ) -> Menu {
-    let key = row
-        .get("key")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_owned();
-    let title = row
-        .get("title")
-        .and_then(|v| v.as_str())
+    let mut seen_ids = HashSet::new();
+    let req_ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| row_id(r))
+        .filter(|id| seen_ids.insert(*id))
+        .collect();
+    let wanted_ids: Vec<i64> = {
+        let mut seen = HashSet::new();
+        rows.iter()
+            .filter(|r| row_group(r).eq_ignore_ascii_case("Wanted"))
+            .filter_map(|r| row_id(r))
+            .filter(|id| seen.insert(*id))
+            .collect()
+    };
+
+    let single_row = (rows.len() == 1).then(|| rows[0]);
+    let single_id = single_row.and_then(row_id);
+    let single_title = single_row
+        .and_then(|r| r.get("title").and_then(|v| v.as_str()))
         .unwrap_or("(untitled)")
         .to_owned();
-    let group = row_group(row).to_owned();
-    let req_id = row_id(row);
-    let url = row
-        .get("url")
-        .and_then(|v| v.as_str())
+    let single_url = single_row
+        .and_then(|r| r.get("url").and_then(|v| v.as_str()))
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let path = row
-        .get("path")
-        .and_then(|v| v.as_str())
+    let single_path = single_row
+        .and_then(|r| r.get("path").and_then(|v| v.as_str()))
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let candidate_path = row
-        .get("candidate_path")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let has_match = row
-        .get("has_match")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let job_state = job_state.to_owned();
+
+    let accept_pairs: Vec<(i64, String, String)> = rows
+        .iter()
+        .filter_map(|r| {
+            let id = row_id(r)?;
+            let cp = r
+                .get("candidate_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())?
+                .to_owned();
+            let k = r.get("key").and_then(|v| v.as_str())?.to_owned();
+            Some((id, cp, k))
+        })
+        .collect();
+
+    let dismiss_keys: Vec<String> = rows
+        .iter()
+        .filter(|r| {
+            r.get("has_match")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        })
+        .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect();
+
+    let pick_ids: Vec<i64> = {
+        let mut seen = HashSet::new();
+        rows.iter()
+            .filter_map(|r| row_id(r))
+            .filter(|id| jobs_by_id.get(id).map(String::as_str) == Some("pick"))
+            .filter(|id| seen.insert(*id))
+            .collect()
+    };
+    let non_pick_ids: Vec<i64> = {
+        let mut seen = HashSet::new();
+        rows.iter()
+            .filter_map(|r| row_id(r))
+            .filter(|id| {
+                matches!(
+                    jobs_by_id.get(id).map(String::as_str),
+                    Some("skip" | "review" | "failed")
+                )
+            })
+            .filter(|id| seen.insert(*id))
+            .collect()
+    };
+
+    let filing_keys: Vec<String> = if live {
+        rows.iter()
+            .filter(|r| row_group(r).eq_ignore_ascii_case("Downloaded"))
+            .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let single_retry_filing = filing_keys.len() == 1
+        && single_row
+            .and_then(|r| r.get("status").and_then(|v| v.as_str()))
+            .is_some_and(|s| s.eq_ignore_ascii_case("Retry"));
+
+    let all_keys: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect();
+    let all_excluded = !rows.is_empty()
+        && rows
+            .iter()
+            .all(|r| row_group(r).eq_ignore_ascii_case("Excluded"));
 
     let mut items: Vec<MenuItem> = Vec::new();
-    if req_id.is_some() && group.eq_ignore_ascii_case("Wanted") {
-        items.push(MenuItem::item("review", "Review Acquisition…"));
-        items.push(MenuItem::separator("rc_s0"));
+    if include_links {
+        if !wanted_ids.is_empty() {
+            items.push(MenuItem::item(
+                "review",
+                if wanted_ids.len() == 1 {
+                    "Review Acquisition…".to_owned()
+                } else {
+                    format!("Review Selected Batch ({})…", wanted_ids.len())
+                },
+            ));
+            items.push(MenuItem::separator("rc_s0"));
+        }
+        if single_url.is_some() {
+            items.push(MenuItem::item("open_url", "Open Original"));
+        }
+        if single_path.is_some() {
+            items.push(MenuItem::item("reveal", "Reveal File"));
+        }
+        if single_url.is_some() || single_path.is_some() {
+            items.push(MenuItem::separator("rc_s1"));
+        }
     }
-    if url.is_some() {
-        items.push(MenuItem::item("open_url", "Open Original"));
-    }
-    if path.is_some() {
-        items.push(MenuItem::item("reveal", "Reveal File"));
-    }
-    if url.is_some() || path.is_some() {
-        items.push(MenuItem::separator("rc_s1"));
-    }
-    if req_id.is_some() {
-        items.push(MenuItem::item("refresh_offers", "Refresh Offers"));
-        items.push(MenuItem::item("edit_title", "Edit Search Title…"));
-        items.push(MenuItem::item("match_local", "Match Local File…"));
-    }
-    if req_id.is_some() && candidate_path.is_some() {
-        items.push(MenuItem::item("confirm_match", "Confirm Match"));
-    }
-    if has_match {
-        items.push(MenuItem::item("dismiss_match", "Dismiss Candidate"));
-    }
-    if job_state == "pick" {
-        items.push(MenuItem::item("toggle_manual", "Mark Manual Only"));
-    } else if matches!(job_state.as_str(), "skip" | "review" | "failed") {
-        items.push(MenuItem::item("toggle_manual", "Include in Batch"));
-    }
-    let row_status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    if live && group.eq_ignore_ascii_case("Downloaded") {
+    if !req_ids.is_empty() {
         items.push(MenuItem::item(
-            "approve_filing",
-            if row_status.eq_ignore_ascii_case("Retry") {
-                "Retry Filing"
+            "refresh_offers",
+            if req_ids.len() == 1 {
+                "Refresh Offers".to_owned()
             } else {
-                "Approve Filing"
+                format!("Refresh Offers ({})", req_ids.len())
             },
         ));
     }
-    items.push(MenuItem::separator("rc_s2"));
-    items.push(MenuItem::item(
-        "toggle_exclude",
-        if group.eq_ignore_ascii_case("Excluded") {
-            "Restore Discovery"
+    if single_id.is_some() {
+        items.push(MenuItem::item("edit_title", "Edit Search Title…"));
+        if searching_soulseek_id.is_none() {
+            items.push(MenuItem::item("alt_soulseek", "Alternate Soulseek Search…"));
         } else {
-            "Exclude"
-        },
-    ));
+            items.push(MenuItem::disabled(
+                "alt_soulseek",
+                "Alternate Soulseek Search…",
+            ));
+        }
+        items.push(MenuItem::item("match_local", "Match Local File…"));
+    }
+    if !accept_pairs.is_empty() {
+        items.push(MenuItem::item(
+            "confirm_match",
+            if accept_pairs.len() == 1 {
+                "Confirm Match".to_owned()
+            } else {
+                format!("Confirm {} Matches", accept_pairs.len())
+            },
+        ));
+    }
+    if !dismiss_keys.is_empty() {
+        items.push(MenuItem::item(
+            "dismiss_match",
+            if dismiss_keys.len() == 1 {
+                "Dismiss Candidate".to_owned()
+            } else {
+                format!("Dismiss {} Candidates", dismiss_keys.len())
+            },
+        ));
+    }
+    if !pick_ids.is_empty() {
+        items.push(MenuItem::item(
+            "mark_manual",
+            if pick_ids.len() == 1 {
+                "Mark Manual Only".to_owned()
+            } else {
+                format!("Mark {} Manual Only", pick_ids.len())
+            },
+        ));
+    }
+    if !non_pick_ids.is_empty() {
+        items.push(MenuItem::item(
+            "include_batch",
+            if non_pick_ids.len() == 1 {
+                "Include in Batch".to_owned()
+            } else {
+                format!("Include {} in Batch", non_pick_ids.len())
+            },
+        ));
+    }
+    if !filing_keys.is_empty() {
+        items.push(MenuItem::item(
+            "approve_filing",
+            if single_retry_filing {
+                "Retry Filing".to_owned()
+            } else if filing_keys.len() == 1 {
+                "Approve Filing".to_owned()
+            } else {
+                format!("Approve Filing ({})", filing_keys.len())
+            },
+        ));
+    }
+    if !all_keys.is_empty() {
+        if !items.is_empty() {
+            items.push(MenuItem::separator("rc_s2"));
+        }
+        items.push(MenuItem::item(
+            "toggle_exclude",
+            if all_excluded {
+                if all_keys.len() == 1 {
+                    "Restore Discovery".to_owned()
+                } else {
+                    format!("Restore {} Items", all_keys.len())
+                }
+            } else if all_keys.len() == 1 {
+                "Exclude".to_owned()
+            } else {
+                format!("Exclude {} Items", all_keys.len())
+            },
+        ));
+    }
 
     Menu::new(items, move |k: Key| match k.as_str() {
         Some("review") => {
-            if let Some(id) = req_id {
-                let _ = sender.send(AppMessage::DiscoveryReviewBatch(vec![id]));
+            if !wanted_ids.is_empty() {
+                let _ = sender.send(AppMessage::DiscoveryReviewBatch(wanted_ids.clone()));
             }
         }
         Some("open_url") => {
-            if let Some(ref u) = url {
+            if let Some(ref u) = single_url {
                 let _ = crate::os_win::open_with_default_app(u);
             }
         }
         Some("reveal") => {
-            if let Some(ref p) = path {
+            if let Some(ref p) = single_path {
                 let _ = crate::os_win::reveal_in_explorer(std::path::Path::new(p));
             }
         }
         Some("refresh_offers") => {
-            if let Some(id) = req_id {
-                let _ = sender.send(AppMessage::DiscoveryCommand(
-                    serde_json::json!({"action":"refresh_offers","id":id}).to_string(),
-                ));
-            }
+            let cmds: Vec<String> = req_ids
+                .iter()
+                .map(|id| serde_json::json!({"action":"refresh_offers","id":id}).to_string())
+                .collect();
+            let _ = sender.send(AppMessage::DiscoveryBatchCommands {
+                cmds,
+                remove_keys: Vec::new(),
+            });
         }
         Some("edit_title") => {
-            if let Some(id) = req_id {
+            if let Some(id) = single_id {
                 let _ = sender.send(AppMessage::DiscoveryOpenEditTitle {
                     id,
-                    title: title.clone(),
+                    title: single_title.clone(),
+                });
+            }
+        }
+        Some("alt_soulseek") => {
+            if let Some(id) = single_id {
+                let _ = sender.send(AppMessage::DiscoveryOpenSoulseekSearch {
+                    id,
+                    title: single_title.clone(),
                 });
             }
         }
         Some("match_local") => {
-            if let Some(id) = req_id {
+            if let Some(id) = single_id {
                 let _ = sender.send(AppMessage::DiscoveryOpenMatchLocal {
                     id,
-                    title: title.clone(),
-                    current_path: path.clone(),
+                    title: single_title.clone(),
+                    current_path: single_path.clone(),
                 });
             }
         }
         Some("confirm_match") => {
-            if let (Some(id), Some(cp)) = (req_id, candidate_path.as_ref()) {
-                let _ = sender.send(AppMessage::DiscoveryCommand(
-                    serde_json::json!({"action":"match","id":id,"path":cp}).to_string(),
-                ));
-            }
+            let cmds: Vec<String> = accept_pairs
+                .iter()
+                .map(|(id, cp, _)| {
+                    serde_json::json!({"action":"match","id":id,"path":cp}).to_string()
+                })
+                .collect();
+            let remove_keys: Vec<String> =
+                accept_pairs.iter().map(|(_, _, k)| k.clone()).collect();
+            let _ = sender.send(AppMessage::DiscoveryBatchCommands { cmds, remove_keys });
         }
         Some("dismiss_match") => {
-            let _ = sender.send(AppMessage::DiscoveryCommand(
-                serde_json::json!({"action":"dismiss_match","key":key}).to_string(),
-            ));
+            let cmds: Vec<String> = dismiss_keys
+                .iter()
+                .map(|key| serde_json::json!({"action":"dismiss_match","key":key}).to_string())
+                .collect();
+            let _ = sender.send(AppMessage::DiscoveryBatchCommands {
+                cmds,
+                remove_keys: Vec::new(),
+            });
         }
-        Some("toggle_manual") => {
-            if let Some(id) = req_id {
-                let _ = sender.send(AppMessage::DiscoveryCommand(
-                    serde_json::json!({"action":"manual","id":id}).to_string(),
-                ));
-            }
+        Some("mark_manual") => {
+            let cmds: Vec<String> = pick_ids
+                .iter()
+                .map(|id| serde_json::json!({"action":"manual","id":id}).to_string())
+                .collect();
+            let _ = sender.send(AppMessage::DiscoveryBatchCommands {
+                cmds,
+                remove_keys: Vec::new(),
+            });
+        }
+        Some("include_batch") => {
+            let cmds: Vec<String> = non_pick_ids
+                .iter()
+                .map(|id| serde_json::json!({"action":"manual","id":id}).to_string())
+                .collect();
+            let _ = sender.send(AppMessage::DiscoveryBatchCommands {
+                cmds,
+                remove_keys: Vec::new(),
+            });
         }
         Some("approve_filing") => {
-            let _ = sender.send(AppMessage::DiscoveryCommand(
-                serde_json::json!({"action":"review_file","key":key}).to_string(),
-            ));
+            let cmds: Vec<String> = filing_keys
+                .iter()
+                .map(|key| serde_json::json!({"action":"review_file","key":key}).to_string())
+                .collect();
+            let _ = sender.send(AppMessage::DiscoveryBatchCommands {
+                cmds,
+                remove_keys: filing_keys.clone(),
+            });
         }
         Some("toggle_exclude") => {
-            let _ = sender.send(AppMessage::DiscoveryCommand(
-                serde_json::json!({"action":"exclude","key":key}).to_string(),
-            ));
+            let cmds: Vec<String> = all_keys
+                .iter()
+                .map(|key| serde_json::json!({"action":"exclude","key":key}).to_string())
+                .collect();
+            let _ = sender.send(AppMessage::DiscoveryBatchCommands {
+                cmds,
+                remove_keys: all_keys.clone(),
+            });
         }
         _ => {}
     })
@@ -1998,18 +2218,18 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                     .into(),
             );
         }
-        let insp_job_state = req_id
-            .and_then(|id| {
-                d.jobs
-                    .iter()
-                    .find(|j| j.get("id").and_then(|v| v.as_i64()) == Some(id))
-            })
-            .and_then(|j| j.get("state").and_then(|v| v.as_str()))
-            .unwrap_or("");
+        let insp_jobs = jobs_state_map(d);
         quick_links.push(
             Button::new()
                 .content("Review Actions ▾")
-                .menu(build_row_context_menu(row, d.live, insp_job_state, sender.clone()))
+                .menu(build_rows_context_menu(
+                    &[row],
+                    d.live,
+                    d.searching_soulseek_id,
+                    &insp_jobs,
+                    false,
+                    sender.clone(),
+                ))
                 .into(),
         );
         sections.push(
@@ -2096,10 +2316,25 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
             }
         }
     } else if selected_rows.len() > 1 {
+        let insp_jobs = jobs_state_map(d);
         sections.push(
             TextBlock::new()
                 .text(format!("{} selected", selected_rows.len()))
                 .font_size(15.0)
+                .into(),
+        );
+        sections.push(
+            Button::new()
+                .content("Review Actions ▾")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .menu(build_rows_context_menu(
+                    &selected_rows,
+                    d.live,
+                    d.searching_soulseek_id,
+                    &insp_jobs,
+                    false,
+                    sender.clone(),
+                ))
                 .into(),
         );
         if !selected_ids.is_empty() && state.discovery_tab == DiscoveryTab::Wanted {
@@ -2114,6 +2349,36 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                     })
                     .into(),
             );
+        }
+        if d.live && state.discovery_tab == DiscoveryTab::Downloaded {
+            let filing_keys: Vec<String> = selected_rows
+                .iter()
+                .filter(|r| row_group(r).eq_ignore_ascii_case("Downloaded"))
+                .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
+                .collect();
+            if !filing_keys.is_empty() {
+                let s_file = sender.clone();
+                let n = filing_keys.len();
+                sections.push(
+                    Button::new()
+                        .content(format!("Approve Filing ({n})"))
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .on_click(move || {
+                            let cmds: Vec<String> = filing_keys
+                                .iter()
+                                .map(|key| {
+                                    serde_json::json!({"action":"review_file","key":key})
+                                        .to_string()
+                                })
+                                .collect();
+                            let _ = s_file.send(AppMessage::DiscoveryBatchCommands {
+                                cmds,
+                                remove_keys: filing_keys.clone(),
+                            });
+                        })
+                        .into(),
+                );
+            }
         }
     } else {
         sections.push(

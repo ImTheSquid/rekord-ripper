@@ -237,8 +237,13 @@ pub enum AppMessage {
     DiscoverySelectRow {
         key: String,
         ctrl: bool,
+        shift: bool,
     },
     DiscoveryCommand(String),
+    DiscoveryBatchCommands {
+        cmds: Vec<String>,
+        remove_keys: Vec<String>,
+    },
     DiscoveryToggleLive,
     DiscoveryOpenAddLinks,
     DiscoveryOpenSettings,
