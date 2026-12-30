@@ -538,4 +538,18 @@ mod tests {
             assert!(open_url(bad).is_err(), "{bad} should be refused");
         }
     }
+
+    #[test]
+    fn run_with_deadline_drains_output_larger_than_os_pipe_buffer() {
+        // 256 KiB exceeds both Windows (4 KiB) and macOS/Linux (64 KiB) pipe buffers.
+        let size = 256 * 1024;
+        let path = std::env::temp_dir().join(format!("rr-pipe-test-{}.bin", uuid::Uuid::new_v4()));
+        std::fs::write(&path, vec![b'A'; size]).unwrap();
+        let mut cmd = capture("cat");
+        cmd.arg(&path);
+        let out = run_with_deadline(cmd, Instant::now() + Duration::from_secs(5)).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), size);
+    }
 }

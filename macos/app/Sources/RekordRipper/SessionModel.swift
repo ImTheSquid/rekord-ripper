@@ -1143,6 +1143,56 @@ final class SessionModel {
         }
     }
 
+    /// Jump playhead backward or forward by `delta` beats (e.g. -1, +1, -8, +8).
+    /// Snaps to exact beat markers when paused with Quantize enabled; preserves
+    /// fractional groove phase while playing.
+    func jumpBeats(_ delta: Int) {
+        guard !deck.audioPath.isEmpty, delta != 0 else { return }
+        let curSec = audioDeck.interpolatedPlayheadSec()
+        let maxSec = max(audioDeck.durationSec, 0)
+        let beats = activeDeckBeats
+        let targetSec: Double
+        if beats.count < 2 {
+            let trackBpm = track(deck.trackId)?.bpm.map { Double($0) / 100.0 }
+            let bpm = (trackBpm != nil && trackBpm! >= 30.0 && trackBpm! <= 300.0) ? trackBpm! : 120.0
+            targetSec = max(0, min(maxSec, curSec + Double(delta) * (60.0 / bpm)))
+        } else {
+            let n = beats.count
+            let firstPeriod = max(0.1, beats[1].timeSec - beats[0].timeSec)
+            let lastPeriod = max(0.1, beats[n - 1].timeSec - beats[n - 2].timeSec)
+            let curPos: Double
+            if curSec <= beats[0].timeSec {
+                curPos = (curSec - beats[0].timeSec) / firstPeriod
+            } else if curSec >= beats[n - 1].timeSec {
+                curPos = Double(n - 1) + (curSec - beats[n - 1].timeSec) / lastPeriod
+            } else {
+                var lo = 0
+                var hi = n
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if beats[mid].timeSec <= curSec { lo = mid + 1 } else { hi = mid }
+                }
+                let i = min(max(0, lo - 1), n - 2)
+                let span = max(0.05, beats[i + 1].timeSec - beats[i].timeSec)
+                curPos = Double(i) + (curSec - beats[i].timeSec) / span
+            }
+            let snap = !audioDeck.isPlaying && deckQuantize
+            let targetPos = (snap ? curPos.rounded() : curPos) + Double(delta)
+            let raw: Double
+            if targetPos <= 0 {
+                raw = beats[0].timeSec + targetPos * firstPeriod
+            } else if targetPos >= Double(n - 1) {
+                raw = beats[n - 1].timeSec + (targetPos - Double(n - 1)) * lastPeriod
+            } else {
+                let i = min(max(0, Int(floor(targetPos))), n - 2)
+                let frac = targetPos - Double(i)
+                raw = beats[i].timeSec + frac * (beats[i + 1].timeSec - beats[i].timeSec)
+            }
+            targetSec = max(0, min(maxSec, raw))
+        }
+        audioDeck.seek(to: targetSec)
+    }
+
     func jumpToCueInDeck(trackId: Track.ID, sec: Double, play: Bool = false) {
         if !deckShown || deck.trackId != trackId {
             deckPositions[trackId] = (playhead: sec, cue: sec)
@@ -1627,6 +1677,11 @@ final class SessionModel {
         }
         let code = kind.rawValue
         send { _ = $0.accept(code) }
+    }
+
+    func acceptAnalyzeWithoutLock() {
+        deckHistory = deckHistory.filter { $0.value.hasPendingSave }
+        send { _ = $0.accept_analyze_without_lock() }
     }
 
     func cancel(_ kind: Confirmation.Kind) {
