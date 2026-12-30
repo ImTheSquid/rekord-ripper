@@ -1,6 +1,6 @@
 # Rekord Ripper
 
-A Rekordbox library preparation suite for macOS and the command line — analyze
+A Rekordbox library preparation suite for macOS, Windows, and the command line — analyze
 and edit beat grids with [PhaseIt v1.0](https://github.com/Alluja-LLC/PhaseIt),
 manage Hot Cues and Memory Cues, fetch or transfer cover art, organize
 playlists, copy analysis between tracks, and upgrade streams or lossy rips to
@@ -10,11 +10,12 @@ lossless copies.
 
 ## Highlights
 
-- **Beat Grid & Cue Deck (PhaseIt v1.0):** 120 Hz Metal 3-band waveform, Pioneer
-  CDJ `CUE` behavior, physical scrub audio, metronome, `Whole Track` / `From
-  Here` grid editing, `Original / PhaseIt` A/B comparison, Quantize (`Q`), Hot
-  Cues `A–H` (`1–8`), Memory Cues, and auto-save with persistent per-track
-  Undo/Redo (`⌘Z` / `⇧⌘Z`).
+- **Beat Grid & Cue Deck (PhaseIt v1.0):** 120 Hz GPU 3-band waveform (Metal on
+  macOS, Direct3D 11 on Windows), Pioneer CDJ `CUE` behavior, physical scrub
+  audio, sidechain-ducked metronome, `Whole Track` / `From Here` grid editing,
+  `Original / PhaseIt` A/B comparison, Quantize (`Q`), Beat Jump (`←`/`→` ±1
+  beat, `Shift+←`/`→` ±8 beats), Hot Cues `A–H` (`1–8`), Memory Cues, and
+  auto-save with persistent per-track Undo/Redo (`⌘Z`/`⇧⌘Z` or `Ctrl+Z`/`Ctrl+Shift+Z`).
 - **Cover Art:** Search Bandcamp, SoundCloud, or local files with visual review,
   or copy/paste and transfer cover art between tracks (updates Rekordbox's cache
   and embeds into FLAC/MP3/M4A/AIFF).
@@ -39,6 +40,17 @@ Download the latest signed and notarized release from
 ```bash
 scripts/build-macos-app.sh
 open "target/macos/Rekord Ripper.app"
+```
+
+### Windows App
+
+Download `RekordRipper-win-x64-Setup.exe` (or `win-arm64` for Windows on ARM)
+from [GitHub Releases](https://github.com/Alluja-LLC/rekord-ripper/releases/latest)
+for automatic delta & full updates via Velopack (or grab the `-Portable.zip`
+build), or build from source on Windows 11:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-windows-app.ps1 -PackVelopack
 ```
 
 ### CLI & Terminal UI

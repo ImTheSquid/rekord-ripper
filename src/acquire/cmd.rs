@@ -101,6 +101,7 @@ pub struct FetchArgs {
     pub format_pref: Option<Vec<AudioFormat>>,
     pub overwrite: bool,
     pub lock: bool,
+    pub original_only: bool,
 }
 
 pub fn fetch(
@@ -137,6 +138,16 @@ pub fn fetch(
         None => super::format_preference(cfg)?,
     };
 
+    let fetch_budget = if item.backend == BackendId::Soulseek {
+        if cfg.soulseek.fetch_timeout_secs == 0 {
+            Duration::from_secs(365 * 86400)
+        } else {
+            Duration::from_secs(cfg.soulseek.fetch_timeout_secs)
+        }
+    } else {
+        Duration::from_secs(1800)
+    };
+
     println!("fetching {item} ...");
     let files = backend.fetch(
         &item,
@@ -145,7 +156,8 @@ pub fn fetch(
             format_pref,
             retention: Retention::Keep,
             overwrite: args.overwrite,
-            deadline: Instant::now() + Duration::from_secs(1800),
+            deadline: Instant::now() + fetch_budget,
+            original_only: args.original_only,
         },
     )?;
 
@@ -552,10 +564,11 @@ fn build_query(
     if let Some(id) = track_id {
         let db = db.ok_or_else(|| anyhow!("--track-id needs the rekordbox database"))?;
         let t = analysis::load_track(db, id)?;
-        let title = t
+        let raw_title = t
             .title
-            .clone()
+            .as_deref()
             .ok_or_else(|| anyhow!("track {id} has no title to search for"))?;
+        let title = crate::library::combine_title_and_mix(raw_title, t.subtitle.as_deref());
         return Ok(SearchQuery {
             title,
             artist: t.artist.clone(),

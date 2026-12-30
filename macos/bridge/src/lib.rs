@@ -153,6 +153,7 @@ mod ffi {
         fn reload_queue(&mut self);
         fn queue_entries(&self) -> Vec<QueueEntryView>;
         fn start_import(&mut self);
+        fn import_local_files(&mut self, paths_json: &str, playlist_id: &str);
         fn start_apply(&mut self);
         fn retry_entry(&mut self, id: i64);
         fn forget_entry(&mut self, id: i64);
@@ -180,6 +181,7 @@ mod ffi {
         // The new playlist's id, or empty when refused. An empty `parent` is
         // the top level.
         fn create_playlist(&mut self, name: &str, parent: &str) -> String;
+        fn rename_playlist(&mut self, playlist: &str, name: &str) -> bool;
         fn delete_playlist(&mut self, playlist: &str) -> bool;
         // Empty `parent` = top level; empty `before` = end of parent.
         fn move_playlist(&mut self, playlist: &str, parent: &str, before: &str) -> bool;
@@ -208,6 +210,7 @@ mod ffi {
         // What a transfer or force-apply confirmation would write, per track.
         fn plan_reviews(&self, kind: u8) -> Vec<PlanReviewView>;
         fn accept(&mut self, kind: u8) -> bool;
+        fn accept_analyze_without_lock(&mut self) -> bool;
         fn cancel(&mut self, kind: u8);
 
         // The new entry's id, or -1.
@@ -1004,6 +1007,16 @@ impl CoreSession {
         self.0.start_import();
     }
 
+    fn import_local_files(&mut self, paths_json: &str, playlist_id: &str) {
+        let paths: Vec<std::path::PathBuf> = serde_json::from_str::<Vec<String>>(paths_json)
+            .unwrap_or_default()
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        let pid = (!playlist_id.is_empty()).then(|| playlist_id.to_string());
+        self.0.import_local_files(paths, pid);
+    }
+
     fn start_apply(&mut self) {
         self.0.start_apply();
     }
@@ -1103,6 +1116,10 @@ impl CoreSession {
         self.0
             .create_playlist(name, non_empty(parent).map(str::to_string))
             .unwrap_or_default()
+    }
+
+    fn rename_playlist(&mut self, playlist: &str, name: &str) -> bool {
+        self.0.rename_playlist(playlist, name)
     }
 
     fn delete_playlist(&mut self, playlist: &str) -> bool {
@@ -1256,6 +1273,10 @@ impl CoreSession {
 
     fn accept(&mut self, kind: u8) -> bool {
         confirm_kind(kind).is_some_and(|k| self.0.accept(k))
+    }
+
+    fn accept_analyze_without_lock(&mut self) -> bool {
+        self.0.accept_analyze_without_lock()
     }
 
     fn cancel(&mut self, kind: u8) {

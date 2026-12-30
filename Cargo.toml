@@ -1,6 +1,6 @@
 [package]
 name = "rekord-ripper"
-version = "2.6.3"
+version = "3.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Jack Hogan <jackhogan11@gmail.com>"]
@@ -62,5 +62,13 @@ uuid = { version = "1", features = ["v4", "v5"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["coreml"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [workspace]
-members = ["macos/bridge", "macos/discovery"]
+members = ["macos/bridge", "crates/discovery"]

@@ -220,7 +220,7 @@ mod tests {
         let found: Vec<String> = files_under(std::slice::from_ref(&dir))
             .unwrap()
             .into_iter()
-            .map(|t| t.label)
+            .map(|t| t.label.replace('\\', "/"))
             .collect();
         assert_eq!(found, ["a/b/one.flac", "a/two.MP3"]);
         let _ = std::fs::remove_dir_all(&dir);

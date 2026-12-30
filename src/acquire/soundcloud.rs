@@ -415,18 +415,22 @@ fn parse_search(json: &str, limit: usize) -> Result<Vec<Offer>> {
 /// Available formats for one track, from a full (non-flat) extraction.
 ///
 /// yt-dlp exposes an artist-enabled original as a format whose id is `download`;
-/// everything else is a transcode.
-fn parse_formats(json: &str) -> Result<Vec<AudioFormat>> {
+/// everything else is a transcode. Also returns whether the track advertises an
+/// artist-enabled original download (even if auth was absent when probing).
+fn parse_formats(json: &str) -> Result<(Vec<AudioFormat>, bool)> {
     let v: serde_json::Value = serde_json::from_str(json.trim()).map_err(|e| {
         BackendError::parse(BackendId::SoundCloud, "yt-dlp format json", e.to_string())
     })?;
     let formats = v["formats"].as_array().cloned().unwrap_or_default();
 
     let mut out = Vec::new();
+    let mut has_original = v["downloadable"].as_bool() == Some(true)
+        && v["has_downloads_left"].as_bool() != Some(false);
     for f in &formats {
         let id = f["format_id"].as_str().unwrap_or_default();
         let ext = f["ext"].as_str().unwrap_or_default();
         if id == "download" {
+            has_original = true;
             // The artist enabled the original file, so the extension is the truth.
             if let Ok(fmt) = ext.parse::<AudioFormat>() {
                 out.push(fmt);
@@ -448,7 +452,7 @@ fn parse_formats(json: &str) -> Result<Vec<AudioFormat>> {
         // still streamable at SoundCloud's baseline.
         out.push(STREAM_FORMAT);
     }
-    Ok(out)
+    Ok((out, has_original))
 }
 
 /// The numeric track id from an item ref or a rekordbox streaming URI.
@@ -552,9 +556,11 @@ impl super::AcquisitionBackend for SoundCloud {
             };
             match self.run_json(&["--dump-single-json", &api_url(&id)]) {
                 Ok((json, stderr)) => match parse_formats(&json) {
-                    Ok(formats) => {
+                    Ok((formats, has_original)) => {
                         offer.formats = Some(formats);
-                        if missed_original(&stderr) {
+                        let missed = missed_original(&stderr);
+                        offer.artist_original = has_original || missed;
+                        if missed {
                             // The row is not wrong, but it is short a format we
                             // could have had — say so rather than let the user
                             // conclude MP3 is all there is.
@@ -584,6 +590,15 @@ impl super::AcquisitionBackend for SoundCloud {
     }
 
     fn fetch(&self, item: &ItemRef, opts: &FetchOpts) -> Result<Vec<AcquiredFile>> {
+        if opts.original_only && self.cookies == Cookies::None {
+            return Err(BackendError::NoCredentials {
+                backend: BackendId::SoundCloud,
+                how_to_fix: "artist-enabled SoundCloud originals require signed-in SoundCloud \
+                             cookies — set cookies_from_browser or cookies_file in Settings, or \
+                             open the track page in your browser to download manually"
+                    .into(),
+            });
+        }
         let target = fetch_target(item).ok_or_else(|| BackendError::NotFound {
             backend: BackendId::SoundCloud,
             item: item.key.clone(),
@@ -599,6 +614,11 @@ impl super::AcquisitionBackend for SoundCloud {
         // yt-dlp names and sanitises the file, so it lands in rekordbox with a
         // readable name instead of a bare track id.
         let out_template = staging.0.join("%(uploader)s - %(title)s.%(ext)s");
+        let format_selector = if opts.original_only {
+            "download"
+        } else {
+            "download/bestaudio/best"
+        };
         let mut args: Vec<String> = vec![
             "--no-playlist".into(),
             "--no-progress".into(),
@@ -613,10 +633,10 @@ impl super::AcquisitionBackend for SoundCloud {
             "fragment:exp=1:20".into(),
             "--retry-sleep".into(),
             "http:exp=1:60".into(),
-            // Prefer an artist-enabled original over any transcode; that is the
-            // only case where a soundcloud rip beats what you already have.
+            // Prefer an artist-enabled original over any transcode; when
+            // `original_only` is set, refuse to fall back to a lossy stream rip.
             "-f".into(),
-            "download/bestaudio/best".into(),
+            format_selector.into(),
             // Metadata on stdout after the download, so tagging the acquired file
             // costs no extra request.
             "--print-json".into(),
@@ -639,6 +659,16 @@ impl super::AcquisitionBackend for SoundCloud {
             }
         })?;
         if !out.status.success() {
+            if opts.original_only {
+                self.audit_cookies(&out.stderr)?;
+                let whole = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+                if whole.contains("requested format is not available") {
+                    return Err(BackendError::Unsupported {
+                        backend: BackendId::SoundCloud,
+                        op: "artist-enabled original download is not available (check SoundCloud cookies or open the page in your browser)",
+                    });
+                }
+            }
             return Err(classify_ytdlp_failure(&self.yt_dlp, &out.stderr));
         }
         self.audit_cookies(&out.stderr)?;
@@ -928,7 +958,8 @@ mod tests {
           {"format_id":"hls_mp3_0_0","ext":"mp3","abr":128.0},
           {"format_id":"http_mp3_0_0","ext":"mp3","abr":128.0},
           {"format_id":"hls_opus_0_0","ext":"opus","abr":64.0}]}"#;
-        let f = parse_formats(json).unwrap();
+        let (f, orig) = parse_formats(json).unwrap();
+        assert!(!orig);
         assert!(f.contains(&AudioFormat::Mp3(Some(128))));
         assert!(
             !f.iter().any(|x| x.is_lossless()),
@@ -942,9 +973,47 @@ mod tests {
         let json = r#"{"formats":[
           {"format_id":"hls_mp3_0_0","ext":"mp3","abr":128.0},
           {"format_id":"download","ext":"flac"}]}"#;
-        let f = parse_formats(json).unwrap();
+        let (f, orig) = parse_formats(json).unwrap();
+        assert!(orig);
         assert!(f.contains(&AudioFormat::Flac));
         assert!(f.iter().any(|x| x.is_lossless()));
+
+        // Even without cookies (where yt-dlp omits the `download` format),
+        // SoundCloud's public `downloadable` flag still identifies an artist-enabled original.
+        let (f2, orig2) = parse_formats(
+            r#"{"downloadable":true,"has_downloads_left":true,"formats":[{"format_id":"hls_mp3_0_0","ext":"mp3","abr":128.0}]}"#,
+        )
+        .unwrap();
+        assert!(orig2);
+        assert!(!f2.iter().any(|x| x.is_lossless()));
+
+        let (_, exhausted) = parse_formats(
+            r#"{"downloadable":true,"has_downloads_left":false,"formats":[]}"#,
+        )
+        .unwrap();
+        assert!(!exhausted);
+    }
+
+    #[test]
+    fn original_only_fetch_refuses_anonymous_session_instead_of_ripping_stream() {
+        let sc = SoundCloud::new("yt-dlp", Cookies::None, vec![], Duration::from_secs(5));
+        let err = sc
+            .fetch(
+                &ItemRef::new(BackendId::SoundCloud, "url/https://soundcloud.com/a/b"),
+                &FetchOpts {
+                    dest_dir: std::env::temp_dir(),
+                    format_pref: vec![AudioFormat::Flac],
+                    retention: Retention::Keep,
+                    overwrite: false,
+                    deadline: Instant::now() + Duration::from_secs(5),
+                    original_only: true,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, BackendError::NoCredentials { .. }),
+            "expected NoCredentials, got {err:?}"
+        );
     }
 
     #[test]
@@ -952,9 +1021,12 @@ mod tests {
         // Better to report soundcloud's floor than to claim we know nothing.
         assert_eq!(
             parse_formats(r#"{"formats":[]}"#).unwrap(),
-            vec![STREAM_FORMAT]
+            (vec![STREAM_FORMAT], false)
         );
-        assert_eq!(parse_formats(r#"{}"#).unwrap(), vec![STREAM_FORMAT]);
+        assert_eq!(
+            parse_formats(r#"{}"#).unwrap(),
+            (vec![STREAM_FORMAT], false)
+        );
     }
 
     #[test]
@@ -1249,10 +1321,16 @@ mod tests {
     #[test]
     fn a_cookie_jar_path_expands_a_leading_tilde() {
         // Every other path in the config does, and yt-dlp is not a shell.
-        let home = std::env::var("HOME").unwrap();
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap();
+        let expected = std::path::PathBuf::from(home)
+            .join("sc_cookies.txt")
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(
             Cookies::from_config("", "~/sc_cookies.txt"),
-            Cookies::File(format!("{home}/sc_cookies.txt"))
+            Cookies::File(expected)
         );
     }
 

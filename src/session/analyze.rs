@@ -37,6 +37,7 @@ pub enum AnalyzeState {
 }
 
 /// Completed PhaseIt batch awaiting confirmation in `ReviewSheet`.
+#[derive(Clone)]
 pub struct AnalyzeBatch {
     pub plans: Vec<TrackAnalysisPlan>,
     pub failures: Vec<(String, String)>,
@@ -500,15 +501,25 @@ impl Session {
         self.status.act(NoticeAction::Review(ConfirmKind::Analyze));
     }
 
-    pub(super) fn apply_analyze_batch(&mut self) -> bool {
+    pub(super) fn apply_analyze_batch_with_lock(&mut self, lock_override: Option<bool>) -> bool {
         if !self.preflight() {
             return false;
         }
-        let Some(Batch::Analyze(batch)) = self.confirmations.take(ConfirmKind::Analyze) else {
+        let Some(Batch::Analyze(mut batch)) = self.confirmations.take(ConfirmKind::Analyze) else {
             return false;
         };
+        let original_batch = batch.clone();
+        if let Some(lock) = lock_override {
+            batch.lock = lock;
+            for p in &mut batch.plans {
+                p.new_analysed = p.old_analysed | 0x01;
+                if lock {
+                    p.new_analysed |= 0x80;
+                }
+            }
+        }
         if let Err(e) = self.ensure_session_backup() {
-            self.confirmations.open(Batch::Analyze(batch));
+            self.confirmations.open(Batch::Analyze(original_batch));
             self.status.err(format!("master.db backup failed: {e}"));
             return false;
         }
@@ -530,7 +541,7 @@ impl Session {
             }
             Err(e) => {
                 // Re-open confirmation so the user can retry after fixing the issue.
-                self.confirmations.open(Batch::Analyze(batch));
+                self.confirmations.open(Batch::Analyze(original_batch));
                 self.status.err(format!("Failed to write beat grids: {e}"));
                 false
             }
@@ -638,22 +649,5 @@ fn resolve_audio_on_disk(
     org_folder_path: Option<&str>,
     cloud_root: Option<&Path>,
 ) -> Option<PathBuf> {
-    for p in [folder_path, org_folder_path].into_iter().flatten() {
-        if (p.starts_with('/') || p.contains(":\\") || p.contains(":/")) && Path::new(p).exists() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    if let Some(root) = cloud_root {
-        for p in [folder_path, org_folder_path].into_iter().flatten() {
-            let rel = p.trim_start_matches('/');
-            if rel.is_empty() {
-                continue;
-            }
-            let joined = root.join(rel);
-            if joined.exists() {
-                return Some(joined);
-            }
-        }
-    }
-    None
+    paths::resolve_audio_path(folder_path, org_folder_path, cloud_root)
 }

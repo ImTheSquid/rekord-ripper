@@ -446,6 +446,10 @@ pub struct Offer {
     /// Per-offer enrichment failure, so a partial row is visibly partial rather
     /// than quietly wrong.
     pub enrich_error: Option<String>,
+    /// True when the artist enabled a free original download on SoundCloud
+    /// (as opposed to a lossy stream transcode).
+    #[serde(default)]
+    pub artist_original: bool,
 }
 
 impl Offer {
@@ -470,6 +474,7 @@ impl Offer {
             formats: None,
             ownership: Ownership::Unknown,
             enrich_error: None,
+            artist_original: false,
         }
     }
 
@@ -582,6 +587,9 @@ pub struct FetchOpts {
     pub retention: Retention,
     pub overwrite: bool,
     pub deadline: std::time::Instant,
+    /// SoundCloud only: require the artist-enabled original (`-f download`)
+    /// and never fall back to a lossy stream rip.
+    pub original_only: bool,
 }
 
 #[derive(Debug, Clone)]

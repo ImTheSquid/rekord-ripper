@@ -25,6 +25,31 @@ pub(crate) fn check(origin: Origin, folder_path: Option<&str>) -> Option<bool> {
     }
 }
 
+/// Presence check that also resolves Cloud Library Sync rows against the
+/// configured cloud sync root (and `OrgFolderPath`) when available.
+pub(crate) fn check_with_cloud(
+    origin: Origin,
+    folder_path: Option<&str>,
+    org_folder_path: Option<&str>,
+    cloud_root: Option<&Path>,
+) -> Option<bool> {
+    match origin {
+        Origin::Local => Some(Path::new(folder_path?).exists()),
+        Origin::Cloud => {
+            if let Some(resolved) =
+                crate::paths::resolve_audio_path(folder_path, org_folder_path, cloud_root)
+            {
+                Some(!online_only(&resolved))
+            } else if cloud_root.is_some() {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Origin::Stream => None,
+    }
+}
+
 /// True for a cloud-provider placeholder whose bytes are not on this machine.
 /// Reading one makes Dropbox download it, so scans leave it alone.
 pub(crate) fn online_only(path: &Path) -> bool {
@@ -72,6 +97,23 @@ mod tests {
         assert_eq!(
             check(Origin::Local, Some("C:/users/someone/Music/a.mp3")),
             Some(false)
+        );
+    }
+
+    #[test]
+    fn cloud_row_resolves_against_sync_root() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            check_with_cloud(Origin::Cloud, Some("/src/presence.rs"), None, Some(root)),
+            Some(true)
+        );
+        assert_eq!(
+            check_with_cloud(Origin::Cloud, Some("/nope/missing.flac"), None, Some(root)),
+            Some(false)
+        );
+        assert_eq!(
+            check_with_cloud(Origin::Cloud, Some("/nope/missing.flac"), None, None),
+            None
         );
     }
 }

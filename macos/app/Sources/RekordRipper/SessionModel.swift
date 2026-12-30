@@ -48,7 +48,7 @@ final class SessionModel {
         didSet {
             if scope != oldValue {
                 applyCachedVisible()
-                kick()
+                scheduleFastFilter()
             }
         }
     }
@@ -56,10 +56,11 @@ final class SessionModel {
         didSet {
             if query != oldValue {
                 applyCachedVisible()
-                kick()
+                scheduleFastFilter()
             }
         }
     }
+    @ObservationIgnored private var filterTask: Task<Void, Never>?
     private var defaultFilters: [String: String] = [:]
     private var savedSorts: [String: [SavedSort]] = [:]
     private var librarySelection = Set<Track.ID>()
@@ -304,6 +305,40 @@ final class SessionModel {
         sleeper?.cancel()
     }
 
+    /// Runs only the lightweight visibility filter on the core actor so typing
+    /// in the search box updates immediately without a full `poll()`.
+    private func scheduleFastFilter() {
+        filterTask?.cancel()
+        guard scope != .discovery, let core else {
+            kick()
+            return
+        }
+        let targetScope = scope
+        let targetQuery = query
+        let targetFilter = defaultFilter
+        let key = VisibleCacheKey(scope: targetScope, query: targetQuery, filter: targetFilter)
+        if visibleCache[key] != nil {
+            return
+        }
+        filterTask = Task { [weak self] in
+            let v = await core.filterVisible(
+                scope: targetScope,
+                query: targetQuery,
+                defaultFilter: targetFilter
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.visibleCache[key] = v
+            if self.scope == targetScope && self.query == targetQuery && self.defaultFilter == targetFilter {
+                if v != self.visibleIndices || self.lastAppliedVisibleKey != key {
+                    self.visibleIndices = v
+                    self.libraryTracks = v.compactMap { $0 < self.tracks.count ? self.tracks[$0] : nil }
+                    self.lastAppliedVisibleKey = key
+                    self.visibleRevision &+= 1
+                }
+            }
+        }
+    }
+
     private var request: PollRequest {
         PollRequest(
             scope: scope,
@@ -316,7 +351,8 @@ final class SessionModel {
 
     private func apply(_ s: Snapshot) {
         let currentKey = VisibleCacheKey(scope: scope, query: query, filter: defaultFilter)
-        let sameVisibleList = scope != .discovery && lastAppliedVisibleKey == currentKey
+        let willChangeList = s.visible != nil || s.tracks != nil
+        let sameVisibleList = willChangeList && scope != .discovery && lastAppliedVisibleKey == currentKey
         let previousDisplayed = sameVisibleList ? displayedTrackIDs : []
         let previousSelection = librarySelection
         var libraryListUpdated = false
@@ -1107,6 +1143,56 @@ final class SessionModel {
         }
     }
 
+    /// Jump playhead backward or forward by `delta` beats (e.g. -1, +1, -8, +8).
+    /// Snaps to exact beat markers when paused with Quantize enabled; preserves
+    /// fractional groove phase while playing.
+    func jumpBeats(_ delta: Int) {
+        guard !deck.audioPath.isEmpty, delta != 0 else { return }
+        let curSec = audioDeck.interpolatedPlayheadSec()
+        let maxSec = max(audioDeck.durationSec, 0)
+        let beats = activeDeckBeats
+        let targetSec: Double
+        if beats.count < 2 {
+            let trackBpm = track(deck.trackId)?.bpm.map { Double($0) / 100.0 }
+            let bpm = (trackBpm != nil && trackBpm! >= 30.0 && trackBpm! <= 300.0) ? trackBpm! : 120.0
+            targetSec = max(0, min(maxSec, curSec + Double(delta) * (60.0 / bpm)))
+        } else {
+            let n = beats.count
+            let firstPeriod = max(0.1, beats[1].timeSec - beats[0].timeSec)
+            let lastPeriod = max(0.1, beats[n - 1].timeSec - beats[n - 2].timeSec)
+            let curPos: Double
+            if curSec <= beats[0].timeSec {
+                curPos = (curSec - beats[0].timeSec) / firstPeriod
+            } else if curSec >= beats[n - 1].timeSec {
+                curPos = Double(n - 1) + (curSec - beats[n - 1].timeSec) / lastPeriod
+            } else {
+                var lo = 0
+                var hi = n
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if beats[mid].timeSec <= curSec { lo = mid + 1 } else { hi = mid }
+                }
+                let i = min(max(0, lo - 1), n - 2)
+                let span = max(0.05, beats[i + 1].timeSec - beats[i].timeSec)
+                curPos = Double(i) + (curSec - beats[i].timeSec) / span
+            }
+            let snap = !audioDeck.isPlaying && deckQuantize
+            let targetPos = (snap ? curPos.rounded() : curPos) + Double(delta)
+            let raw: Double
+            if targetPos <= 0 {
+                raw = beats[0].timeSec + targetPos * firstPeriod
+            } else if targetPos >= Double(n - 1) {
+                raw = beats[n - 1].timeSec + (targetPos - Double(n - 1)) * lastPeriod
+            } else {
+                let i = min(max(0, Int(floor(targetPos))), n - 2)
+                let frac = targetPos - Double(i)
+                raw = beats[i].timeSec + frac * (beats[i + 1].timeSec - beats[i].timeSec)
+            }
+            targetSec = max(0, min(maxSec, raw))
+        }
+        audioDeck.seek(to: targetSec)
+    }
+
     func jumpToCueInDeck(trackId: Track.ID, sec: Double, play: Bool = false) {
         if !deckShown || deck.trackId != trackId {
             deckPositions[trackId] = (playhead: sec, cue: sec)
@@ -1531,6 +1617,16 @@ final class SessionModel {
         send { $0.start_import() }
     }
 
+    func importLocalFiles(_ urls: [URL], into playlistID: String? = nil) {
+        let paths = urls.filter(\.isFileURL).map(\.path)
+        guard !paths.isEmpty,
+              let data = try? JSONEncoder().encode(paths),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let targetPlaylist = playlistID ?? editablePlaylist?.id ?? ""
+        ask(.importRows)
+        send { $0.import_local_files(json, targetPlaylist) }
+    }
+
     func checkDownloads() {
         send { $0.start_apply() }
     }
@@ -1583,6 +1679,11 @@ final class SessionModel {
         send { _ = $0.accept(code) }
     }
 
+    func acceptAnalyzeWithoutLock() {
+        deckHistory = deckHistory.filter { $0.value.hasPendingSave }
+        send { _ = $0.accept_analyze_without_lock() }
+    }
+
     func cancel(_ kind: Confirmation.Kind) {
         if presented == kind { presented = nil }
         let code = kind.rawValue
@@ -1604,6 +1705,11 @@ final class SessionModel {
         Task {
             let refused = await core.run { $0.set_setting(key, value).toString() }
             settingError = refused.isEmpty ? nil : (key, refused)
+            if refused.isEmpty
+                && (key.hasPrefix("soulseek.") || key.hasPrefix("bandcamp.") || key.hasPrefix("soundcloud."))
+                && discovery.state?.configured == true {
+                discovery.send("refresh_all_offers", [:])
+            }
             kick()
         }
     }
@@ -1614,6 +1720,9 @@ final class SessionModel {
         Task {
             let refused = await core.run { $0.set_credential(key, value).toString() }
             settingError = refused.isEmpty ? nil : (key, refused)
+            if refused.isEmpty && discovery.state?.configured == true {
+                discovery.send("refresh_all_offers", [:])
+            }
             kick()
         }
     }
@@ -1655,16 +1764,22 @@ final class SessionModel {
     }
 
     /// Tracks dropped on a sidebar playlist. Dragging one row of a selection
-    /// adds the whole selection, as Finder does.
+    /// adds the whole selection, as Finder does. Dropping audio files imports
+    /// them directly into the library and adds them to the playlist.
     func dropOnPlaylist(_ items: [TrackDrop], _ playlist: String) -> Bool {
         let dropped = items.compactMap { if case let .track(id) = $0 { id } else { nil } }
-        guard !dropped.isEmpty else {
-            say("Only library tracks can be added to a playlist.", .warn)
-            return false
+        if !dropped.isEmpty {
+            let ids = dropped.count == 1 && selection.contains(dropped[0]) ? selection : Set(dropped)
+            addToPlaylist(playlist, ids)
+            return true
         }
-        let ids = dropped.count == 1 && selection.contains(dropped[0]) ? selection : Set(dropped)
-        addToPlaylist(playlist, ids)
-        return true
+        let files = items.compactMap { if case let .file(url) = $0 { url } else { nil } }
+        if !files.isEmpty {
+            importLocalFiles(files, into: playlist)
+            return true
+        }
+        say("Only library tracks or local audio files can be added to a playlist.", .warn)
+        return false
     }
 
     func removeFromPlaylist(_ ids: Set<Track.ID>) {
@@ -1716,6 +1831,11 @@ final class SessionModel {
         if scope == .playlist(node.id) { scope = .library }
         let id = node.id
         send { _ = $0.delete_playlist(id) }
+    }
+
+    func renamePlaylist(_ node: PlaylistNode, to name: String) {
+        let id = node.id
+        send { _ = $0.rename_playlist(id, name) }
     }
 
     func movePlaylist(_ id: String, parent: String?, before: String?) {

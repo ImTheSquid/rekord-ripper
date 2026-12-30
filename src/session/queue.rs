@@ -215,7 +215,14 @@ impl QueueState {
 pub struct ImportBatch {
     pub rows: Vec<crate::import::NewContent>,
     /// The entries those rows belong to, in the same order.
+    /// Empty for standalone local file imports.
     pub entry_ids: Vec<i64>,
+    /// Optional playlist to also add the newly imported tracks into.
+    pub playlist_id: Option<String>,
+    /// Human-readable name of `playlist_id`, if any.
+    pub playlist_name: Option<String>,
+    /// Files skipped or rejected during planning (`(filename, reason)`).
+    pub skipped: Vec<(String, String)>,
 }
 
 /// The one entry behind `ConfirmKind::ForceApply`.
@@ -289,6 +296,9 @@ impl Session {
     /// takes real time, and spending it only to refuse with "edit your config
     /// file" is not an instruction anyone can act on from inside an app.
     pub fn start_import(&mut self) {
+        if !self.queue.any_in_flight() {
+            self.reload_queue();
+        }
         self.import(true);
     }
 
@@ -306,12 +316,21 @@ impl Session {
             return;
         }
 
-        // Which entries still need a row. Cheap DB lookups, so they stay here.
-        let needing: Vec<(i64, std::path::PathBuf)> = self
+        let awaiting: Vec<&Entry> = self
             .queue
             .entries
             .iter()
             .filter(|e| e.state == crate::pending::State::AwaitingImport)
+            .collect();
+
+        if awaiting.is_empty() {
+            self.status.info("No queued downloads awaiting import.");
+            return;
+        }
+
+        // Which entries still need a row. Cheap DB lookups, so they stay here.
+        let needing: Vec<(i64, std::path::PathBuf)> = awaiting
+            .iter()
             .filter(|e| declined || !matches!(self.queue.work_for(e.id), Some(EntryWork::Declined)))
             .filter(|e| {
                 crate::pending::find_imported_row(&self.db, &e.acquired_path)
@@ -323,8 +342,9 @@ impl Session {
             .collect();
 
         if needing.is_empty() {
-            self.status
-                .info("All queued downloads already have rekordbox rows.");
+            self.status.info(
+                "All queued downloads already have rekordbox rows — run Check Downloads.",
+            );
             return;
         }
 
@@ -424,8 +444,93 @@ impl Session {
         // yet, so each plan asked the database and none saw the others.
         crate::import::dedupe_lookups(&mut rows);
 
-        self.confirmations
-            .open(Batch::ImportRows(ImportBatch { rows, entry_ids }));
+        self.confirmations.open(Batch::ImportRows(ImportBatch {
+            rows,
+            entry_ids,
+            playlist_id: None,
+            playlist_name: None,
+            skipped: Vec::new(),
+        }));
+    }
+
+    /// Probe standalone local audio file(s) and open the import confirmation to
+    /// add them directly to `master.db` (and optionally to `playlist_id`).
+    pub fn import_local_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        playlist_id: Option<String>,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        let files: Vec<std::path::PathBuf> = paths
+            .into_iter()
+            .filter(|p| seen.insert(p.clone()))
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let count = files.len();
+        let job = worker::Job::ProbeFiles {
+            paths: files,
+            playlist_id,
+        };
+        if self.worker.as_mut().is_some_and(|w| w.submit(job)) {
+            self.status.info(format!("Reading {count} file(s)…"));
+        } else {
+            self.status.err("Worker is not running.");
+        }
+    }
+
+    /// Standalone local audio files finished probing: plan rows and ask for confirmation.
+    pub(super) fn on_files_probed(&mut self, payload: worker::FilesProbedPayload) {
+        let mut rows = Vec::new();
+        let mut skipped = Vec::new();
+        for (path, result) in payload.results {
+            let label = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let planned = result.and_then(|info| {
+                crate::import::plan_insert(&self.db, &path, &info, None, None)
+                    .map_err(|e| format!("{e:#}"))
+            });
+            match planned {
+                Ok(new) => rows.push(new),
+                Err(why) => skipped.push((label, why)),
+            }
+        }
+        if rows.is_empty() {
+            if let Some((name, why)) = skipped.first() {
+                if skipped.len() == 1 {
+                    self.status.err(format!("Cannot import {name}: {why}"));
+                } else {
+                    self.status.err(format!(
+                        "Cannot import {} file(s): {name}: {why}",
+                        skipped.len()
+                    ));
+                }
+            } else {
+                self.status.warn("No files could be imported.");
+            }
+            return;
+        }
+        crate::import::dedupe_lookups(&mut rows);
+        let playlist_name = payload.playlist_id.as_deref().and_then(|pid| {
+            self.db
+                .conn
+                .query_row(
+                    "SELECT Name FROM djmdPlaylist WHERE ID = ?1 LIMIT 1",
+                    [pid],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+        });
+        self.confirmations.open(Batch::ImportRows(ImportBatch {
+            rows,
+            entry_ids: Vec::new(),
+            playlist_id: payload.playlist_id,
+            playlist_name,
+            skipped,
+        }));
     }
 
     /// The import confirmation was cancelled: its entries stop asking.
@@ -457,24 +562,61 @@ impl Session {
         // One insert owns its transaction, so a failure part-way leaves the
         // earlier rows committed. The backup is the undo; carry on rather than
         // stranding the rest of the batch.
-        let (mut done, mut failed) = (0usize, Vec::new());
-        for (new, entry_id) in batch.rows.iter().zip(&batch.entry_ids) {
+        let is_standalone = batch.entry_ids.is_empty();
+        let (mut done, mut failed, mut inserted_ids) = (0usize, Vec::new(), Vec::new());
+        for (i, new) in batch.rows.iter().enumerate() {
+            let entry_id = batch.entry_ids.get(i).copied();
             match crate::import::insert(&mut self.db, new) {
                 Ok(mut note) => {
                     note.backup = Some(backup.to_string_lossy().into_owned());
                     let _ = note.write_beside(&backup);
-                    self.queue.clear_work(*entry_id);
+                    if let Some(eid) = entry_id {
+                        self.queue.clear_work(eid);
+                    }
+                    inserted_ids.push(new.id.clone());
                     done += 1;
                 }
                 Err(e) => {
                     failed.push(e.to_string());
-                    self.queue
-                        .set_work(*entry_id, EntryWork::Failed(e.to_string()));
+                    if let Some(eid) = entry_id {
+                        self.queue
+                            .set_work(eid, EntryWork::Failed(e.to_string()));
+                    }
                 }
             }
         }
 
+        if is_standalone {
+            if let Err(e) = self.reload_rows() {
+                self.status
+                    .warn(format!("Imported {done} track(s), but library reload failed: {e:#}"));
+                return true;
+            }
+            let added_to_playlist = if let Some(pid) = batch.playlist_id.as_deref()
+                && !inserted_ids.is_empty()
+            {
+                self.add_to_playlist(pid, inserted_ids, None)
+            } else {
+                false
+            };
+            let total = batch.rows.len();
+            if let Some(first) = failed.first() {
+                self.unresolved_errors = true;
+                self.status
+                    .err(format!("Imported {done}/{total}. Failed → {first}"));
+            } else if added_to_playlist {
+                let pl = batch.playlist_name.as_deref().unwrap_or("playlist");
+                self.status
+                    .ok(format!("Imported {done} track(s) and added to \"{pl}\"."));
+            } else {
+                self.status
+                    .ok(format!("Imported {done} track(s) into library."));
+            }
+            return true;
+        }
+
         self.reload_queue();
+        let _ = self.reload_rows();
         let total = batch.rows.len();
         if let Some(first) = failed.first() {
             self.unresolved_errors = true;

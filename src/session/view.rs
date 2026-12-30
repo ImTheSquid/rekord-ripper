@@ -148,19 +148,36 @@ impl Session {
             }
             ConfirmKind::ImportRows => {
                 let batch = self.confirmations.import_rows()?;
+                if let Some(pl) = &batch.playlist_name {
+                    lines.push((
+                        Tone::Active,
+                        format!("Also add imported track(s) to playlist “{pl}”."),
+                    ));
+                }
                 for new in &batch.rows {
                     lines.push((Tone::Good, format!("{} — {}", new.title, new.file_name)));
                     for detail in crate::import::render(new).lines() {
                         lines.push((Tone::Muted, format!("  {detail}")));
                     }
                 }
-                (
+                if !batch.skipped.is_empty() {
+                    lines.push((Tone::Warn, "Skipped:".into()));
+                    for (name, why) in &batch.skipped {
+                        lines.push((Tone::Plain, format!("  {name}: {why}")));
+                    }
+                }
+                let heading = if let Some(pl) = &batch.playlist_name {
+                    format!(
+                        "Import {} track(s) into your collection and “{pl}”?",
+                        batch.rows.len()
+                    )
+                } else {
                     format!(
                         "Create {} new row(s) in your rekordbox collection?",
                         batch.rows.len()
-                    ),
-                    "Insert".to_string(),
-                )
+                    )
+                };
+                (heading, "Import".to_string())
             }
             ConfirmKind::ForceApply => {
                 let batch = self.confirmations.force_apply()?;

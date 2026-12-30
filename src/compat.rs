@@ -819,7 +819,8 @@ fn choose_target_path(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .ok_or_else(|| anyhow!("{} has no filename", source.display()))?;
-    let row_dir = folder_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let normalized_folder = crate::paths::rekordbox_folder_path(Path::new(folder_path));
+    let row_dir = normalized_folder.rsplit_once('/').map_or("", |(d, _)| d);
     let ext = codec.extension();
     for name in [format!("{stem}.{ext}"), format!("{stem} [{level}].{ext}")] {
         let p = dir.join(&name);
@@ -1814,7 +1815,7 @@ mod tests {
         db.conn
             .execute(
                 "INSERT INTO djmdContent (ID, FolderPath) VALUES ('9', ?1)",
-                params![dir.join("b.aiff").to_string_lossy()],
+                params![crate::paths::rekordbox_folder_path(&dir.join("b.aiff"))],
             )
             .unwrap();
         let flac_row = flac.to_string_lossy().into_owned();

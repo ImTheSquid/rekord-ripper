@@ -87,7 +87,7 @@ fn phaseit_modes() -> Vec<(String, String)> {
 #[rustfmt::skip]
 pub const FIELDS: &[Field] = &[
     field("general.download_dir", DOWNLOADS, "Download folder", Kind::Path,
-        "Default: app data incoming folder."),
+        "For automated Soulseek/SoundCloud fetches. Discovery's watched browser downloads folder is in Settings → Discovery."),
     field("general.format_preference", DOWNLOADS, "Format preference", Kind::List,
         "Tried in order."),
     field("general.max_downloads", DOWNLOADS, "Max concurrent downloads", int(1, 8), ""),
@@ -116,7 +116,8 @@ pub const FIELDS: &[Field] = &[
         "HTTP URL for remote slskd downloads. Leave empty if local."),
     field("soulseek.search_window_secs", SOULSEEK, "Wait after last response (s)", int(5, 600), ""),
     field("soulseek.search_limit", SOULSEEK, "Peers per search", int(1, 1000), ""),
-    field("soulseek.fetch_timeout_secs", SOULSEEK, "Download timeout (s)", int(60, 86400), ""),
+    field("soulseek.fetch_timeout_secs", SOULSEEK, "Download timeout (s)", int(0, 86400),
+        "0 disables download and queue timeouts (wait indefinitely in Soulseek queues)."),
     field("soulseek.clean_up_remote", SOULSEEK, "Delete from slskd after download", Kind::Bool,
         "Requires slskd remote_file_management."),
     field("soulseek.fetch_folder_image", SOULSEEK, "Fetch folder cover art", Kind::Bool,
@@ -360,6 +361,7 @@ pub fn edit_credential(text: &str, key: &str, raw: &str) -> Result<String> {
 /// A private file is readable only by its owner from the moment it exists.
 pub fn write(path: &Path, text: &str, private: bool) -> Result<()> {
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
 
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -370,18 +372,22 @@ pub fn write(path: &Path, text: &str, private: bool) -> Result<()> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(format!(".{name}.tmp"));
     let _ = std::fs::remove_file(&tmp);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(if private { 0o600 } else { 0o644 })
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(if private { 0o600 } else { 0o644 });
+    let mut file = opts
         .open(&tmp)
         .with_context(|| format!("creating {}", tmp.display()))?;
     file.write_all(text.as_bytes())
         .with_context(|| format!("writing {}", tmp.display()))?;
     drop(file);
+    #[cfg(unix)]
     if !private && let Ok(meta) = std::fs::metadata(&target) {
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
+    #[cfg(not(unix))]
+    let _ = private;
     std::fs::rename(&tmp, &target).with_context(|| format!("replacing {}", target.display()))
 }
 
@@ -549,6 +555,24 @@ mod tests {
     }
 
     #[test]
+    fn write_creates_and_replaces_existing_file() {
+        let dir = std::env::temp_dir().join(format!("rr-write-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        write(&path, "[search]\nlimit = 4\n", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[search]\nlimit = 4\n"
+        );
+        write(&path, "[search]\nlimit = 9\n", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[search]\nlimit = 9\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_private_file_is_created_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rr-creds-{}", uuid::Uuid::new_v4()));
@@ -559,6 +583,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_replaces_through_a_symlink() {
         let dir = std::env::temp_dir().join(format!("rr-settings-{}", uuid::Uuid::new_v4()));

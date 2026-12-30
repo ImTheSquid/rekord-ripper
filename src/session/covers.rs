@@ -154,16 +154,16 @@ impl Session {
             .map(|e| e.acquired_path.to_string_lossy().into_owned())
             .collect();
 
-        // Collect candidate local rows.
+        // Collect candidate local and cloud-synced audio rows.
         let pool: Vec<_> = if selected.is_empty() {
             self.rows
                 .iter()
-                .filter(|r| r.origin == Origin::Local)
+                .filter(|r| r.origin != Origin::Stream)
                 .collect()
         } else {
             self.rows
                 .iter()
-                .filter(|r| selected.contains(r.id.as_str()) && r.origin == Origin::Local)
+                .filter(|r| selected.contains(r.id.as_str()) && r.origin != Origin::Stream)
                 .collect()
         };
 
@@ -172,6 +172,7 @@ impl Session {
         let all_have_cover = !selected.is_empty() && pool.iter().all(|r| r.artwork.is_some());
         let allow_existing = include_existing || single_track || all_have_cover;
 
+        let cloud_root = crate::paths::cloud_sync_root();
         let mut specs: Vec<CoverSearchSpec> = Vec::new();
         let mut skipped_absent = 0usize;
         let mut skipped_queued = 0usize;
@@ -182,29 +183,37 @@ impl Session {
                 skipped_has_cover += 1;
                 continue;
             }
-            let folder_path: Option<String> = self
+            let paths_row: Option<(Option<String>, Option<String>)> = self
                 .db
                 .conn
                 .query_row(
-                    "SELECT FolderPath FROM djmdContent WHERE ID = ?1",
+                    "SELECT FolderPath, OrgFolderPath FROM djmdContent WHERE ID = ?1",
                     [r.id.as_str()],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .ok()
-                .flatten();
-            let Some(path) = folder_path.filter(|p| !p.is_empty()) else {
+                .ok();
+            let Some((folder_path, org_folder_path)) = paths_row else {
                 skipped_absent += 1;
                 continue;
             };
-            if !Path::new(&path).is_file() {
+            let Some(resolved) = resolve_audio_path(
+                folder_path.as_deref(),
+                org_folder_path.as_deref(),
+                cloud_root.as_deref(),
+            ) else {
+                skipped_absent += 1;
+                continue;
+            };
+            if crate::presence::online_only(&resolved) {
                 skipped_absent += 1;
                 continue;
             }
+            let path = resolved.to_string_lossy().into_owned();
             if queued_paths.contains(&path) {
                 skipped_queued += 1;
                 continue;
             }
-            let title = r.title.trim().to_string();
+            let title = r.search_title();
             if title.is_empty() && r.artwork.is_some() {
                 continue;
             }
@@ -729,22 +738,5 @@ fn resolve_audio_path(
     org_folder_path: Option<&str>,
     cloud_root: Option<&Path>,
 ) -> Option<PathBuf> {
-    for p in [folder_path, org_folder_path].into_iter().flatten() {
-        if (p.starts_with('/') || p.contains(":\\") || p.contains(":/")) && Path::new(p).is_file() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    if let Some(root) = cloud_root {
-        for p in [folder_path, org_folder_path].into_iter().flatten() {
-            let rel = p.trim_start_matches('/');
-            if rel.is_empty() {
-                continue;
-            }
-            let joined = root.join(rel);
-            if joined.is_file() {
-                return Some(joined);
-            }
-        }
-    }
-    None
+    crate::paths::resolve_audio_path(folder_path, org_folder_path, cloud_root)
 }

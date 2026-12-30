@@ -57,7 +57,8 @@ pub struct Soulseek {
     files_password: Option<(Secret, CredentialSource)>,
     search_window: Duration,
     search_limit: usize,
-    fetch_timeout: Duration,
+    /// `None` when `fetch_timeout_secs == 0` (wait indefinitely in queues).
+    fetch_timeout: Option<Duration>,
     clean_up_remote: bool,
     fetch_folder_image: bool,
     budget: Duration,
@@ -77,7 +78,8 @@ impl Soulseek {
                 cfg.search_window_secs.max(api::MIN_SEARCH_WINDOW_SECS),
             ),
             search_limit: cfg.search_limit.max(1),
-            fetch_timeout: Duration::from_secs(cfg.fetch_timeout_secs.max(1)),
+            fetch_timeout: (cfg.fetch_timeout_secs > 0)
+                .then(|| Duration::from_secs(cfg.fetch_timeout_secs)),
             clean_up_remote: cfg.clean_up_remote,
             fetch_folder_image: cfg.fetch_folder_image,
             budget,
@@ -894,7 +896,7 @@ impl Soulseek {
         );
         let budget = deadline
             .saturating_duration_since(Instant::now())
-            .max(Duration::from_secs(1));
+            .clamp(Duration::from_secs(1), Duration::from_secs(1800));
         let agent = super::http::download_agent(budget);
 
         let mut req = agent.get(&url);
@@ -1023,7 +1025,10 @@ impl super::AcquisitionBackend for Soulseek {
         }
 
         let client = self.client()?;
-        let deadline = opts.deadline.min(Instant::now() + self.fetch_timeout);
+        let deadline = match self.fetch_timeout {
+            Some(t) => opts.deadline.min(Instant::now() + t),
+            None => opts.deadline,
+        };
         let id = self.start_or_attach(&client, username, filename, size)?;
         let staging = Self::staging(&id);
         let done = Self::await_transfer(&client, &id, filename, deadline)?;
@@ -1992,6 +1997,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2052,6 +2058,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2104,6 +2111,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .expect("a 409 means attach, not fail");
@@ -2172,6 +2180,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .expect("a spent batch should be re-queued, not a dead end");
@@ -2228,6 +2237,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2266,6 +2276,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2303,6 +2314,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2333,6 +2345,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2376,6 +2389,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2414,6 +2428,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(300),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2481,6 +2496,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2535,6 +2551,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err()
@@ -2542,7 +2559,10 @@ mod server_tests {
 
         assert!(err.contains("/app/downloads"), "names slskd's dir: {err}");
         assert!(err.contains("files_url"), "names the setting: {err}");
-        assert!(err.contains("same directory"), "says what to fix: {err}");
+        assert!(
+            err.contains("directories.downloads"),
+            "says what to fix: {err}"
+        );
     }
 
     #[test]
@@ -2822,6 +2842,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2969,6 +2990,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .expect("the download itself must survive a cover failure");
@@ -3211,6 +3233,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();

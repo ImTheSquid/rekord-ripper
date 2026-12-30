@@ -171,18 +171,87 @@ fn resolve_lookup(
 
 /// True when a row already references this path, so we never create a duplicate.
 pub fn existing_row_for_path(db: &MasterDb, path: &Path) -> Result<Option<String>> {
-    let p = path.to_string_lossy().to_string();
+    Ok(existing_row_for_path_with_title(db, path)?.map(|(id, _)| id))
+}
+
+fn existing_row_for_path_with_title(
+    db: &MasterDb,
+    path: &Path,
+) -> Result<Option<(String, String)>> {
+    let p = crate::paths::rekordbox_folder_path(path);
     Ok(db
         .conn
         .query_row(
-            "SELECT ID FROM djmdContent
+            "SELECT ID, COALESCE(Title, '') FROM djmdContent
              WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
                AND (FolderPath = ?1 OR OrgFolderPath = ?1)
              LIMIT 1",
             params![p],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
+}
+
+/// Fast byte-level comparison of two equal-sized files (head, middle, and tail
+/// 64 KiB windows, or full file when <= 192 KiB). Used so uncompressed WAVs
+/// with identical `(FileSize, Length)` from exact bar-length bounces are never
+/// falsely rejected as duplicates.
+fn files_have_same_bytes(a: &Path, b: &Path) -> Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    const WINDOW: usize = 64 * 1024;
+    let mut fa = std::fs::File::open(a)?;
+    let mut fb = std::fs::File::open(b)?;
+    let len = fa.metadata()?.len();
+    if len != fb.metadata()?.len() {
+        return Ok(false);
+    }
+    if len == 0 {
+        return Ok(true);
+    }
+    let mut ba = vec![0u8; WINDOW];
+    let mut bb = vec![0u8; WINDOW];
+    let offsets: Vec<u64> = if len <= (WINDOW as u64) * 3 {
+        let mut v = Vec::new();
+        let mut off = 0u64;
+        while off < len {
+            v.push(off);
+            off += WINDOW as u64;
+        }
+        v
+    } else {
+        vec![
+            0,
+            (len / 2).saturating_sub((WINDOW / 2) as u64),
+            len.saturating_sub(WINDOW as u64),
+        ]
+    };
+    for off in offsets {
+        let n = ((len - off) as usize).min(WINDOW);
+        fa.seek(SeekFrom::Start(off))?;
+        fb.seek(SeekFrom::Start(off))?;
+        fa.read_exact(&mut ba[..n])?;
+        fb.read_exact(&mut bb[..n])?;
+        if ba[..n] != bb[..n] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn norm_ascii_alnum(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn format_existing_track(id: &str, title: &str) -> String {
+    let t = title.trim();
+    if t.is_empty() {
+        format!("track {id}")
+    } else {
+        format!("\"{t}\" (track {id})")
+    }
 }
 
 /// True when a row already holds these exact bytes under some other name.
@@ -209,6 +278,74 @@ pub fn existing_row_for_content(
         .optional()?)
 }
 
+fn existing_row_for_verified_content(
+    db: &MasterDb,
+    abs: &Path,
+    info: &AudioInfo,
+) -> Result<Option<(String, String)>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT ID, COALESCE(Title, ''), COALESCE(FolderPath, ''), COALESCE(FileNameL, '')
+         FROM djmdContent
+         WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
+           AND FileSize = ?1 AND Length = ?2",
+    )?;
+    let rows = stmt.query_map(params![info.file_size as i64, info.length_secs()], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let is_pcm = info
+        .codec
+        .as_deref()
+        .is_some_and(|c| c.starts_with("pcm_"));
+    let incoming_stem = abs
+        .file_stem()
+        .map(|s| norm_ascii_alnum(&s.to_string_lossy()))
+        .unwrap_or_default();
+    let incoming_title = info
+        .tags
+        .title
+        .as_deref()
+        .map(norm_ascii_alnum)
+        .unwrap_or_default();
+
+    for row in rows {
+        let (id, title, folder_path, file_name) = row?;
+        let candidate_path = (!folder_path.is_empty()).then(|| PathBuf::from(&folder_path));
+        if let Some(existing_path) = candidate_path.as_deref().filter(|p| p.is_file()) {
+            match files_have_same_bytes(abs, existing_path) {
+                Ok(true) => return Ok(Some((id, title))),
+                Ok(false) => continue,
+                Err(_) => {}
+            }
+        }
+        // Existing file isn't reachable on disk (e.g. offline drive or cloud sync).
+        // Uncompressed PCM (WAV/AIFF) files of identical bar count share exact
+        // (FileSize, Length) even for unrelated tracks, so require a title/stem
+        // match when bytes cannot be verified.
+        if is_pcm {
+            let ex_title = norm_ascii_alnum(&title);
+            let ex_stem = Path::new(&file_name)
+                .file_stem()
+                .map(|s| norm_ascii_alnum(&s.to_string_lossy()))
+                .unwrap_or_default();
+            let same_name = (!incoming_stem.is_empty() && incoming_stem == ex_stem)
+                || (!incoming_title.is_empty() && incoming_title == ex_title)
+                || (!incoming_stem.is_empty()
+                    && !ex_title.is_empty()
+                    && incoming_stem.contains(&ex_title));
+            if !same_name {
+                continue;
+            }
+        }
+        return Ok(Some((id, title)));
+    }
+    Ok(None)
+}
+
 /// Build the row for `path` without writing anything.
 ///
 /// Fails rather than inventing values for anything rekordbox needs: a file whose
@@ -223,16 +360,18 @@ pub fn plan_insert(
 ) -> Result<NewContent> {
     let abs =
         std::fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))?;
-    if let Some(existing) = existing_row_for_path(db, &abs)? {
+    if let Some((existing, existing_title)) = existing_row_for_path_with_title(db, &abs)? {
         bail!(
-            "{} is already in rekordbox as track {existing}",
-            abs.display()
+            "{} is already in rekordbox as {}",
+            abs.display(),
+            format_existing_track(&existing, &existing_title)
         );
     }
-    if let Some(existing) = existing_row_for_content(db, info.file_size, info.length_secs())? {
+    if let Some((existing, existing_title)) = existing_row_for_verified_content(db, &abs, info)? {
         bail!(
-            "{} has the same bytes as track {existing}, already in rekordbox",
-            abs.display()
+            "{} has the same bytes as {}, already in rekordbox",
+            abs.display(),
+            format_existing_track(&existing, &existing_title)
         );
     }
 
@@ -286,7 +425,7 @@ pub fn plan_insert(
     Ok(NewContent {
         id: fresh_content_id(db)?,
         uuid: uuid::Uuid::new_v4().to_string(),
-        folder_path: abs.to_string_lossy().into_owned(),
+        folder_path: crate::paths::rekordbox_folder_path(&abs),
         file_name,
         title,
         artist_id,
@@ -803,7 +942,7 @@ pub fn scan_file_types(db: &MasterDb) -> Result<Vec<FileTypeFix>> {
     let mut stmt = db.conn.prepare(
         "SELECT ID, FolderPath, FileType, ServiceID FROM djmdContent
          WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
-           AND FolderPath LIKE '/%'",
+           AND (FolderPath LIKE '/%' OR FolderPath LIKE '_:/%' OR FolderPath LIKE '_:\\%')",
     )?;
     let rows: Vec<(String, String, Option<i64>, Option<i64>)> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -946,7 +1085,7 @@ pub fn scan_artwork(db: &MasterDb) -> Result<ArtworkScan> {
          FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
          WHERE (c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL)
            AND c.ServiceID = 0
-           AND c.FolderPath LIKE '/%'
+           AND (c.FolderPath LIKE '/%' OR c.FolderPath LIKE '_:/%' OR c.FolderPath LIKE '_:\\%')
            AND (c.ImagePath IS NULL OR c.ImagePath = '')",
     )?;
     type Row = (
@@ -1659,5 +1798,102 @@ mod tests {
             Some(5),
             "flac is FileType 5"
         );
+    }
+
+    #[test]
+    fn scan_artwork_includes_windows_drive_paths() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE djmdArtist (ID TEXT PRIMARY KEY, Name TEXT);
+             CREATE TABLE djmdContent (
+                 ID TEXT PRIMARY KEY,
+                 UUID TEXT,
+                 FolderPath TEXT,
+                 Title TEXT,
+                 ArtistID TEXT,
+                 Length INTEGER,
+                 FileSize INTEGER,
+                 ServiceID INTEGER,
+                 ImagePath TEXT,
+                 rb_local_deleted INTEGER
+             );
+             INSERT INTO djmdContent VALUES (
+                 '1', 'u-1', 'C:/Users/Jack/Music/Nonexistent.flac',
+                 'Track', NULL, 200, 1000, 0, NULL, 0
+             );
+             INSERT INTO djmdContent VALUES (
+                 '2', 'u-2', 'soundcloud:tracks:99',
+                 'Stream', NULL, 200, 0, 0, NULL, 0
+             );",
+        )
+        .unwrap();
+        let db = MasterDb {
+            conn,
+            app_dir: PathBuf::from("."),
+        };
+        let scan = scan_artwork(&db).unwrap();
+        // The Windows row matches the SQL filter and is counted as absent
+        // (since C:/Users/Jack/Music/Nonexistent.flac does not exist), while
+        // the SoundCloud stream row is excluded by the SQL filter.
+        assert_eq!(scan.absent, 1);
+    }
+
+    #[test]
+    fn different_wav_files_with_same_size_and_length_do_not_collide() {
+        let dir = std::env::temp_dir().join(format!("rr-wav-dedup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("Track A.wav");
+        let b = dir.join("Track B.wav");
+        let c = dir.join("Track A Copy.wav");
+        // Same exact file size (4096 bytes) and duration, different PCM bytes.
+        std::fs::write(&a, vec![0x11u8; 4096]).unwrap();
+        std::fs::write(&b, vec![0x22u8; 4096]).unwrap();
+        std::fs::write(&c, vec![0x11u8; 4096]).unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE djmdContent (
+                 ID TEXT PRIMARY KEY,
+                 Title TEXT,
+                 FolderPath TEXT,
+                 OrgFolderPath TEXT,
+                 FileNameL TEXT,
+                 Length INTEGER,
+                 FileSize INTEGER,
+                 rb_local_deleted INTEGER
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO djmdContent VALUES ('42', 'Track A', ?1, ?1, 'Track A.wav', 126, 4096, 0)",
+            params![crate::paths::rekordbox_folder_path(&a)],
+        )
+        .unwrap();
+        let db = MasterDb {
+            conn,
+            app_dir: dir.clone(),
+        };
+        let wav_info = crate::audio::AudioInfo {
+            duration_secs: 126.0,
+            sample_rate: Some(44100),
+            bit_depth: Some(24),
+            channels: Some(2),
+            bit_rate: Some(2_116_800),
+            codec: Some("pcm_s24le".into()),
+            file_size: 4096,
+            tags: Default::default(),
+        };
+
+        // Different bytes -> NOT a duplicate!
+        assert_eq!(
+            existing_row_for_verified_content(&db, &b, &wav_info).unwrap(),
+            None
+        );
+        // Same bytes under another name -> confirmed duplicate with track title!
+        assert_eq!(
+            existing_row_for_verified_content(&db, &c, &wav_info).unwrap(),
+            Some(("42".into(), "Track A".into()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

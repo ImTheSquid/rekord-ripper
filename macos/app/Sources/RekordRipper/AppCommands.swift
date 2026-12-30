@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AppCommands: Commands {
     let model: SessionModel
@@ -19,6 +20,8 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Playlist…") { promptNewPlaylist(model, in: nil) }
                 .keyboardShortcut("n", modifiers: .command)
+            Button("Import Local Files…") { promptImportLocalFiles(model, into: nil) }
+                .keyboardShortcut("o", modifiers: .command)
         }
 
         CommandGroup(after: .sidebar) {
@@ -79,6 +82,7 @@ struct AppCommands: Commands {
                     .disabled(!model.deckCanRedo)
             }
             Divider()
+            Button("Import Local Files…") { promptImportLocalFiles(model, into: nil) }
             Button("Import Downloads…") { model.importDownloads() }
             Button("Check Downloads") { model.checkDownloads() }
             Divider()
@@ -131,6 +135,23 @@ struct AppCommands: Commands {
     }
 }
 
+/// Opens a multi-file audio picker and imports the chosen local tracks directly
+/// into the collection (and into `playlist` or the active editable playlist, if any).
+@MainActor
+func promptImportLocalFiles(_ model: SessionModel, into playlist: PlaylistNode?) {
+    let target = playlist ?? model.editablePlaylist
+    let panel = NSOpenPanel()
+    panel.title = target.map { "Import Local Audio Files into “\($0.name)”" } ?? "Import Local Audio Files"
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = true
+    let audioExts = ["flac", "wav", "aiff", "aif", "mp3", "m4a", "alac"]
+    panel.allowedContentTypes = audioExts.compactMap { UTType(filenameExtension: $0) } + [.audio]
+    if panel.runModal() == .OK, !panel.urls.isEmpty {
+        model.importLocalFiles(panel.urls, into: target?.id)
+    }
+}
+
 /// Asks for a name, then makes the playlist in `folder`, or at the top level.
 @MainActor
 func promptNewPlaylist(_ model: SessionModel, in folder: PlaylistNode?) {
@@ -146,6 +167,26 @@ func promptNewPlaylist(_ model: SessionModel, in folder: PlaylistNode?) {
     guard alert.runModal() == .alertFirstButtonReturn else { return }
     let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     if !name.isEmpty { model.newPlaylist(named: name, in: folder) }
+}
+
+@MainActor
+func promptRenamePlaylist(_ model: SessionModel, _ node: PlaylistNode) {
+    let kind = node.folder ? "Folder" : "Playlist"
+    let alert = NSAlert()
+    alert.messageText = "Rename \(kind)"
+    alert.informativeText = "Current name: “\(node.name)”"
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+    field.placeholderString = "\(kind) name"
+    field.stringValue = node.name
+    alert.accessoryView = field
+    alert.addButton(withTitle: "Rename")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = field
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !name.isEmpty && name != node.name {
+        model.renamePlaylist(node, to: name)
+    }
 }
 
 @MainActor

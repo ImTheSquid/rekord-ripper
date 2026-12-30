@@ -35,7 +35,9 @@ fn search_path() -> &'static OsStr {
     PATH.get_or_init(|| {
         with_usual_dirs(
             std::env::var_os("PATH"),
-            std::env::var_os("HOME").map(PathBuf::from),
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from),
             std::env::var("USER").ok(),
         )
     })
@@ -67,6 +69,25 @@ fn with_usual_dirs(
             usual.push(home.join(".nix-profile/bin"));
             usual.push(home.join(".local/bin"));
         }
+        for dir in usual {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    } else if cfg!(windows) {
+        let mut usual: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(exe_dir) = exe.parent()
+        {
+            usual.push(exe_dir.join("helpers"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            usual.push(PathBuf::from(local).join(r"Microsoft\WinGet\Links"));
+        }
+        if let Some(home) = home {
+            usual.push(home.join(r"scoop\shims"));
+        }
+        usual.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin"));
         for dir in usual {
             if !dirs.contains(&dir) {
                 dirs.push(dir);
@@ -117,6 +138,17 @@ fn resolve_in(set: &[(&str, PathBuf)], program: &str) -> Option<OsString> {
         .map(|(_, p)| p.clone().into_os_string())
 }
 
+/// Suppress console window flashes when spawning tools from a Windows GUI app.
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
 /// A command whose output we don't want: all three streams discarded, only the
 /// exit status is meaningful.
 pub fn silent(program: &str) -> Command {
@@ -125,6 +157,7 @@ pub fn silent(program: &str) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    hide_console(&mut cmd);
     cmd
 }
 
@@ -135,6 +168,7 @@ pub fn capture(program: &str) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console(&mut cmd);
     cmd
 }
 
@@ -179,24 +213,36 @@ pub fn wait_until(
 
 /// Run `cmd` to completion, or kill it at `deadline`.
 ///
-/// `cmd` must already have piped stdio (use [`capture`]). Output is read after
-/// the child exits, so this is only safe for commands whose output comfortably
-/// fits in the pipe buffers — quiet tools invoked with `-v error` and friends.
-/// For anything that streams, drive the pipes yourself.
+/// `cmd` must already have piped stdio (use [`capture`]). Stdout and stderr are
+/// drained concurrently on background threads while waiting, so output larger
+/// than the OS pipe buffer (4 KiB on Windows, 64 KiB on macOS) cannot deadlock.
 pub fn run_with_deadline(mut cmd: Command, deadline: Instant) -> Result<Output> {
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| spawn_error(&cmd, e))?;
 
+    let stdout_handle = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+
     match wait_until(&mut child, deadline)? {
         Some(status) => {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            if let Some(mut s) = child.stdout.take() {
-                s.read_to_end(&mut stdout)?;
-            }
-            if let Some(mut s) = child.stderr.take() {
-                s.read_to_end(&mut stderr)?;
-            }
+            let stdout = stdout_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
             Ok(Output {
                 status,
                 stdout,
@@ -237,14 +283,39 @@ pub fn open_url(url: &str) -> Result<()> {
     }
 
     #[cfg(target_os = "macos")]
-    let status = silent("open").arg(url).status();
+    {
+        let status = silent("open").arg(url).status();
+        match status {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => bail!("browser launcher exited with {s}"),
+            Err(e) => Err(anyhow!("could not launch a browser: {e}")),
+        }
+    }
     #[cfg(target_os = "windows")]
-    let status = silent("cmd").args(["/C", "start", "", url]).status();
+    {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => bail!("browser launcher exited with {s}"),
-        Err(e) => Err(anyhow!("could not launch a browser: {e}")),
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        // ShellExecuteW returns > 32 on success (per Win32 docs) without
+        // routing through cmd.exe, so URLs containing `&` are safe and no
+        // console window flashes.
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as usize;
+        if rc > 32 {
+            Ok(())
+        } else {
+            bail!("ShellExecuteW failed to launch browser (code {rc})")
+        }
     }
 }
 
@@ -309,6 +380,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_usual_dirs_follow_the_inherited_path() {
         let path = with_usual_dirs(
@@ -333,6 +405,7 @@ mod tests {
         assert!(dirs.contains(&"/etc/profiles/per-user/me/bin".into()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_tool_is_found_on_the_path_given_to_the_command() {
         use std::os::unix::fs::PermissionsExt;
@@ -342,6 +415,21 @@ mod tests {
         std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let ran = Command::new("rr-path-probe").env("PATH", &dir).status();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ran.unwrap().success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_tool_is_found_on_the_path_given_to_the_command() {
+        let dir = std::env::temp_dir().join(format!("rr-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("rr-path-probe.cmd");
+        std::fs::write(&tool, "@echo off\r\nexit /b 0\r\n").unwrap();
+        let ran = Command::new("cmd")
+            .args(["/C", "rr-path-probe"])
+            .env("PATH", &dir)
+            .status();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(ran.unwrap().success());
     }
@@ -360,19 +448,63 @@ mod tests {
 
     #[test]
     fn run_with_deadline_returns_output_for_a_fast_command() {
-        let mut cmd = capture("echo");
-        cmd.arg("hello");
+        #[cfg(unix)]
+        let cmd = {
+            let mut c = capture("echo");
+            c.arg("hello");
+            c
+        };
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = capture("cmd");
+            c.args(["/C", "echo", "hello"]);
+            c
+        };
         let out = run_with_deadline(cmd, Instant::now() + Duration::from_secs(5)).unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");
     }
 
     #[test]
+    fn run_with_deadline_drains_output_larger_than_os_pipe_buffer() {
+        // 256 KiB exceeds both Windows (4 KiB) and macOS/Linux (64 KiB) pipe buffers.
+        let size = 256 * 1024;
+        let path = std::env::temp_dir().join(format!("rr-pipe-test-{}.bin", uuid::Uuid::new_v4()));
+        std::fs::write(&path, vec![b'A'; size]).unwrap();
+        #[cfg(unix)]
+        let cmd = {
+            let mut c = capture("cat");
+            c.arg(&path);
+            c
+        };
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = capture("cmd");
+            c.args(["/C", "type"]).arg(&path);
+            c
+        };
+        let out = run_with_deadline(cmd, Instant::now() + Duration::from_secs(5)).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), size);
+    }
+
+    #[test]
     fn run_with_deadline_kills_a_command_that_overruns() {
-        let mut cmd = capture("sleep");
-        cmd.arg("30");
-        let err = run_with_deadline(cmd, Instant::now() + Duration::from_millis(200))
-            .expect_err("a 30s sleep must not satisfy a 200ms deadline");
+        #[cfg(unix)]
+        let cmd = {
+            let mut c = capture("sleep");
+            c.arg("30");
+            c
+        };
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = capture("powershell");
+            c.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
+            c
+        };
+        let err = run_with_deadline(cmd, Instant::now() + Duration::from_millis(300))
+            .expect_err("a 30s sleep must not satisfy a 300ms deadline");
         assert!(err.to_string().contains("timed out"), "got: {err}");
     }
 
@@ -390,7 +522,10 @@ mod tests {
 
     #[test]
     fn tool_available_agrees_with_reality() {
+        #[cfg(unix)]
         assert!(tool_available("echo", "--version") || tool_available("/bin/echo", "--version"));
+        #[cfg(windows)]
+        assert!(tool_available("cmd", "/C exit 0"));
         assert!(!tool_available(
             "definitely-not-a-real-binary-xyzzy",
             "--version"

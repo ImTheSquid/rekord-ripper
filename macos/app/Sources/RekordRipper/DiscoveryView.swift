@@ -58,16 +58,29 @@ final class DiscoveryModel {
             if group != oldValue {
                 selectedKeys = []
                 pendingRemoved = []
+                recomputeVisibleRows()
             }
         }
     }
-    var query = ""
+    var query = "" {
+        didSet {
+            if query != oldValue {
+                recomputeVisibleRows()
+            }
+        }
+    }
     var selectedKeys: Set<String> = []
+    private(set) var visibleRows: [DiscoverySnapshot.Row] = []
     var showAdd = false
     var cartReview: [DiscoverySnapshot.Job] = []
     var showLiveConfirmation = false
     var batch: BatchSelection?
     var matchTarget: MatchTarget?
+    var awaitingSourceFirst = UserDefaults.standard.bool(forKey: "discoveryAwaitingSourceFirst") {
+        didSet {
+            UserDefaults.standard.set(awaitingSourceFirst, forKey: "discoveryAwaitingSourceFirst")
+        }
+    }
     private var savedSorts: [String: [SavedSort]] = [:]
 
     var activeSortOrder: [KeyPathComparator<DiscoverySnapshot.Row>] {
@@ -85,9 +98,32 @@ final class DiscoveryModel {
         }
     }
 
+    private func awaitingSourceRank(_ row: DiscoverySnapshot.Row, jobsByID: [Int64: DiscoverySnapshot.Job]) -> Int {
+        let jobState = row.requestID.flatMap { jobsByID[$0]?.state } ?? ""
+        if ["review", "failed"].contains(jobState)
+            || ["Check", "Wanted", "Loading…", "Review", "Retry"].contains(row.status) {
+            return 0
+        }
+        if ["SC Free DL", "Offer ↗", "Soulseek", "Artist ↗"].contains(row.status) || jobState == "pick" {
+            return 1
+        }
+        if ["queued", "running", "browser", "opened"].contains(jobState) || row.status == "Queued" {
+            return 2
+        }
+        return 3
+    }
+
     var sortedRows: [DiscoverySnapshot.Row] {
         let order = activeSortOrder
-        return order.isEmpty ? visibleRows : visibleRows.sorted(using: order)
+        let base = order.isEmpty ? visibleRows : visibleRows.sorted(using: order)
+        guard awaitingSourceFirst, group != "Filed" else { return base }
+        let jobsByID = Dictionary(uniqueKeysWithValues: (state?.jobs ?? []).map { ($0.id, $0) })
+        return base.enumerated().sorted { lhs, rhs in
+            let rl = awaitingSourceRank(lhs.element, jobsByID: jobsByID)
+            let rr = awaitingSourceRank(rhs.element, jobsByID: jobsByID)
+            if rl != rr { return rl < rr }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
     private static func savedSort(_ comparator: KeyPathComparator<DiscoverySnapshot.Row>) -> SavedSort? {
@@ -211,13 +247,16 @@ final class DiscoveryModel {
         state?.rows.lazy.filter { $0.group == "Wanted" }.count ?? 0
     }
 
-    var visibleRows: [DiscoverySnapshot.Row] {
+    private func recomputeVisibleRows() {
         let rows = (state?.rows ?? []).filter { $0.group == group }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return rows }
+        guard !trimmed.isEmpty else {
+            visibleRows = rows
+            return
+        }
         let folded = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         let tokens = folded.split { !$0.isLetter && !$0.isNumber }
-        return rows.filter { row in
+        visibleRows = rows.filter { row in
             let haystack = row.searchableText
             if tokens.isEmpty { return haystack.contains(folded) }
             return tokens.allSatisfy { haystack.contains($0) }
@@ -311,6 +350,7 @@ final class DiscoveryModel {
             let previousSelection = selectedKeys
             if decoded.library_error == nil { dismissedLibraryError = nil }
             state = decoded
+            recomputeVisibleRows()
             error = ""
             let currentKeys = Set(visibleRows.map(\.key))
             pendingRemoved.formIntersection(currentKeys)
@@ -363,8 +403,28 @@ struct DiscoverySnapshot: Decodable {
         let path: String?
         let has_match: Bool
         let loading: Bool
-        var searchableText: String {
-            [title, localTitle, candidateTitle, url, source, status]
+        let offerWarning: String?
+        let searchableText: String
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            key = try c.decode(String.self, forKey: .key)
+            title = try c.decode(String.self, forKey: .title)
+            status = try c.decode(String.self, forKey: .status)
+            requestID = try c.decodeIfPresent(Int64.self, forKey: .requestID)
+            trackID = try c.decodeIfPresent(String.self, forKey: .trackID)
+            localTitle = try c.decodeIfPresent(String.self, forKey: .localTitle)
+            candidatePath = try c.decodeIfPresent(String.self, forKey: .candidatePath)
+            candidateTitle = try c.decodeIfPresent(String.self, forKey: .candidateTitle)
+            url = try c.decodeIfPresent(String.self, forKey: .url)
+            source = try c.decodeIfPresent(String.self, forKey: .source)
+            group = try c.decode(String.self, forKey: .group)
+            detail = try c.decodeIfPresent(String.self, forKey: .detail)
+            path = try c.decodeIfPresent(String.self, forKey: .path)
+            has_match = try c.decode(Bool.self, forKey: .has_match)
+            loading = try c.decode(Bool.self, forKey: .loading)
+            offerWarning = try c.decodeIfPresent(String.self, forKey: .offerWarning)
+            searchableText = [title, localTitle, candidateTitle, url, source, status]
                 .compactMap { $0 }
                 .joined(separator: " ")
                 .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
@@ -387,6 +447,7 @@ struct DiscoverySnapshot: Decodable {
             case localTitle = "local_title"
             case candidatePath = "candidate_path"
             case candidateTitle = "candidate_title"
+            case offerWarning = "offer_warning"
         }
     }
     struct LocalMatch: Decodable, Identifiable {
@@ -453,6 +514,16 @@ struct DiscoverySnapshot: Decodable {
             let editable: Bool
             let state: String
             let page: String?
+            let openUrl: String?
+            let scCookiesHint: Bool?
+            let offerWarning: String?
+
+            enum CodingKeys: String, CodingKey {
+                case id, title, offer, price, provider, sources, covered, included, approved, editable, state, page
+                case openUrl = "open_url"
+                case scCookiesHint = "sc_cookies_hint"
+                case offerWarning = "offer_warning"
+            }
 
             var status: String? {
                 if approved { return included ? "Approved" : "Approved · manual download" }
@@ -471,6 +542,7 @@ struct DiscoverySnapshot: Decodable {
         let total: String
         let ready: Bool
         let price_error: Bool
+        let price_error_detail: String?
         let cart_count: Int
         let approval_count: Int
         let items: [Item]
@@ -479,6 +551,7 @@ struct DiscoverySnapshot: Decodable {
     let live: Bool
     let paused: Bool
     let syncing: Bool
+    let searching_soulseek_id: Int64?
     let status: String
     let library_status: String
     let settings_error: String
@@ -742,6 +815,7 @@ struct DiscoveryToolbar: ToolbarContent {
     }
 
     private func actionsMenu(_ state: DiscoverySnapshot) -> some View {
+        @Bindable var model = model
         let hasSources = state.settings.soundcloud != nil || state.settings.soundcloud_playlist != nil
         return Menu {
             Button("Add Music Links…") { model.showAdd = true }
@@ -751,6 +825,11 @@ struct DiscoveryToolbar: ToolbarContent {
                 Button("Load Older SoundCloud Likes") { model.send("sync", ["older": true]) }
                 Button("Load All Public SoundCloud Likes") { model.send("sync_all") }
             }
+            Button("Refresh All Offers") { model.send("refresh_all_offers", [:]) }
+            Button("Scan Browser Downloads Now") { model.send("scan_downloads", [:]) }
+                .disabled(!state.live)
+            Divider()
+            Toggle("Sort Awaiting Source First", isOn: $model.awaitingSourceFirst)
             Divider()
             Button(state.paused ? "Resume Downloads" : "Pause Downloads") { model.send("pause") }
                 .disabled(!state.live)
@@ -837,6 +916,11 @@ struct DiscoveryInspector: View {
                     }
                     if let source = row.source { Text(source).font(.caption).foregroundStyle(.secondary) }
                     if let detail = row.detail { Text(detail).foregroundStyle(.secondary) }
+                    if let warn = row.offerWarning, !warn.isEmpty {
+                        Label(warn, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                     if row.group == "Excluded", let matched = row.localTitle {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Matched in library: \(matched)")
@@ -967,6 +1051,12 @@ struct DiscoveryReviewMenuContent: View {
                     model.send("edit", ["id": id, "title": $0])
                 }
             }
+            Button("Alternate Soulseek Search…") {
+                promptDiscoveryField(title: "Alternate Soulseek Search", placeholder: "e.g. Artist Song Name", initial: row.title) {
+                    model.send("search_soulseek", ["id": id, "query": $0])
+                }
+            }
+            .disabled(state.searching_soulseek_id != nil)
             Button("Match Local File…") {
                 model.openMatchPicker(for: row)
             }
@@ -1240,8 +1330,17 @@ private struct SourceMenu: View {
     }
 }
 
+private enum BatchSortOrder: String, CaseIterable, Identifiable {
+    case `default` = "Default Order"
+    case awaitingSource = "Awaiting Source First"
+    case source = "Source Type"
+    case title = "Title (A–Z)"
+    var id: String { rawValue }
+}
+
 private struct DiscoveryBatch: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
     let model: DiscoveryModel
     let ids: [Int64]
     @State private var token = ""
@@ -1249,6 +1348,53 @@ private struct DiscoveryBatch: View {
     @State private var amountTarget: Int64?
     @State private var amount = ""
     @State private var previousReview: DiscoverySnapshot.Batch?
+    @State private var sortOrder: BatchSortOrder = .default
+
+    private func sortedItems(_ items: [DiscoverySnapshot.Batch.Item]) -> [DiscoverySnapshot.Batch.Item] {
+        switch sortOrder {
+        case .default:
+            return items
+        case .title:
+            return items.enumerated().sorted { lhs, rhs in
+                let cmp = lhs.element.title.localizedCaseInsensitiveCompare(rhs.element.title)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        case .source:
+            func key(_ item: DiscoverySnapshot.Batch.Item) -> (Int, String) {
+                if (item.included || item.approved || item.covered),
+                   let p = item.provider, !p.isEmpty {
+                    return (0, p.lowercased())
+                }
+                if let first = item.sources.first, !first.isEmpty {
+                    return (1, first.lowercased())
+                }
+                return (2, "")
+            }
+            return items.enumerated().sorted { lhs, rhs in
+                let kl = key(lhs.element)
+                let kr = key(rhs.element)
+                if kl != kr { return kl < kr }
+                let cmp = lhs.element.title.localizedCaseInsensitiveCompare(rhs.element.title)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        case .awaitingSource:
+            func tier(_ item: DiscoverySnapshot.Batch.Item) -> Int {
+                if !item.approved && !item.covered && !item.included && !item.sources.isEmpty { return 0 }
+                if !item.approved && !item.covered && !item.included { return 1 }
+                if item.included && !item.approved { return 2 }
+                if item.covered { return 3 }
+                return 4
+            }
+            return items.enumerated().sorted { lhs, rhs in
+                let tl = tier(lhs.element)
+                let tr = tier(rhs.element)
+                if tl != tr { return tl < tr }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        }
+    }
 
     private var review: DiscoverySnapshot.Batch? {
         guard let plan = model.state?.plan, plan.token == token else { return nil }
@@ -1321,6 +1467,18 @@ private struct DiscoveryBatch: View {
                         Text(item.sources.isEmpty ? "No offers · not included" : "Choose a source to include")
                             .font(.caption).foregroundStyle(.orange)
                     }
+                    if item.scCookiesHint == true {
+                        Text("Tip: set SoundCloud cookies in Settings to auto-download originals, or open the page in your browser.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if let warn = item.offerWarning, !warn.isEmpty {
+                        Text(warn)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                            .help(warn)
+                    }
                 }
                 Spacer()
                 Text(item.price).monospacedDigit()
@@ -1333,14 +1491,39 @@ private struct DiscoveryBatch: View {
                 }
             }
             if item.editable {
+                HStack(spacing: 8) {
+                    Button(model.state?.searching_soulseek_id == item.id
+                           ? "Searching Soulseek…"
+                           : "Alternate Soulseek…") {
+                        promptDiscoveryField(
+                            title: "Alternate Soulseek Search",
+                            placeholder: "e.g. Artist Song Name",
+                            initial: item.title
+                        ) {
+                            model.send("search_soulseek", ["id": item.id, "query": $0])
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(model.state?.searching_soulseek_id != nil)
+                    if !item.approved, item.scCookiesHint == true,
+                       let url = item.openUrl.flatMap(URL.init(string:)) {
+                        Link("Open Page", destination: url)
+                            .controlSize(.small)
+                    }
+                    if item.scCookiesHint == true {
+                        Button("SoundCloud Settings…") { openSettings() }
+                            .controlSize(.small)
+                    }
+                    if (item.included || item.approved) && item.provider == "Bandcamp" {
+                        Button("Set Bandcamp Amount…") { amount = ""; amountTarget = item.id }
+                            .controlSize(.small)
+                    }
+                }
                 DisclosureGroup("Offers and Albums", isExpanded: Binding(
                     get: { expanded == item.id },
                     set: { if $0 { inspect(item.id) } else { expanded = nil } }
                 )) {
                     if let state = model.state, state.inspected == item.id {
-                        if (item.included || item.approved) && item.provider == "Bandcamp" {
-                            Button("Set Bandcamp Amount…") { amount = ""; amountTarget = item.id }
-                        }
                         if state.offers.isEmpty {
                             Text("No offers available").foregroundStyle(.secondary)
                         }
@@ -1361,6 +1544,19 @@ private struct DiscoveryBatch: View {
             HStack {
                 Text("Review Acquisition").font(.title2.bold())
                 Spacer()
+                if let plan = review ?? previousReview, plan.items.count > 1 {
+                    Menu {
+                        Picker("Sort", selection: $sortOrder) {
+                            ForEach(BatchSortOrder.allCases) { order in
+                                Text(order.rawValue).tag(order)
+                            }
+                        }
+                    } label: {
+                        Label(sortOrder == .default ? "Sort" : sortOrder.rawValue,
+                              systemImage: "arrow.up.arrow.down")
+                    }
+                    .fixedSize()
+                }
                 if let plan = review ?? previousReview, plan.items.filter(\.editable).count > 1 {
                     SourceMenu(title: "Apply to Batch", options: plan.items.filter(\.editable).map(\.sources)) { source in
                         refresh(edit: ["kind": "source", "source": source])
@@ -1370,6 +1566,7 @@ private struct DiscoveryBatch: View {
                 }
             }
             if let plan = review ?? previousReview {
+                let displayedItems = sortedItems(plan.items)
                 if plan.items.contains(where: \.editable),
                    plan.items.contains(where: \.approved) || plan.items.count > 1 {
                     Text(plan.items.contains(where: \.approved)
@@ -1379,8 +1576,8 @@ private struct DiscoveryBatch: View {
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(plan.items) { item in
-                            if item.id != plan.items.first?.id { Divider() }
+                        ForEach(displayedItems) { item in
+                            if item.id != displayedItems.first?.id { Divider() }
                             reviewRow(item)
                         }
                     }
@@ -1407,8 +1604,11 @@ private struct DiscoveryBatch: View {
             } else if let plan = review {
                 if plan.price_error {
                     HStack {
-                        Text("Bandcamp price check failed.")
+                        Text(plan.price_error_detail ?? "Bandcamp price check failed.")
                             .foregroundStyle(.orange)
+                            .lineLimit(2)
+                            .help(plan.price_error_detail ?? "Bandcamp price check failed.")
+                        Spacer()
                         Button("Retry") { refresh() }
                     }
                 } else {

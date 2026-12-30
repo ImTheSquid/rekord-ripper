@@ -108,6 +108,14 @@ impl Session {
         })
     }
 
+    /// Rename a playlist or folder in place.
+    pub fn rename_playlist(&mut self, playlist: &str, name: &str) -> bool {
+        self.edit_playlist(Edit::RenamePlaylist {
+            playlist: playlist.to_string(),
+            name: name.to_string(),
+        })
+    }
+
     pub fn undo_playlist_edit(&mut self, token: u64) -> bool {
         let inverse = match self.undo.get(token) {
             Ok(edit) => edit.clone(),
@@ -175,6 +183,7 @@ impl Session {
         for row in &mut self.rows {
             row.playlist_blob = blobs.remove(&row.id).unwrap_or_default();
         }
+        self.playlist_members_cache.borrow_mut().clear();
         self.playlists_revision += 1;
         Ok(())
     }
