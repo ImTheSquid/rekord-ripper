@@ -497,7 +497,7 @@ mod tests {
         db.0.execute("INSERT INTO settings VALUES('baseline','0')", [])?;
         let home = tempfile::tempdir()?;
         let dir = home.path().join("Downloads");
-        let out = home.path().join("Documents/dj");
+        let out = home.path().join("Documents").join("dj");
         fs::create_dir_all(&dir)?;
         fs::create_dir_all(&out)?;
         let mut paths = vec![];
@@ -701,7 +701,7 @@ mod tests {
         db.0.execute("INSERT INTO settings VALUES('baseline','0')", [])?;
         let home = tempfile::tempdir()?;
         let dir = home.path().join("Downloads");
-        let out = home.path().join("Documents/dj");
+        let out = home.path().join("Documents").join("dj");
         fs::create_dir_all(&dir)?;
         fs::create_dir_all(&out)?;
 
@@ -807,7 +807,7 @@ mod tests {
         db.0.execute("INSERT INTO settings VALUES('baseline','0')", [])?;
         let home = tempfile::tempdir()?;
         let dir = home.path().join("Downloads");
-        let out = home.path().join("Documents/dj");
+        let out = home.path().join("Documents").join("dj");
         fs::create_dir_all(&dir)?;
         fs::create_dir_all(&out)?;
 

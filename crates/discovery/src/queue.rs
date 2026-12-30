@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use rusqlite::params;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Clone, Debug)]
@@ -1066,7 +1066,7 @@ fn resolve(db: &Inbox, persist: bool) -> Result<Vec<Row>> {
                     possible = Some(f)
                 }
             } else if let Some(path) = &req.manual {
-                if f.file.path.to_str() == Some(path) {
+                if f.file.path == Path::new(path) {
                     matches.push(f)
                 } else if possible.is_none() && (query.matches(k) || query.likely(k)) {
                     possible = Some(f)
