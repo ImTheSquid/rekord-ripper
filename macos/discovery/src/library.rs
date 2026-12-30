@@ -398,6 +398,17 @@ fn move_key(path: &Path, size: u64) -> Option<(String, u64)> {
     Some((path.file_name()?.to_str()?.to_lowercase(), size))
 }
 
+fn is_unresolvable_path_error(e: &io::Error) -> bool {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
+    ) {
+        return true;
+    }
+    // EINVAL (22), ENAMETOOLONG (63 on macOS, 36 on Linux).
+    matches!(e.raw_os_error(), Some(22 | 36 | 63))
+}
+
 // A row can refer to both a managed copy and the original local song.
 // Compare existing regular files by identity, never by filename alone.
 fn file_id(path: &Path) -> Result<Option<(u64, u64)>> {
@@ -406,14 +417,7 @@ fn file_id(path: &Path) -> Result<Option<(u64, u64)>> {
     }
     match fs::metadata(path) {
         Ok(m) => Ok(m.is_file().then(|| identity(&m))),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
-        }
+        Err(e) if is_unresolvable_path_error(&e) => Ok(None),
         Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
     }
 }
