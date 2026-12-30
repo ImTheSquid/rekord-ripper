@@ -137,7 +137,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--appcast", default="updates/appcast.xml", type=Path)
     parser.add_argument("--plist", default="macos/app/Resources/Info.plist", type=Path)
-    parser.add_argument("--zip", dest="archive", default="target/macos/RekordRipper.zip", type=Path)
+    parser.add_argument("--zip", dest="archive", default="target/macos/RekordRipper-macos-arm64.zip", type=Path)
     parser.add_argument("--sign-update", default="sign_update")
     parser.add_argument("--account", default=os.environ.get("SPARKLE_KEYCHAIN_ACCOUNT", "alluja"))
     parser.add_argument("--repo", default="Alluja-LLC/rekord-ripper")

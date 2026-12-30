@@ -29,7 +29,7 @@ done
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app="$root/target/macos/Rekord Ripper.app"
-zip="$root/target/macos/RekordRipper.zip"
+zip="$root/target/macos/RekordRipper-macos-arm64.zip"
 appcast="$root/updates/appcast.xml"
 
 ensure_sign_update() {
