@@ -41,6 +41,23 @@ pub(crate) fn peer_file(target: &str) -> Option<(&str, &str)> {
     (!user.is_empty() && !file.is_empty() && !target.contains('\0')).then_some((user, file))
 }
 
+/// True when the user configured `[soulseek] fetch_timeout_secs = 0` to wait
+/// indefinitely in Soulseek peer queues without auto-cancelling stalled/queued
+/// transfers.
+fn soulseek_timeout_disabled() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        rekord_ripper::paths::config_path(None)
+            .ok()
+            .and_then(|p| rekord_ripper::config::Config::load(&p).ok())
+            .is_some_and(|cfg| cfg.soulseek.fetch_timeout_secs == 0)
+    }
+}
+
 fn same_artist(a: &shop::Hit, b: &shop::Hit, r: &Request) -> bool {
     let artist = queue::norm(&a.artist);
     let other = queue::norm(&b.artist);
@@ -441,10 +458,15 @@ impl Job {
                 && std::time::Instant::now() >= self.next_check
                 && let Some(reason) = self.meter.stop_due(!self.selection.backups.is_empty())
             {
-                let target = self.target().to_owned();
-                self.stall = Some(std::thread::spawn(move || {
-                    crate::remote::stop(&target, reason)
-                }));
+                if soulseek_timeout_disabled() {
+                    self.next_check =
+                        std::time::Instant::now() + std::time::Duration::from_secs(60);
+                } else {
+                    let target = self.target().to_owned();
+                    self.stall = Some(std::thread::spawn(move || {
+                        crate::remote::stop(&target, reason)
+                    }));
+                }
             }
             return Ok(Progress::Waiting);
         };

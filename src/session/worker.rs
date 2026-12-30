@@ -652,6 +652,16 @@ impl Worker {
                 crate::acquire::route_progress_here(Box::new(move |line| {
                     let _ = notes.send(Update::FetchNote(id, line.to_string()));
                 }));
+                let fetch_budget = if job.item.backend == crate::acquire::types::BackendId::Soulseek
+                {
+                    if cfg.soulseek.fetch_timeout_secs == 0 {
+                        Duration::from_secs(365 * 86400)
+                    } else {
+                        Duration::from_secs(cfg.soulseek.fetch_timeout_secs)
+                    }
+                } else {
+                    FETCH_BUDGET
+                };
                 let run = move || match Registry::from_config(&cfg, &creds).get(job.item.backend) {
                     None => Err(format!("{} is not enabled", job.item.backend)),
                     Some(backend) => crate::cancel::with(cancel, || {
@@ -662,7 +672,7 @@ impl Worker {
                                 format_pref: job.format_pref,
                                 retention: Retention::Keep,
                                 overwrite: job.overwrite,
-                                deadline: Instant::now() + FETCH_BUDGET,
+                                deadline: Instant::now() + fetch_budget,
                             },
                         )
                     })

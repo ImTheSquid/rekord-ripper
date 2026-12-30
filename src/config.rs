@@ -225,8 +225,10 @@ pub struct Soulseek {
     /// Peers to accept per search before slskd stops early. The main control on
     /// how long a `shop` waits.
     pub search_limit: usize,
-    /// Ceiling on one download, queue time included. Hitting it leaves the
-    /// transfer running in slskd; the next `fetch` attaches to it.
+    /// Ceiling on one download, queue time included. `0` disables both download
+    /// and Discovery queue/stall timeouts so transfers wait indefinitely in
+    /// Soulseek queues. Hitting a non-zero timeout leaves the transfer running
+    /// in slskd; the next `fetch` attaches to it.
     pub fetch_timeout_secs: u64,
     /// Remove our staging directory from slskd's download directory once a file
     /// has been collected and its size verified.

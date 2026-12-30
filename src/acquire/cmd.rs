@@ -137,6 +137,16 @@ pub fn fetch(
         None => super::format_preference(cfg)?,
     };
 
+    let fetch_budget = if item.backend == BackendId::Soulseek {
+        if cfg.soulseek.fetch_timeout_secs == 0 {
+            Duration::from_secs(365 * 86400)
+        } else {
+            Duration::from_secs(cfg.soulseek.fetch_timeout_secs)
+        }
+    } else {
+        Duration::from_secs(1800)
+    };
+
     println!("fetching {item} ...");
     let files = backend.fetch(
         &item,
@@ -145,7 +155,7 @@ pub fn fetch(
             format_pref,
             retention: Retention::Keep,
             overwrite: args.overwrite,
-            deadline: Instant::now() + Duration::from_secs(1800),
+            deadline: Instant::now() + fetch_budget,
         },
     )?;
 
