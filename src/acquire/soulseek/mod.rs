@@ -2559,7 +2559,10 @@ mod server_tests {
 
         assert!(err.contains("/app/downloads"), "names slskd's dir: {err}");
         assert!(err.contains("files_url"), "names the setting: {err}");
-        assert!(err.contains("same directory"), "says what to fix: {err}");
+        assert!(
+            err.contains("directories.downloads"),
+            "says what to fix: {err}"
+        );
     }
 
     #[test]

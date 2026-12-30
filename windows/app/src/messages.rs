@@ -217,6 +217,7 @@ pub enum AppMessage {
     // Settings
     SetSettingsTab(usize),
     SetAutoAdvance(bool),
+    SetAutoCheckUpdates(bool),
     SetSetting {
         key: String,
         value: String,

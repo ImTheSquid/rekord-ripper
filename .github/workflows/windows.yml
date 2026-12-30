@@ -1,9 +1,12 @@
-name: Windows CI & Release
+name: CI & Windows Release
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test-windows:
@@ -67,23 +70,52 @@ jobs:
         run: |
           cargo test --target x86_64-pc-windows-msvc
 
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install ffmpeg for discovery audio tests
+        run: brew install ffmpeg
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test rekord-ripper and discovery crates
+        run: |
+          cargo test -p rekord-ripper --locked
+          cargo test -p rekord-ripper-discovery --locked
+
   package-windows:
-    needs: test-windows
+    needs: [test-windows, test-macos]
     if: >-
       success() && (
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
         (startsWith(github.ref, 'refs/tags/v') && needs.test-windows.outputs.on_main == 'true')
       )
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            channel: win-x64
+            runner: windows-latest
+          - target: aarch64-pc-windows-msvc
+            channel: win-arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
 
-      - name: Install .NET 8 and Velopack CLI
+      - name: Install Velopack CLI
         shell: pwsh
         run: |
           dotnet tool install -g vpk
@@ -103,15 +135,90 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-${{ matrix.target }}
 
-      - name: Build and pack Velopack release
+      - name: Fetch release notes if GitHub Release exists
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ver = if ("${{ github.ref_name }}" -match '^v(.+)$') { $Matches[1] } else { "2.6.2" }
-          ./scripts/build-windows-app.ps1 -Target x86_64-pc-windows-msvc -Version $ver -PackVelopack
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $body = gh release view "${{ github.ref_name }}" --json body --jq .body 2>$null
+            $ok = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $prevEap
+            if ($ok -and -not [string]::IsNullOrWhiteSpace($body)) {
+              $body | Out-File -FilePath release-notes.md -Encoding utf8
+            }
+          }
+
+      - name: Build and pack Velopack release (${{ matrix.channel }})
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = if ("${{ github.ref_name }}" -match '^v(.+)$') { $Matches[1] } else { "" }
+          $argsList = @(
+            "-Target", "${{ matrix.target }}",
+            "-Channel", "${{ matrix.channel }}",
+            "-PackVelopack",
+            "-DeltaFromGitHub",
+            "-GitHubToken", $env:GITHUB_TOKEN
+          )
+          if ($ver) { $argsList += @("-Version", $ver) }
+          if (Test-Path release-notes.md) { $argsList += @("-ReleaseNotesFile", "release-notes.md") }
+          ./scripts/build-windows-app.ps1 @argsList
 
       - name: Upload Windows installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rekord-ripper-windows-x64
-          path: target/windows/x86_64-pc-windows-msvc/releases/*
+          name: rekord-ripper-windows-${{ matrix.channel }}
+          path: target/windows/${{ matrix.target }}/releases/*
+
+  publish-windows-release:
+    needs: [test-windows, package-windows]
+    if: >-
+      success() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.test-windows.outputs.on_main == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Install Velopack CLI
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download packaged Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rekord-ripper-windows-*
+          path: releases-staging
+
+      - name: Publish Velopack channels to GitHub Release
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag -replace '^v', ''
+          foreach ($ch in @("win-x64", "win-arm64")) {
+            $dir = "releases-staging/rekord-ripper-windows-$ch"
+            if (Test-Path $dir) {
+              Write-Host "==> Uploading channel $ch to GitHub Release $tag"
+              vpk upload github `
+                --repoUrl "https://github.com/Alluja-LLC/rekord-ripper" `
+                --channel $ch `
+                --token $env:GITHUB_TOKEN `
+                --tag $tag `
+                --releaseName "Rekord Ripper $ver" `
+                --merge `
+                --publish `
+                --outputDir $dir
+              if ($LASTEXITCODE -ne 0) { throw "vpk upload github failed for $ch ($LASTEXITCODE)" }
+            }
+          }

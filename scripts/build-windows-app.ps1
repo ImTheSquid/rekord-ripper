@@ -6,7 +6,12 @@
 param(
     [string]$Target = "x86_64-pc-windows-msvc",
     [switch]$PackVelopack,
-    [string]$Version = "2.6.2",
+    [string]$Version = "",
+    [string]$Channel = "",
+    [string]$ReleaseNotesFile = "",
+    [switch]$DeltaFromGitHub,
+    [string]$RepoUrl = "https://github.com/Alluja-LLC/rekord-ripper",
+    [string]$GitHubToken = "",
     [string]$SignParams = ""
 )
 
@@ -14,6 +19,20 @@ $ErrorActionPreference = "Stop"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $Stage = Join-Path $Root "target\windows\$Target\stage"
 $Releases = Join-Path $Root "target\windows\$Target\releases"
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $CargoToml = Get-Content (Join-Path $Root "windows\app\Cargo.toml") -Raw
+    if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        throw "Could not determine version from windows/app/Cargo.toml"
+    }
+}
+
+$Runtime = if ($Target -like "aarch64-*") { "win-arm64" } else { "win-x64" }
+if ([string]::IsNullOrWhiteSpace($Channel)) {
+    $Channel = $Runtime
+}
 
 Write-Host "==> Building rekord-ripper CLI ($Target)"
 cargo build --manifest-path (Join-Path $Root "Cargo.toml") --release --target $Target --bin rekord-ripper
@@ -56,7 +75,29 @@ Write-Host "==> Staged self-contained bundle at $Stage"
 if ($PackVelopack) {
     if (Test-Path $Releases) { Remove-Item -Recurse -Force $Releases }
     New-Item -ItemType Directory -Force -Path $Releases | Out-Null
-    Write-Host "==> Packing Velopack release v$Version ($Target)"
+
+    if ($DeltaFromGitHub) {
+        Write-Host "==> Downloading previous GitHub release for delta generation (channel $Channel)"
+        $dlArgs = @(
+            "download", "github",
+            "--repoUrl", $RepoUrl,
+            "--channel", $Channel,
+            "--outputDir", $Releases
+        )
+        if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) {
+            $dlArgs += @("--token", $GitHubToken)
+        }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & vpk @dlArgs
+        $dlExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($dlExit -ne 0) {
+            Write-Host "    No prior GitHub release found for channel $Channel (building full package only)."
+        }
+    }
+
+    Write-Host "==> Packing Velopack release v$Version ($Target, channel $Channel)"
     $vpkArgs = @(
         "pack",
         "--packId", "RekordRipper",
@@ -66,12 +107,12 @@ if ($PackVelopack) {
         "--icon", (Join-Path $Root "windows\app\resources\AppIcon.ico"),
         "--packTitle", "Rekord Ripper",
         "--packAuthors", "Alluja LLC",
+        "--channel", $Channel,
+        "--runtime", $Runtime,
         "--outputDir", $Releases
     )
-    if ($Target -like "aarch64-*") {
-        $vpkArgs += @("--runtime", "win-arm64")
-    } else {
-        $vpkArgs += @("--runtime", "win-x64")
+    if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesFile) -and (Test-Path $ReleaseNotesFile)) {
+        $vpkArgs += @("--releaseNotes", (Resolve-Path $ReleaseNotesFile))
     }
     if (-not [string]::IsNullOrWhiteSpace($SignParams)) {
         $vpkArgs += @("--signParams", $SignParams)

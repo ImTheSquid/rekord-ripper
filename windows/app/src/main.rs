@@ -42,6 +42,9 @@ struct RekordRipperApp {
     core: CoreHandle,
     artwork: Arc<ArtworkCache>,
     updater: os_win::Updater,
+    update_tx: std::sync::mpsc::Sender<os_win::UpdateEvent>,
+    update_rx: std::sync::mpsc::Receiver<os_win::UpdateEvent>,
+    pending_update: Option<velopack::UpdateInfo>,
 
     // Audio & D3D11 Beat Grid Deck
     audio_deck: Rc<RefCell<AudioDeck>>,
@@ -437,12 +440,20 @@ impl Component for RekordRipperApp {
         });
 
         let timer = context.set_timeout(Duration::from_millis(66), AppMessage::Tick);
+        let updater = os_win::Updater::new();
+        let (update_tx, update_rx) = std::sync::mpsc::channel();
+        if state.prefs.auto_check_updates {
+            updater.start_check(false, update_tx.clone());
+        }
 
         Self {
             state,
             core,
             artwork: ArtworkCache::new(),
-            updater: os_win::Updater::new(),
+            updater,
+            update_tx,
+            update_rx,
+            pending_update: None,
             audio_deck,
             detail_ref,
             overview_ref,
@@ -501,6 +512,75 @@ impl Component for RekordRipperApp {
                 {
                     self.state.toast_notice = None;
                     self.state.toast_deadline = None;
+                }
+
+                while let Ok(ev) = self.update_rx.try_recv() {
+                    match ev {
+                        os_win::UpdateEvent::UpToDate { interactive } => {
+                            self.state.update_busy = false;
+                            let msg = format!(
+                                "Rekord Ripper v{} is up to date.",
+                                self.updater.current_version()
+                            );
+                            self.state.update_status = Some(msg.clone());
+                            if interactive {
+                                self.state.status_text = msg;
+                                self.state.status_level = StatusLevel::Ok;
+                            }
+                        }
+                        os_win::UpdateEvent::Available {
+                            version,
+                            notes,
+                            info,
+                        } => {
+                            self.state.update_busy = false;
+                            let msg = format!("Rekord Ripper v{version} is available.");
+                            self.state.update_status = Some(msg.clone());
+                            self.state.status_text = msg;
+                            self.state.status_level = StatusLevel::Ok;
+                            self.pending_update = Some(*info);
+                            self.state.settings_open = false;
+                            self.state.active_dialog =
+                                Some(ActiveDialog::UpdateAvailable { version, notes });
+                        }
+                        os_win::UpdateEvent::DownloadProgress { version, percent } => {
+                            self.state.update_busy = true;
+                            let msg = format!("Downloading Rekord Ripper v{version}… {percent}%");
+                            self.state.update_status = Some(msg.clone());
+                            self.state.status_text = msg;
+                            self.state.status_level = StatusLevel::Info;
+                        }
+                        os_win::UpdateEvent::Restarting { version } => {
+                            self.state.update_busy = true;
+                            let msg = format!("Installing v{version} and restarting…");
+                            self.state.update_status = Some(msg.clone());
+                            self.state.status_text = msg;
+                            self.state.status_level = StatusLevel::Ok;
+                        }
+                        os_win::UpdateEvent::Unavailable {
+                            reason,
+                            interactive,
+                        } => {
+                            self.state.update_busy = false;
+                            if interactive {
+                                self.state.update_status = Some(reason.clone());
+                                self.state.status_text = reason;
+                                self.state.status_level = StatusLevel::Info;
+                            }
+                        }
+                        os_win::UpdateEvent::Error {
+                            detail,
+                            interactive,
+                        } => {
+                            self.state.update_busy = false;
+                            if interactive {
+                                let msg = format!("Update check failed: {detail}");
+                                self.state.update_status = Some(msg.clone());
+                                self.state.status_text = msg;
+                                self.state.status_level = StatusLevel::Err;
+                            }
+                        }
+                    }
                 }
 
                 let ph = self.audio_deck.borrow().playhead_sec();
@@ -624,21 +704,14 @@ impl Component for RekordRipperApp {
                 }
             }
             AppMessage::CheckForUpdates => {
-                let msg = match self.updater.check_and_apply() {
-                    os_win::UpdateOutcome::UpToDate => {
-                        format!("Rekord Ripper v{} is up to date.", self.updater.current_version())
-                    }
-                    os_win::UpdateOutcome::UpdatedAndRestarting { version } => {
-                        format!("Updating to v{version} and restarting…")
-                    }
-                    os_win::UpdateOutcome::Unavailable(why) => {
-                        format!("Update check unavailable: {why}")
-                    }
-                    os_win::UpdateOutcome::Error(why) => format!("Update failed: {why}"),
-                };
-                self.state.update_status = Some(msg.clone());
-                self.state.status_text = msg;
-                self.state.status_level = StatusLevel::Info;
+                if !self.state.update_busy {
+                    self.state.update_busy = true;
+                    let msg = "Checking for updates…".to_owned();
+                    self.state.update_status = Some(msg.clone());
+                    self.state.status_text = msg;
+                    self.state.status_level = StatusLevel::Info;
+                    self.updater.start_check(true, self.update_tx.clone());
+                }
             }
             AppMessage::OpenAcknowledgments => {
                 self.state.settings_open = false;
@@ -1581,6 +1654,10 @@ impl Component for RekordRipperApp {
                 self.state.prefs.save();
                 self.core.send(CoreCommand::SetAutoAdvance(on));
             }
+            AppMessage::SetAutoCheckUpdates(on) => {
+                self.state.prefs.auto_check_updates = on;
+                self.state.prefs.save();
+            }
             AppMessage::SetSetting { key, value } => {
                 self.state.setting_drafts.insert(key.clone(), value.clone());
                 self.core.send(CoreCommand::SetSetting { key, value });
@@ -2112,6 +2189,18 @@ impl Component for RekordRipperApp {
                     ActiveDialog::About => {
                         self.state.active_dialog = Some(ActiveDialog::Acknowledgments);
                     }
+                    ActiveDialog::UpdateAvailable { version, .. } => {
+                        self.flush_autosave();
+                        if let Some(info) = self.pending_update.take() {
+                            self.state.update_busy = true;
+                            let msg = format!("Downloading Rekord Ripper v{version}…");
+                            self.state.update_status = Some(msg.clone());
+                            self.state.status_text = msg;
+                            self.state.status_level = StatusLevel::Info;
+                            self.updater
+                                .start_download_and_apply(info, self.update_tx.clone());
+                        }
+                    }
                     ActiveDialog::SearchHelp | ActiveDialog::Acknowledgments => {}
                 }
             }
@@ -2147,6 +2236,9 @@ impl Component for RekordRipperApp {
                         self.core.send(CoreCommand::DiscoveryCommand(
                             r#"{"action":"search_local"}"#.into(),
                         ));
+                    }
+                    ActiveDialog::UpdateAvailable { .. } => {
+                        let _ = os_win::open_with_default_app(os_win::Updater::RELEASES_URL);
                     }
                     _ => {}
                 }

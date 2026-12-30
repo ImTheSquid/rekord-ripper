@@ -244,24 +244,63 @@ fn pick_dialog(
 }
 
 /// Velopack auto-updater wrapper (Sparkle equivalent on Windows).
+///
+/// Uses GitHub Releases (`Alluja-LLC/rekord-ripper`) by default so installed
+/// Setup.exe builds receive automatic delta & full updates per channel
+/// (`win-x64` / `win-arm64`) without hitting an external feed server.
+/// Set `REKORD_RIPPER_UPDATE_URL` to override with a static HTTP feed URL for
+/// local or staging tests.
+#[derive(Clone)]
 pub struct Updater {
-    feed_url: String,
+    repo_url: String,
+    http_override: Option<String>,
+    explicit_channel: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub enum UpdateOutcome {
-    UpToDate,
-    UpdatedAndRestarting { version: String },
-    Unavailable(String),
-    Error(String),
+pub enum UpdateEvent {
+    UpToDate {
+        interactive: bool,
+    },
+    Available {
+        version: String,
+        notes: String,
+        info: Box<velopack::UpdateInfo>,
+    },
+    DownloadProgress {
+        version: String,
+        percent: i16,
+    },
+    Restarting {
+        version: String,
+    },
+    Unavailable {
+        reason: String,
+        interactive: bool,
+    },
+    Error {
+        detail: String,
+        interactive: bool,
+    },
 }
 
 impl Updater {
-    /// Default release feed URL hosted alongside `updates/appcast.xml`.
+    pub const REPO_URL: &'static str = "https://github.com/Alluja-LLC/rekord-ripper";
+    pub const RELEASES_URL: &'static str = "https://github.com/Alluja-LLC/rekord-ripper/releases/latest";
+
     pub fn new() -> Self {
-        let feed_url = std::env::var("REKORD_RIPPER_UPDATE_URL")
-            .unwrap_or_else(|_| "https://updates.alluja.com/rekord-ripper/win".into());
-        Self { feed_url }
+        let http_override = std::env::var("REKORD_RIPPER_UPDATE_URL")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let explicit_channel = std::env::var("REKORD_RIPPER_UPDATE_CHANNEL")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        Self {
+            repo_url: Self::REPO_URL.to_owned(),
+            http_override,
+            explicit_channel,
+        }
     }
 
     pub fn current_version(&self) -> &'static str {
@@ -273,29 +312,119 @@ impl Updater {
         velopack::VelopackApp::build().run();
     }
 
-    /// Check for updates, download delta/full package, and restart if available.
-    pub fn check_and_apply(&self) -> UpdateOutcome {
-        let source = velopack::sources::HttpSource::new(&self.feed_url);
-        let um = match velopack::UpdateManager::new(source, None, None) {
-            Ok(m) => m,
-            Err(e) => return UpdateOutcome::Unavailable(e.to_string()),
-        };
-        match um.check_for_updates() {
-            Ok(velopack::UpdateCheck::NoUpdateAvailable) | Ok(velopack::UpdateCheck::RemoteIsEmpty) => {
-                UpdateOutcome::UpToDate
-            }
-            Ok(velopack::UpdateCheck::UpdateAvailable(info)) => {
-                let version = info.TargetFullRelease.Version.clone();
-                if let Err(e) = um.download_updates(&info, None) {
-                    return UpdateOutcome::Error(format!("Download failed: {e}"));
-                }
-                if let Err(e) = um.apply_updates_and_restart(&info.TargetFullRelease) {
-                    return UpdateOutcome::Error(format!("Apply failed: {e}"));
-                }
-                UpdateOutcome::UpdatedAndRestarting { version }
-            }
-            Err(e) => UpdateOutcome::Error(e.to_string()),
+    fn build_manager(&self) -> std::result::Result<velopack::UpdateManager, velopack::Error> {
+        let opts = self.explicit_channel.as_ref().map(|ch| velopack::UpdateOptions {
+            ExplicitChannel: Some(ch.clone()),
+            ..Default::default()
+        });
+        if let Some(ref url) = self.http_override {
+            let source = velopack::sources::HttpSource::new(url);
+            velopack::UpdateManager::new(source, opts, None)
+        } else {
+            let source = velopack::sources::GithubSource::new(&self.repo_url, None, false);
+            velopack::UpdateManager::new(source, opts, None)
         }
+    }
+
+    /// Spawn a background check for updates and send the result over `tx`.
+    pub fn start_check(&self, interactive: bool, tx: std::sync::mpsc::Sender<UpdateEvent>) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let um = match me.build_manager() {
+                Ok(m) => m,
+                Err(e) => {
+                    let msg = e.to_string();
+                    let friendly = if msg.to_ascii_lowercase().contains("not installed")
+                        || msg.to_ascii_lowercase().contains("locate")
+                    {
+                        "Self-updates are available in the installed Setup.exe build. Portable and development builds can update from GitHub Releases.".to_owned()
+                    } else {
+                        msg
+                    };
+                    let _ = tx.send(UpdateEvent::Unavailable {
+                        reason: friendly,
+                        interactive,
+                    });
+                    return;
+                }
+            };
+            match um.check_for_updates() {
+                Ok(velopack::UpdateCheck::NoUpdateAvailable)
+                | Ok(velopack::UpdateCheck::RemoteIsEmpty) => {
+                    let _ = tx.send(UpdateEvent::UpToDate { interactive });
+                }
+                Ok(velopack::UpdateCheck::UpdateAvailable(info)) => {
+                    let version = info.TargetFullRelease.Version.clone();
+                    let notes = info.TargetFullRelease.NotesMarkdown.trim().to_owned();
+                    let _ = tx.send(UpdateEvent::Available {
+                        version,
+                        notes,
+                        info,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(UpdateEvent::Error {
+                        detail: e.to_string(),
+                        interactive,
+                    });
+                }
+            }
+        });
+    }
+
+    /// Spawn a background download + restart into `info`, reporting progress on `tx`.
+    pub fn start_download_and_apply(
+        &self,
+        info: velopack::UpdateInfo,
+        tx: std::sync::mpsc::Sender<UpdateEvent>,
+    ) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let version = info.TargetFullRelease.Version.clone();
+            let um = match me.build_manager() {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = tx.send(UpdateEvent::Error {
+                        detail: format!("Update manager unavailable: {e}"),
+                        interactive: true,
+                    });
+                    return;
+                }
+            };
+            let (ptx, prx) = std::sync::mpsc::channel::<i16>();
+            let tx_prog = tx.clone();
+            let ver_prog = version.clone();
+            let prog_thread = std::thread::spawn(move || {
+                let mut last = -1;
+                while let Ok(p) = prx.recv() {
+                    if p != last {
+                        last = p;
+                        let _ = tx_prog.send(UpdateEvent::DownloadProgress {
+                            version: ver_prog.clone(),
+                            percent: p.clamp(0, 100),
+                        });
+                    }
+                }
+            });
+            let dl = um.download_updates(&info, Some(ptx));
+            let _ = prog_thread.join();
+            if let Err(e) = dl {
+                let _ = tx.send(UpdateEvent::Error {
+                    detail: format!("Download failed: {e}"),
+                    interactive: true,
+                });
+                return;
+            }
+            let _ = tx.send(UpdateEvent::Restarting {
+                version: version.clone(),
+            });
+            if let Err(e) = um.apply_updates_and_restart(&info.TargetFullRelease) {
+                let _ = tx.send(UpdateEvent::Error {
+                    detail: format!("Apply failed: {e}"),
+                    interactive: true,
+                });
+            }
+        });
     }
 }
 

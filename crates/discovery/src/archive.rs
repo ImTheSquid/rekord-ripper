@@ -40,6 +40,7 @@ fn strip_copy_suffix(stem: &str) -> &str {
 }
 
 impl Archives {
+    #[cfg(test)]
     pub fn check(&mut self, home: &Path, db: &Inbox, dir: &Path) -> Result<usize> {
         self.check_with_options(home, db, dir, None, false)
     }

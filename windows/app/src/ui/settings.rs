@@ -200,13 +200,48 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                     .into(),
             );
         }
+        let s_auto_upd = sender.clone();
+        rows.push(
+            StackPanel::new()
+                .orientation(Orientation::Vertical)
+                .spacing(2.0)
+                .children((
+                    TextBlock::new()
+                        .text("Automatically check for updates on launch")
+                        .font_size(12.5)
+                        .text_wrapping(TextWrapping::Wrap),
+                    ToggleSwitch::new()
+                        .is_on(state.prefs.auto_check_updates)
+                        .on_toggled(move |on: bool| {
+                            let _ = s_auto_upd.send(AppMessage::SetAutoCheckUpdates(on));
+                        }),
+                ))
+                .into(),
+        );
         let s_upd = sender.clone();
         rows.push(
-            Button::new()
-                .content("Check for Updates…")
-                .on_click(move || {
-                    let _ = s_upd.send(AppMessage::CheckForUpdates);
-                })
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .content(if state.update_busy {
+                            "Checking…"
+                        } else {
+                            "Check for Updates…"
+                        })
+                        .is_enabled(!state.update_busy)
+                        .on_click(move || {
+                            let _ = s_upd.send(AppMessage::CheckForUpdates);
+                        }),
+                    Button::new()
+                        .content("GitHub Releases")
+                        .on_click(|| {
+                            let _ = crate::os_win::open_with_default_app(
+                                crate::os_win::Updater::RELEASES_URL,
+                            );
+                        }),
+                ))
                 .into(),
         );
         if let Some(ref upd_msg) = state.update_status {

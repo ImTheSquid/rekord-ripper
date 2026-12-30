@@ -301,6 +301,56 @@ pub fn build_active_dialog(
                 )
                 .on_closed(on_closed)
         }
+        ActiveDialog::UpdateAvailable { version, notes } => {
+            let mut items: Vec<View> = vec![
+                TextBlock::new()
+                    .text(format!(
+                        "Rekord Ripper v{version} is ready to install (you currently have v{}).",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .font_size(13.0)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            ];
+            if !notes.is_empty() {
+                items.push(
+                    TextBlock::new()
+                        .text(notes.as_str())
+                        .font_size(12.0)
+                        .foreground(Brush::Solid(TEXT_MUTED))
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into(),
+                );
+            }
+            items.push(
+                TextBlock::new()
+                    .text("Rekord Ripper will download the update in the background and restart automatically.")
+                    .font_size(11.5)
+                    .foreground(Brush::Solid(TEXT_MUTED))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+            ContentDialog::new()
+                .is_open(true)
+                .title(format!("Update Available — v{version}"))
+                .primary_button_text("Download & Restart")
+                .secondary_button_text("View on GitHub")
+                .close_button_text("Later")
+                .default_button(ContentDialogButton::Primary)
+                .content(
+                    ScrollViewer::new()
+                        .width(440.0)
+                        .max_height(360.0)
+                        .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                        .content(
+                            StackPanel::new()
+                                .orientation(Orientation::Vertical)
+                                .spacing(8.0)
+                                .children(items),
+                        ),
+                )
+                .on_closed(on_closed)
+        }
         ActiveDialog::QuitWarning { detail } => ContentDialog::new()
             .is_open(true)
             .title("Quit Rekord Ripper?")

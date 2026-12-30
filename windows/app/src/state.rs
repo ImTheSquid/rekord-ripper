@@ -413,6 +413,10 @@ pub enum ActiveDialog {
     SearchHelp,
     Acknowledgments,
     About,
+    UpdateAvailable {
+        version: String,
+        notes: String,
+    },
     QuitWarning {
         detail: String,
     },
@@ -628,6 +632,7 @@ pub struct AppState {
     pub toast_deadline: Option<std::time::Instant>,
     pub polled_once: bool,
     pub update_status: Option<String>,
+    pub update_busy: bool,
     pub confirmations: Vec<ConfirmSnapshot>,
     pub presented_confirm: Option<ConfirmKind>,
     pub queue_entries: Vec<Entry>,
@@ -713,6 +718,7 @@ impl AppState {
             toast_deadline: None,
             polled_once: false,
             update_status: None,
+            update_busy: false,
             confirmations: Vec::new(),
             presented_confirm: None,
             queue_entries: Vec::new(),
