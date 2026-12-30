@@ -416,6 +416,189 @@ pub(crate) fn parse_untagged_filename(stem: &str) -> Option<(String, String, Str
     (!a.is_empty() && !t.is_empty()).then_some((a, t, String::new()))
 }
 
+/// Strip trailing studio/mastering/encoding words (e.g. `FIN`, `FINAL`,
+/// `MASTER`, `320k`, `24bit`, `v2`) from a filename segment without ever
+/// stripping mix/version markers (`remix`, `rmx`, `vip`, `edit`, `dub`, etc.).
+fn is_bounce_token(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "fin"
+            | "final"
+            | "master"
+            | "mastered"
+            | "mstr"
+            | "premaster"
+            | "unmastered"
+            | "mixdown"
+            | "bounce"
+            | "wav"
+            | "mp3"
+            | "flac"
+            | "aiff"
+            | "aif"
+            | "m4a"
+            | "320"
+            | "320k"
+            | "320kbps"
+            | "256k"
+            | "256kbps"
+            | "192k"
+            | "192kbps"
+            | "128k"
+            | "128kbps"
+            | "16bit"
+            | "24bit"
+            | "32bit"
+            | "44k"
+            | "441"
+            | "44100"
+            | "48k"
+            | "48000"
+    ) || (lower.starts_with('v')
+        && lower.len() == 2
+        && lower.as_bytes()[1].is_ascii_digit())
+}
+
+fn strip_master_suffix(s: &str) -> String {
+    let mut cur = s.trim();
+    loop {
+        let trimmed = cur.trim_end_matches(|c: char| matches!(c, ' ' | '_' | '-' | '.' | ')' | ']'));
+        let Some((head, tail)) =
+            trimmed.rsplit_once(|c: char| matches!(c, ' ' | '_' | '-' | '.' | '(' | '['))
+        else {
+            break;
+        };
+        if !head.trim().is_empty() && is_bounce_token(tail) {
+            cur = head.trim_end_matches(|c: char| matches!(c, ' ' | '_' | '-' | '.' | '(' | '['));
+        } else {
+            break;
+        }
+    }
+    title(cur)
+}
+
+/// Clean a producer bounce filename stem (e.g. `warpmode170_320k`,
+/// `Trap Queen 175bpm`, `Track_174_master`) down to its normalized base title.
+/// Returns `None` when nothing was stripped or the result is too short.
+fn clean_bounce_stem(stem: &str) -> Option<String> {
+    let orig = title(stem);
+    let mut cur = stem.trim();
+    let mut stripped_meta = false;
+
+    loop {
+        let trimmed = cur.trim_end_matches(|c: char| matches!(c, ' ' | '_' | '-' | '.'));
+        // Strip trailing parenthesized/bracketed BPM or bounce tags, e.g. `(170)` or `[320k]`.
+        if let Some((open, _close)) = [('(', ')'), ('[', ']')]
+            .into_iter()
+            .find(|(_, c)| trimmed.ends_with(*c))
+            && let Some(pos) = trimmed.rfind(open)
+        {
+            let inner = trimmed[pos + 1..trimmed.len() - 1].trim();
+            let head = trimmed[..pos].trim_end();
+            let bpm_inner = inner
+                .to_ascii_lowercase()
+                .strip_suffix("bpm")
+                .unwrap_or(inner)
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .is_some_and(|n| (50..=300).contains(&n));
+            let bounce_inner = !inner.is_empty()
+                && inner
+                    .split(|c: char| matches!(c, ' ' | '_' | '-' | '.'))
+                    .filter(|t| !t.is_empty())
+                    .all(is_bounce_token);
+            if !head.is_empty() && (bpm_inner || bounce_inner) {
+                cur = head;
+                stripped_meta = true;
+                continue;
+            }
+        }
+        // Strip trailing separated bounce/encoding token or `<bpm>bpm` or `_<bpm>`.
+        if let Some(sep_idx) = trimmed.rfind(|c: char| matches!(c, ' ' | '_' | '-' | '.')) {
+            let sep = trimmed.as_bytes()[sep_idx] as char;
+            let head = &trimmed[..sep_idx];
+            let tail = &trimmed[sep_idx + 1..];
+            if !head.trim().is_empty() && !tail.is_empty() {
+                let tail_lower = tail.to_ascii_lowercase();
+                let explicit_bpm = tail_lower
+                    .strip_suffix("bpm")
+                    .and_then(|d| d.trim().parse::<u16>().ok())
+                    .is_some_and(|n| (50..=300).contains(&n));
+                let sep_bpm = (sep == '_' || stripped_meta)
+                    && tail.parse::<u16>().ok().is_some_and(|n| (50..=300).contains(&n));
+                if is_bounce_token(tail) || explicit_bpm || sep_bpm {
+                    cur = head;
+                    stripped_meta = true;
+                    continue;
+                }
+            }
+        }
+        // Strip a BPM glued directly onto a word (e.g. `warpmode170` after stripping `_320k`,
+        // or `warpmode170bpm`), requiring a 4+ letter alphabetic prefix.
+        let lower = trimmed.to_ascii_lowercase();
+        let (body, had_bpm_word) = match lower.strip_suffix("bpm") {
+            Some(rest) => (&trimmed[..rest.len()], true),
+            None => (trimmed, false),
+        };
+        if had_bpm_word || stripped_meta {
+            let digit_start = body
+                .rfind(|c: char| !c.is_ascii_digit())
+                .map_or(0, |i| i + 1);
+            let digits = &body[digit_start..];
+            let prefix = &body[..digit_start];
+            if (2..=3).contains(&digits.len())
+                && digits.parse::<u16>().ok().is_some_and(|n| (50..=300).contains(&n))
+                && prefix.len() >= 4
+                && prefix.chars().last().is_some_and(|c| c.is_ascii_alphabetic())
+            {
+                cur = prefix;
+                stripped_meta = true;
+                continue;
+            }
+        }
+        break;
+    }
+
+    let cleaned = title(cur);
+    (stripped_meta && cleaned.len() >= 3 && cleaned != orig).then_some(cleaned)
+}
+
+/// Strip trailing `[...]` / `(...)` remix or tag brackets to obtain the base title
+/// (e.g. `"WARPmode [tetra rmx]"` -> `"warpmode"`).
+fn base_title(s: &str) -> Option<String> {
+    let full = title(s);
+    let mut cur = s.trim();
+    loop {
+        let trimmed = cur.trim_end();
+        let Some((open, _)) = [('(', ')'), ('[', ']')]
+            .into_iter()
+            .find(|(_, c)| trimmed.ends_with(*c))
+        else {
+            break;
+        };
+        let Some(pos) = trimmed.rfind(open) else {
+            break;
+        };
+        let head = trimmed[..pos].trim_end();
+        if head.is_empty() {
+            break;
+        }
+        cur = head;
+    }
+    let base = title(cur);
+    (base.len() >= 5 && base != full).then_some(base)
+}
+
+fn split_credit_clean(s: &str) -> Option<(String, String)> {
+    [" - ", " – ", " — "]
+        .iter()
+        .find_map(|sep| s.split_once(sep))
+        .map(|(a, t)| (strip_master_suffix(a), strip_master_suffix(t)))
+        .filter(|(a, t)| !a.is_empty() && !t.is_empty())
+}
+
 fn untagged_tempo_title(stem: &str) -> Option<String> {
     use std::sync::LazyLock;
     static BPM: LazyLock<regex::Regex> =
@@ -427,11 +610,16 @@ fn untagged_tempo_title(stem: &str) -> Option<String> {
 
 pub struct Key {
     t: String,
+    t_clean: String,
     artist: String,
+    has_artist_tag: bool,
     full: String,
     stem: String,
     credit: Option<(String, String)>,
+    credit_clean: Option<(String, String)>,
     tempo_title: Option<String>,
+    bounce_title: Option<String>,
+    bounce_stem: Option<String>,
     album: String,
     album_artist: String,
     seconds: i64,
@@ -441,6 +629,8 @@ impl Key {
         let filename = f.stem();
         let stem = title(&filename);
         let (mut t, mut artist, mut album) = (title(&f.title), norm(&f.artist), norm(&f.album));
+        let has_artist_tag = !artist.is_empty();
+        let mut t_clean = strip_master_suffix(&f.title);
         if t.is_empty()
             && artist.is_empty()
             && let Some((fa, ft, falb)) = parse_untagged_filename(&filename)
@@ -451,15 +641,26 @@ impl Key {
                 album = falb;
             }
         }
+        if t_clean.is_empty() {
+            t_clean = strip_master_suffix(&filename);
+        }
         let tempo_title = if artist.is_empty() && (t.is_empty() || t == stem) {
             untagged_tempo_title(&filename)
+        } else {
+            None
+        };
+        let bounce_title = (!f.title.is_empty()).then(|| clean_bounce_stem(&f.title)).flatten();
+        let bounce_stem = if f.title.is_empty() || t == stem {
+            clean_bounce_stem(&filename)
         } else {
             None
         };
         Self {
             full: format!("{artist}{t}"),
             t,
+            t_clean,
             artist,
+            has_artist_tag,
             stem,
             credit: split_credit(&f.title).or_else(|| {
                 f.title
@@ -467,7 +668,11 @@ impl Key {
                     .then(|| split_credit(&filename))
                     .flatten()
             }),
+            credit_clean: split_credit_clean(&f.title)
+                .or_else(|| split_credit_clean(&filename)),
             tempo_title,
+            bounce_title,
+            bounce_stem,
             album,
             album_artist: norm(&f.album_artist),
             seconds: f.seconds,
@@ -477,6 +682,7 @@ impl Key {
 pub struct Query {
     promo: Option<String>,
     t: String,
+    base: Option<String>,
     credited: Option<(String, String)>,
     credit: Option<(String, String)>,
     artist: String,
@@ -501,6 +707,7 @@ impl Query {
                 .then(|| promotional(&r.title()))
                 .flatten(),
             t: title(&r.title()),
+            base: base_title(&r.title()),
             credit: split_credit(&r.title()),
             credited: r.credited_track().map(|(a, t)| (norm(&a), title(&t))),
             artist: norm(&m.artist),
@@ -516,6 +723,42 @@ impl Query {
     pub fn matches_download(&self, k: &Key) -> bool {
         self.matches_track(k, false)
     }
+    /// Relaxed match used ONLY in the Browser Downloads watcher for a track the
+    /// user explicitly approved to download manually (`browser`/`opened`), where
+    /// producers frequently drop remix brackets or append BPM/bitrate suffixes
+    /// (e.g. `warpmode170_320k.mp3` for `WARPmode [tetra rmx]`).
+    pub fn matches_approved_download(&self, k: &Key) -> bool {
+        if self.album > 0
+            || self.seconds <= 0
+            || k.seconds <= 0
+            || self.seconds.abs_diff(k.seconds) > 4
+        {
+            return false;
+        }
+        let (credit_left, credit_right) = k
+            .credit_clean
+            .as_ref()
+            .map_or(("", ""), |(l, r)| (l.as_str(), r.as_str()));
+        let candidates = [
+            k.t.as_str(),
+            k.t_clean.as_str(),
+            k.stem.as_str(),
+            k.bounce_title.as_deref().unwrap_or(""),
+            k.bounce_stem.as_deref().unwrap_or(""),
+            credit_left,
+            credit_right,
+        ];
+        if self.t.len() >= 5 && candidates.iter().any(|c| *c == self.t) {
+            return true;
+        }
+        if let Some(base) = &self.base
+            && base.len() >= 5
+            && candidates.iter().any(|c| *c == base.as_str())
+        {
+            return true;
+        }
+        false
+    }
     fn likely(&self, k: &Key) -> bool {
         if self.album > 0
             || self.t.len() < 5
@@ -528,8 +771,20 @@ impl Query {
         let same_artist =
             !k.artist.is_empty() && (self.artist == k.artist || self.uploader == k.artist);
         let t = self.promo.as_ref().unwrap_or(&self.t);
-        let same_title = t == &k.t || t == &k.stem || t == &k.full;
+        let same_title = t == &k.t
+            || t == &k.stem
+            || t == &k.full
+            || k.bounce_stem.as_deref() == Some(t.as_str())
+            || k.bounce_title.as_deref() == Some(t.as_str());
+        let same_base = self.base.as_deref().is_some_and(|b| {
+            b.len() >= 5
+                && (k.t == b
+                    || k.stem == b
+                    || k.bounce_stem.as_deref() == Some(b)
+                    || k.bounce_title.as_deref() == Some(b))
+        });
         (same_title && (same_artist || t.len() >= 8))
+            || same_base
             || (same_artist
                 && t.len() >= 7
                 && k.t.len() >= 7
@@ -539,14 +794,17 @@ impl Query {
         if self.t.len() < 3 || self.album > 0 {
             return false;
         }
-        let artist = !k.artist.is_empty()
-            && [
-                self.artist.as_str(),
-                self.uploader.as_str(),
-                self.slug.as_str(),
-            ]
-            .iter()
-            .any(|a| !a.is_empty() && (k.artist == *a || (a.len() >= 5 && k.artist.contains(a))));
+        let artist_eq = |candidate: &str| {
+            !candidate.is_empty()
+                && [
+                    self.artist.as_str(),
+                    self.uploader.as_str(),
+                    self.slug.as_str(),
+                ]
+                .iter()
+                .any(|a| !a.is_empty() && (candidate == *a || (a.len() >= 5 && candidate.contains(a))))
+        };
+        let artist = artist_eq(&k.artist);
         let duration = self.seconds > 0 && k.seconds > 0;
         if duration
             && self.seconds.abs_diff(k.seconds) <= 2
@@ -569,6 +827,21 @@ impl Query {
                 .is_some_and(|(a, t)| a == &k.artist && t == &k.t)
         {
             return true;
+        }
+        // Normal `Artist - Title [FIN/MASTER/320k]` or reversed `Title - Artist [FIN/MASTER]`
+        // producer bounces (e.g. `I GOT 100 - HAVOC FIN.wav` for `HAVOC — I GOT 100`).
+        // Never override an explicit conflicting artist tag on the file.
+        if (!k.has_artist_tag || artist)
+            && let Some((left, right)) = &k.credit_clean
+        {
+            if (right == &self.t && artist_eq(left)) || (left == &self.t && artist_eq(right)) {
+                return true;
+            }
+            if let Some((req_a, req_t)) = &self.credit
+                && ((left == req_t && right == req_a) || (left == req_a && right == req_t))
+            {
+                return true;
+            }
         }
         if duration && self.seconds.abs_diff(k.seconds) <= 2 && self.t.len() >= 12 {
             // Artist-uploaded MP3 with no tags and a tempo appended by the DJ.
@@ -598,7 +871,12 @@ impl Query {
                 return true;
             }
         }
-        let direct = self.t == k.t || self.t == k.full || self.t == k.stem;
+        let direct = self.t == k.t
+            || self.t == k.t_clean
+            || self.t == k.full
+            || self.t == k.stem
+            || k.bounce_stem.as_deref() == Some(self.t.as_str())
+            || k.bounce_title.as_deref() == Some(self.t.as_str());
         let named = [&self.artist, &self.uploader]
             .iter()
             .any(|a| !a.is_empty() && k.stem == format!("{a}{}", self.t));
@@ -1264,6 +1542,7 @@ mod tests {
         let mut q = Query {
             promo: None,
             t: "skeleton".into(),
+            base: None,
             credited: None,
             credit: None,
             artist: "yola".into(),

@@ -102,7 +102,13 @@ fn check_album(folder: &Path, tracks: &[Download]) -> Result<()> {
     Ok(())
 }
 
-fn move_download(db: &Inbox, home: &Path, linked: &LinkedFiles, tracks: &[Download]) -> Result<()> {
+fn move_download(
+    db: &Inbox,
+    home: &Path,
+    linked: &LinkedFiles,
+    tracks: &[Download],
+    bind_request_id: Option<i64>,
+) -> Result<()> {
     let first = &tracks.first().context("No downloads")?.0;
     let album = tracks.len() > 1;
     let (from, root) = if album {
@@ -138,6 +144,22 @@ fn move_download(db: &Inbox, home: &Path, linked: &LinkedFiles, tracks: &[Downlo
         tx.execute(
             "INSERT OR REPLACE INTO copied(source,stamp,destination) VALUES(?1,?2,?3)",
             params![source.to_str(), signature, dest.to_str()],
+        )?;
+    }
+    if !album
+        && let Some(req_id) = bind_request_id
+        && let Some(dest_str) = to.to_str()
+    {
+        tx.execute("DELETE FROM match_memory WHERE id=?1", [req_id])?;
+        tx.execute(
+            "INSERT INTO details(id,manual_path) VALUES(?1,?2)
+             ON CONFLICT(id) DO UPDATE SET manual_path=COALESCE(details.manual_path, excluded.manual_path)",
+            params![req_id, dest_str],
+        )?;
+        tx.execute(
+            "UPDATE batch SET state='saved', note='Saved · waiting for scan', updated=unixepoch()
+             WHERE id=?1 AND state IN ('browser','opened')",
+            [req_id],
         )?;
     }
     rename_exclusive(from, &to)?;
@@ -256,17 +278,21 @@ impl Downloads {
         if self.cache.is_empty() {
             return Ok((imported, audio_count, probed_count));
         }
-        // Also match against approved Bandcamp releases whose artist/title may
-        // differ slightly from the SoundCloud discovery metadata.
+        // Also match against approved browser/Bandcamp releases whose downloaded
+        // filename or artist/title may differ slightly from SoundCloud metadata.
         let bc_prices = crate::batch::prices(db)?;
+        let mut approved_browser: HashSet<i64> = HashSet::new();
         let mut approved_bc: HashMap<i64, crate::bandcamp::Release> = HashMap::new();
         for e in crate::batch::entries(db)?.into_iter().filter(|e| e.page()) {
+            approved_browser.insert(e.id());
             let Some(url) = e.pick.bc() else { continue };
             if let Some(rel) = bc_prices.get(&url) {
                 approved_bc.insert(e.id(), rel.clone());
             }
         }
         let mut chosen = HashSet::new();
+        let mut bind_for_key: HashMap<Download, i64> = HashMap::new();
+        let mut approved_candidates: Vec<(i64, Query, Option<Query>)> = Vec::new();
         for row in queue::snapshot(db)?.into_iter().filter(|r| {
             r.group == Group::Need
                 && (r
@@ -275,7 +301,7 @@ impl Downloads {
                     .is_none_or(|h| h.reason == "Missing")
                     || r.request
                         .as_ref()
-                        .is_some_and(|req| approved_bc.contains_key(&req.item.id)))
+                        .is_some_and(|req| approved_browser.contains(&req.item.id)))
         }) {
             let Some(r) = row.request else { continue };
             let q = Query::new(&r);
@@ -309,6 +335,11 @@ impl Downloads {
                 .collect();
             if let [(key, _)] = matches.as_slice() {
                 chosen.insert((*key).clone());
+                if approved_browser.contains(&r.item.id) {
+                    bind_for_key.entry((*key).clone()).or_insert(r.item.id);
+                }
+            } else if matches.is_empty() && approved_browser.contains(&r.item.id) {
+                approved_candidates.push((r.item.id, q, bc_query));
             }
             let album_specs: Vec<(String, String, usize)> = {
                 let mut specs = Vec::new();
@@ -371,6 +402,38 @@ impl Downloads {
                 }
             }
         }
+        // Pass 2: for explicitly approved browser downloads that did not match
+        // strictly (e.g. producer bounce `warpmode170_320k.mp3` for
+        // `WARPmode [tetra rmx]`), allow a unique 1-to-1 duration + base-title
+        // match and bind the moved file to that request.
+        if !approved_candidates.is_empty() {
+            let mut by_file: HashMap<Download, Vec<i64>> = HashMap::new();
+            let mut by_req: HashMap<i64, Vec<Download>> = HashMap::new();
+            for (req_id, q, bc_query) in &approved_candidates {
+                for (k, v) in &self.cache {
+                    if is_pending(&k.0) || chosen.contains(k) {
+                        continue;
+                    }
+                    let key = Key::new(v);
+                    if q.matches_approved_download(&key)
+                        || bc_query
+                            .as_ref()
+                            .is_some_and(|bq| bq.matches_approved_download(&key))
+                    {
+                        by_file.entry(k.clone()).or_default().push(*req_id);
+                        by_req.entry(*req_id).or_default().push(k.clone());
+                    }
+                }
+            }
+            for (req_id, files) in by_req {
+                if let [file_key] = files.as_slice()
+                    && by_file.get(file_key).is_some_and(|reqs| reqs.len() == 1)
+                {
+                    chosen.insert(file_key.clone());
+                    bind_for_key.insert(file_key.clone(), req_id);
+                }
+            }
+        }
         let mut count = imported;
         let mut done = HashSet::new();
         let mut failure = None;
@@ -378,6 +441,7 @@ impl Downloads {
             if done.contains(&key) {
                 continue;
             }
+            let bind_id = bind_for_key.get(&key).copied();
             let parent = key.0.parent().unwrap();
             let entry = &self.cache[&key];
             let album = &entry.album;
@@ -405,7 +469,8 @@ impl Downloads {
             } else {
                 vec![key]
             };
-            match move_download(db, home, linked, &tracks) {
+            let single_bind = (tracks.len() == 1).then_some(bind_id).flatten();
+            match move_download(db, home, linked, &tracks, single_bind) {
                 Ok(()) => count += tracks.len(),
                 Err(e) => {
                     failure.get_or_insert(e);
@@ -566,14 +631,14 @@ mod tests {
         }
         fs::write(source.join("cover.jpg"), b"cover")?;
         let linked = LinkedFiles::default();
-        let attempt = || move_download(&db, home, &linked, &tracks);
+        let attempt = || move_download(&db, home, &linked, &tracks, None);
         assert!(attempt().is_err()); // even an empty destination must survive
         fs::remove_dir(&dest)?;
         fs::write(source.join("unrelated.wav"), b"other")?;
         assert!(attempt().is_err());
         fs::remove_file(source.join("unrelated.wav"))?;
         let referenced = LinkedFiles::from([identity(&tracks[1].0)?]);
-        assert!(move_download(&db, home, &referenced, &tracks).is_err());
+        assert!(move_download(&db, home, &referenced, &tracks, None).is_err());
         assert_eq!(
             db.0.query_row("SELECT count(*) FROM copied", [], |r| r.get::<_, i64>(0))?,
             0
@@ -606,6 +671,7 @@ mod tests {
                 home,
                 &LinkedFiles::default(),
                 std::slice::from_ref(&song),
+                None,
             )
         };
         assert!(attempt().is_err());
@@ -732,6 +798,111 @@ mod tests {
         assert!(!alb_dir.exists());
         assert!(albums_out.join("NVADRZ - he says, she says.wav").is_file());
         assert!(albums_out.join("Other Artist - Sibling Track.wav").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn producer_bounce_and_reversed_title_artist_browser_downloads_match() -> Result<()> {
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+        db.0.execute("INSERT INTO settings VALUES('baseline','0')", [])?;
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("Downloads");
+        let out = home.path().join("Documents/dj");
+        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(&out)?;
+
+        // Case 1: Reversed "Title - Artist FIN.wav" for "HAVOC — I GOT 100".
+        let mut havoc = Link::parse("https://soundcloud.com/havoc/i-got-100")?;
+        havoc.meta = Some(Meta {
+            artist: "HAVOC".into(),
+            uploader: "HAVOC".into(),
+            title: "I GOT 100".into(),
+            seconds: 2,
+            ..Default::default()
+        });
+        // Case 2: Approved browser download "warpmode170_320k.mp3" for "tetra, wolfmagic — WARPmode [tetra rmx]".
+        let mut warp = Link::parse("https://soundcloud.com/tetra/warpmode-tetra-rmx")?;
+        warp.meta = Some(Meta {
+            artist: "tetra, wolfmagic".into(),
+            uploader: "tetra".into(),
+            title: "WARPmode [tetra rmx]".into(),
+            seconds: 2,
+            buy: Some("https://hypeddit.com/tetra/warpmode".into()),
+            ..Default::default()
+        });
+        db.save(&[havoc, warp])?;
+
+        // Approve both as browser downloads (matching the user's "browser · Waiting for download" state).
+        for mut e in crate::batch::entries(&db)? {
+            e.pick = crate::batch::Pick::new(crate::offers::Choice::page(
+                "Artist link",
+                &e.req.label(),
+                &e.req.item.url,
+            ));
+            e.set(&db, "browser", "Waiting for download")?;
+        }
+
+        let s1 = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=2",
+                "-c:a",
+                "pcm_s24le",
+            ])
+            .arg(dir.join("I GOT 100 - HAVOC FIN.wav"))
+            .status()?;
+        assert!(s1.success());
+
+        let s2 = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=2",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "320k",
+            ])
+            .arg(dir.join("warpmode170_320k.mp3"))
+            .status()?;
+        assert!(s2.success());
+
+        let mut watch = Downloads::default();
+        assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 0);
+        assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 2);
+        assert!(out.join("I GOT 100 - HAVOC FIN.wav").is_file());
+        assert!(out.join("warpmode170_320k.mp3").is_file());
+
+        // Index Singles into inventory and verify BOTH tracks now land in Group::Downloaded!
+        for file_path in [
+            out.join("I GOT 100 - HAVOC FIN.wav"),
+            out.join("warpmode170_320k.mp3"),
+        ] {
+            let local = Local::probe(&file_path)?;
+            let sig = stamp(&file_path)?;
+            db.0.execute(
+                "INSERT INTO inventory(path,stamp,info,decision,active) VALUES(?1,?2,?3,'auto',1)",
+                params![file_path.to_str(), sig, serde_json::to_string(&local)?],
+            )?;
+        }
+        let rows = queue::snapshot(&db)?;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|r| r.group == Group::Downloaded),
+            "expected both tracks in Downloaded, got: {:?}",
+            rows.iter()
+                .map(|r| (r.label(), r.group, r.status()))
+                .collect::<Vec<_>>()
+        );
         Ok(())
     }
 }
