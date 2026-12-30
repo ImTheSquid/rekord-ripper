@@ -635,8 +635,12 @@ impl Engine {
         if !self.live {
             return Ok(());
         }
-        self.downloads
+        let moved = self
+            .downloads
             .check(&self.home, &self.db, &self.watch.linked)?;
+        if moved > 0 {
+            self.library_status = self.watch.run(&mut self.db, &self.home, writable)?;
+        }
         if !writable {
             self.library_status = "Waiting for Rekordbox to close before filing".into();
             return Ok(());

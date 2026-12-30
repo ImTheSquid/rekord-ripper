@@ -25,6 +25,20 @@ pub struct Archives {
     failed: HashSet<(PathBuf, String, i64)>,
 }
 
+/// Strip a trailing browser duplicate suffix like `" (1)"` from a ZIP stem.
+fn strip_copy_suffix(stem: &str) -> &str {
+    let trimmed = stem.trim_end();
+    if let Some(open) = trimmed.rfind(" (")
+        && trimmed.ends_with(')')
+    {
+        let digits = &trimmed[open + 2..trimmed.len() - 1];
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return &trimmed[..open];
+        }
+    }
+    trimmed
+}
+
 impl Archives {
     pub fn check(&mut self, home: &Path, db: &Inbox, dir: &Path) -> Result<usize> {
         if !db.0.query_row(
@@ -82,13 +96,20 @@ impl Archives {
             {
                 continue;
             }
-            let name = norm(&path.file_stem().unwrap().to_string_lossy());
+            let raw_stem = path.file_stem().unwrap().to_string_lossy();
+            let name = norm(strip_copy_suffix(&raw_stem));
             let md = f.metadata()?;
-            let born = md
+            let created = md
                 .created()
-                .or_else(|_| md.modified())?
-                .duration_since(UNIX_EPOCH)?
-                .as_secs();
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let modified = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let born = created.max(modified);
             let matches = wanted
                 .iter()
                 .filter(|(_, since, r, _)| {
