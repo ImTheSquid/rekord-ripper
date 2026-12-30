@@ -112,7 +112,7 @@ if ($PackVelopack) {
         "--outputDir", $Releases
     )
     if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesFile) -and (Test-Path $ReleaseNotesFile)) {
-        $vpkArgs += @("--releaseNotes", (Resolve-Path $ReleaseNotesFile))
+        $vpkArgs += @("--releaseNotes", (Resolve-Path $ReleaseNotesFile).Path)
     }
     if (-not [string]::IsNullOrWhiteSpace($SignParams)) {
         $vpkArgs += @("--signParams", $SignParams)

@@ -6,9 +6,15 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional existing tag (e.g. v3.0.0) to package and publish Windows release assets to
+        required: false
+        default: ""
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -162,10 +168,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+          $tag = if ("${{ inputs.release_tag }}") { "${{ inputs.release_tag }}" } elseif ("${{ github.ref }}".StartsWith("refs/tags/v")) { "${{ github.ref_name }}" } else { "" }
+          if ($tag) {
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
-            $body = gh release view "${{ github.ref_name }}" --json body --jq .body 2>$null
+            $body = gh release view "$tag" --json body --jq .body 2>$null
             $ok = ($LASTEXITCODE -eq 0)
             $ErrorActionPreference = $prevEap
             if ($ok -and -not [string]::IsNullOrWhiteSpace($body)) {
@@ -178,17 +185,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ver = if ("${{ github.ref_name }}" -match '^v(.+)$') { $Matches[1] } else { "" }
-          $argsList = @(
-            "-Target", "${{ matrix.target }}",
-            "-Channel", "${{ matrix.channel }}",
-            "-PackVelopack",
-            "-DeltaFromGitHub",
-            "-GitHubToken", $env:GITHUB_TOKEN
-          )
-          if ($ver) { $argsList += @("-Version", $ver) }
-          if (Test-Path release-notes.md) { $argsList += @("-ReleaseNotesFile", "release-notes.md") }
-          ./scripts/build-windows-app.ps1 @argsList
+          $tag = if ("${{ inputs.release_tag }}") { "${{ inputs.release_tag }}" } elseif ("${{ github.ref }}".StartsWith("refs/tags/v")) { "${{ github.ref_name }}" } else { "" }
+          $ver = if ($tag -match '^v(.+)$') { $Matches[1] } else { "" }
+          $params = @{
+            Target          = "${{ matrix.target }}"
+            Channel         = "${{ matrix.channel }}"
+            PackVelopack    = $true
+            DeltaFromGitHub = $true
+            GitHubToken     = $env:GITHUB_TOKEN
+          }
+          if ($ver) { $params.Version = $ver }
+          if (Test-Path release-notes.md) { $params.ReleaseNotesFile = "release-notes.md" }
+          ./scripts/build-windows-app.ps1 @params
 
       - name: Upload Windows installer artifacts
         uses: actions/upload-artifact@v4
@@ -199,9 +207,10 @@ jobs:
   publish-windows-release:
     needs: [test-windows, package-windows]
     if: >-
-      success() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.test-windows.outputs.on_main == 'true'
+      success() && (
+        (startsWith(github.ref, 'refs/tags/v') && needs.test-windows.outputs.on_main == 'true') ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && startsWith(inputs.release_tag, 'v'))
+      )
     runs-on: windows-latest
     permissions:
       contents: write
@@ -223,7 +232,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = if ("${{ inputs.release_tag }}") { "${{ inputs.release_tag }}" } else { "${{ github.ref_name }}" }
           $ver = $tag -replace '^v', ''
           foreach ($ch in @("win-x64", "win-arm64")) {
             $dir = "releases-staging/rekord-ripper-windows-$ch"
