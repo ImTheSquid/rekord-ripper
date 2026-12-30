@@ -18,6 +18,8 @@ pub struct Meta {
     pub seconds: i64,
     pub buy: Option<String>,
     pub count: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sc_free_download: bool,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +64,10 @@ pub fn web(raw: &str) -> Option<String> {
 fn soundcloud(r: &Value) -> Meta {
     let uploader = field(&r["user"], "username");
     let artist = field(&r["publisher_metadata"], "artist");
+    let count = r["track_count"].as_u64().unwrap_or(0) as usize;
+    let sc_free_download = count == 0
+        && r["downloadable"].as_bool() == Some(true)
+        && r["has_downloads_left"].as_bool() != Some(false);
     Meta {
         title: field(r, "title"),
         artist: if artist.is_empty() {
@@ -76,7 +82,8 @@ fn soundcloud(r: &Value) -> Meta {
             .unwrap_or(0)
             .div_ceil(1000) as i64,
         buy: web(&field(r, "purchase_url")),
-        count: r["track_count"].as_u64().unwrap_or(0) as usize,
+        count,
+        sc_free_download,
     }
 }
 
@@ -404,6 +411,14 @@ fn extract(raw: &str, sc: bool, store: bool) -> Result<Meta> {
     let track = field(&v, "track");
     let artist = field(&v, "artist");
     let uploader = field(&v, "uploader");
+    let count = v["entries"].as_array().map_or(0, Vec::len);
+    let sc_free_download = sc
+        && count == 0
+        && (v["formats"]
+            .as_array()
+            .is_some_and(|fs| fs.iter().any(|f| f["format_id"].as_str() == Some("download")))
+            || (v["downloadable"].as_bool() == Some(true)
+                && v["has_downloads_left"].as_bool() != Some(false)));
     Ok(Meta {
         title: if track.is_empty() {
             field(&v, "title")
@@ -417,8 +432,9 @@ fn extract(raw: &str, sc: bool, store: bool) -> Result<Meta> {
         },
         uploader,
         seconds: v["duration"].as_f64().unwrap_or(0.).ceil() as i64,
-        count: v["entries"].as_array().map_or(0, Vec::len),
+        count,
         buy: if store { web(raw) } else { None },
+        sc_free_download,
     })
 }
 
@@ -446,6 +462,31 @@ mod tests {
             901
         );
         assert!(web("file:///abc").is_none());
+
+        assert!(
+            soundcloud(&serde_json::json!({
+                "downloadable": true,
+                "has_downloads_left": true,
+                "duration": 180000
+            }))
+            .sc_free_download
+        );
+        assert!(
+            !soundcloud(&serde_json::json!({
+                "downloadable": true,
+                "has_downloads_left": false,
+                "duration": 180000
+            }))
+            .sc_free_download
+        );
+        assert!(
+            !soundcloud(&serde_json::json!({
+                "downloadable": true,
+                "has_downloads_left": true,
+                "track_count": 4
+            }))
+            .sc_free_download
+        );
     }
 
     #[test]

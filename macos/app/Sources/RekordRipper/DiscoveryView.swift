@@ -104,7 +104,7 @@ final class DiscoveryModel {
             || ["Check", "Wanted", "Loading…", "Review", "Retry"].contains(row.status) {
             return 0
         }
-        if ["Offer ↗", "Soulseek", "Artist ↗"].contains(row.status) || jobState == "pick" {
+        if ["SC Free DL", "Offer ↗", "Soulseek", "Artist ↗"].contains(row.status) || jobState == "pick" {
             return 1
         }
         if ["queued", "running", "browser", "opened"].contains(jobState) || row.status == "Queued" {
@@ -514,10 +514,14 @@ struct DiscoverySnapshot: Decodable {
             let editable: Bool
             let state: String
             let page: String?
+            let openUrl: String?
+            let scCookiesHint: Bool?
             let offerWarning: String?
 
             enum CodingKeys: String, CodingKey {
                 case id, title, offer, price, provider, sources, covered, included, approved, editable, state, page
+                case openUrl = "open_url"
+                case scCookiesHint = "sc_cookies_hint"
                 case offerWarning = "offer_warning"
             }
 
@@ -1336,6 +1340,7 @@ private enum BatchSortOrder: String, CaseIterable, Identifiable {
 
 private struct DiscoveryBatch: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
     let model: DiscoveryModel
     let ids: [Int64]
     @State private var token = ""
@@ -1462,6 +1467,11 @@ private struct DiscoveryBatch: View {
                         Text(item.sources.isEmpty ? "No offers · not included" : "Choose a source to include")
                             .font(.caption).foregroundStyle(.orange)
                     }
+                    if item.scCookiesHint == true {
+                        Text("Tip: set SoundCloud cookies in Settings to auto-download originals, or open the page in your browser.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                     if let warn = item.offerWarning, !warn.isEmpty {
                         Text(warn)
                             .font(.caption)
@@ -1495,6 +1505,15 @@ private struct DiscoveryBatch: View {
                     }
                     .controlSize(.small)
                     .disabled(model.state?.searching_soulseek_id != nil)
+                    if !item.approved, item.scCookiesHint == true,
+                       let url = item.openUrl.flatMap(URL.init(string:)) {
+                        Link("Open Page", destination: url)
+                            .controlSize(.small)
+                    }
+                    if item.scCookiesHint == true {
+                        Button("SoundCloud Settings…") { openSettings() }
+                            .controlSize(.small)
+                    }
                     if (item.included || item.approved) && item.provider == "Bandcamp" {
                         Button("Set Bandcamp Amount…") { amount = ""; amountTarget = item.id }
                             .controlSize(.small)

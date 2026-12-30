@@ -1281,6 +1281,7 @@ mod tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: std::time::Instant::now() + Duration::from_secs(5),
+                    original_only: false,
                 },
             )
             .unwrap_err();

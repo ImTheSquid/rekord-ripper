@@ -262,6 +262,10 @@ enum Cmd {
         /// Set the lock bit on the destination after the transfer.
         #[arg(long)]
         lock: bool,
+        /// SoundCloud only: require the artist-enabled original download and never
+        /// fall back to a lossy stream rip.
+        #[arg(long)]
+        original_only: bool,
     },
 
     /// Inspect and apply queued analysis transfers.
@@ -760,6 +764,7 @@ fn main() -> Result<()> {
             format,
             overwrite,
             lock,
+            original_only,
         } => {
             let cfg = Config::load(&config_path)?;
             let creds = Credentials::load(&paths::credentials_path()?)?;
@@ -775,6 +780,7 @@ fn main() -> Result<()> {
                     format_pref: format,
                     overwrite,
                     lock,
+                    original_only,
                 },
             )?
         }
@@ -2965,6 +2971,7 @@ fn shop_json(out: &acquire::shop::SearchOutcome) -> Result<String> {
                     fs.iter().map(|f| f.to_string()).collect::<Vec<_>>()
                 }),
                 "has_lossless": r.offer.has_lossless(),
+                "artist_original": r.offer.artist_original,
                 "ownership": acquire::render::ownership_cell(&r.offer),
                 "requires_purchase": r.offer.requires_purchase(),
                 "enrich_error": r.offer.enrich_error,

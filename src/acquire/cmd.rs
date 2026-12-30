@@ -101,6 +101,7 @@ pub struct FetchArgs {
     pub format_pref: Option<Vec<AudioFormat>>,
     pub overwrite: bool,
     pub lock: bool,
+    pub original_only: bool,
 }
 
 pub fn fetch(
@@ -156,6 +157,7 @@ pub fn fetch(
             retention: Retention::Keep,
             overwrite: args.overwrite,
             deadline: Instant::now() + fetch_budget,
+            original_only: args.original_only,
         },
     )?;
 

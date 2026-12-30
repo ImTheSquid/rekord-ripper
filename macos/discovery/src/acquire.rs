@@ -166,6 +166,9 @@ impl Selection {
             .strip_prefix("soundcloud:track/")
             .is_some_and(|id| id.parse::<u64>().is_ok())
         {
+            if self.format == "original" {
+                cmd.arg("--original-only");
+            }
             cmd.args(["--offer", &self.target]);
         } else {
             ensure!(
@@ -174,6 +177,9 @@ impl Selection {
                     && !self.target.contains("/sets/"),
                 "Expected a SoundCloud track"
             );
+            if self.format == "original" {
+                cmd.arg("--original-only");
+            }
             cmd.arg(&self.target);
         }
         Ok(cmd)

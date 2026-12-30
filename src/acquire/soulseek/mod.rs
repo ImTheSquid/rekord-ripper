@@ -1997,6 +1997,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2057,6 +2058,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2109,6 +2111,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .expect("a 409 means attach, not fail");
@@ -2177,6 +2180,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .expect("a spent batch should be re-queued, not a dead end");
@@ -2233,6 +2237,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2271,6 +2276,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2308,6 +2314,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2338,6 +2345,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2381,6 +2389,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2419,6 +2428,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(300),
+                    original_only: false,
                 },
             )
             .unwrap_err();
@@ -2486,6 +2496,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2540,6 +2551,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap_err()
@@ -2827,6 +2839,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();
@@ -2974,6 +2987,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .expect("the download itself must survive a cover failure");
@@ -3216,6 +3230,7 @@ mod server_tests {
                     retention: Retention::Keep,
                     overwrite: false,
                     deadline: Instant::now() + Duration::from_secs(60),
+                    original_only: false,
                 },
             )
             .unwrap();

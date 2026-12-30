@@ -92,6 +92,10 @@ impl Request {
         self.artist_link()
             .or_else(|| self.offer.as_ref()?.url.as_deref())
     }
+    pub fn sc_free_download(&self) -> bool {
+        crate::shop::direct_sc(self)
+            && self.meta.as_ref().is_some_and(|m| m.sc_free_download)
+    }
     pub fn loading_metadata(&self) -> bool {
         self.custom.is_none()
             && self.meta.is_none()
@@ -688,11 +692,20 @@ impl Row {
                 "Review"
             }
         } else if let Some(r) = &self.request {
-            if r.artist_link().is_some() {
+            if r.sc_free_download() {
+                "SC Free DL"
+            } else if r.artist_link().is_some() {
                 "Artist ↗"
             } else if r.buy_link().is_some() {
                 "Offer ↗"
             } else if let Some(offer) = &r.offer {
+                if offer
+                    .hits
+                    .iter()
+                    .any(|h| h.backend == "soundcloud" && h.artist_original)
+                {
+                    return "SC Free DL";
+                }
                 if offer.hits.iter().any(|h| h.backend == "soulseek") {
                     return "Soulseek";
                 }

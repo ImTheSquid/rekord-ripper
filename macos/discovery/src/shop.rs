@@ -25,6 +25,8 @@ pub struct Hit {
     pub price: String,
     pub duration_secs: Option<i64>,
     pub match_score: u8,
+    #[serde(default)]
+    pub artist_original: bool,
 }
 
 #[derive(Deserialize)]
@@ -204,15 +206,16 @@ fn rank(group: Group, q: &str, seconds: i64) -> Offer {
     offers.sort_by_key(|h| {
         let exact = norm(&h.name()) == key || norm(&h.title) == key;
         let provider = match h.backend.as_str() {
-            "bandcamp" => 0,
-            "soulseek" => 1,
-            _ => 2,
+            "soundcloud" if h.artist_original => 0,
+            "bandcamp" => 1,
+            "soulseek" => 2,
+            _ => 3,
         };
         (
             provider,
             h.mismatch(seconds),
             !exact,
-            if provider == 1 { h.quality() } else { 0 },
+            if provider == 2 { h.quality() } else { 0 },
             std::cmp::Reverse(h.match_score),
         )
     });

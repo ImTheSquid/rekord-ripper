@@ -95,14 +95,22 @@ impl Pick {
 }
 
 pub fn propose(req: &Request) -> (Pick, &'static str) {
-    let options = choices(req);
+    propose_with_sc_auth(req, crate::offers::soundcloud_cookies_configured())
+}
+
+pub(crate) fn propose_with_sc_auth(req: &Request, sc_cookies: bool) -> (Pick, &'static str) {
+    let options = crate::offers::choices_with_sc_auth(req, sc_cookies);
     let Some(c) = options.first() else {
         return (Pick::default(), "review");
     };
-    let state = if req.artist_link().is_some() && (c.url.is_some() || c.source == "Direct audio") {
+    let state = if req.sc_free_download() && c.source == "SC Free DL" {
+        "pick"
+    } else if req.artist_link().is_some() && (c.url.is_some() || c.source == "Direct audio") {
         "pick"
     } else if let Some(hit) = req.offer.as_ref().and_then(|o| o.hits.first())
-        && (hit.backend == "bandcamp" || hit.backend == "soulseek")
+        && (hit.backend == "bandcamp"
+            || hit.backend == "soulseek"
+            || (hit.backend == "soundcloud" && hit.artist_original))
         && (hit.url == c.key() || hit.item_ref == c.key())
     {
         let seconds = req.meta.as_ref().map_or(0, |m| m.seconds);
@@ -149,14 +157,26 @@ pub struct Entry {
     pub note: String,
 }
 pub(crate) fn signature(r: &Request) -> String {
-    serde_json::json!([
-        r.item.url,
-        r.label(),
-        r.manual,
-        r.artist_link(),
-        r.meta.as_ref().map(|m| (m.seconds, m.count))
-    ])
-    .to_string()
+    if r.sc_free_download() {
+        serde_json::json!([
+            r.item.url,
+            r.label(),
+            r.manual,
+            r.artist_link(),
+            r.meta.as_ref().map(|m| (m.seconds, m.count)),
+            true
+        ])
+        .to_string()
+    } else {
+        serde_json::json!([
+            r.item.url,
+            r.label(),
+            r.manual,
+            r.artist_link(),
+            r.meta.as_ref().map(|m| (m.seconds, m.count))
+        ])
+        .to_string()
+    }
 }
 impl Entry {
     pub fn id(&self) -> i64 {
@@ -306,6 +326,18 @@ pub fn entries_with_review(db: &Inbox) -> Result<(Vec<Entry>, usize)> {
                 if sig == signature(&req) || matches!(state.as_str(), "queued" | "running") =>
             {
                 let mut saved: Pick = serde_json::from_str(&json)?;
+                if matches!(state.as_str(), "pick" | "review" | "failed" | "skip")
+                    && let Some(c) = saved.choice.as_ref()
+                    && c.source == "SC Free DL"
+                {
+                    let key = c.key().to_owned();
+                    if let Some(fresh) = choices(&req)
+                        .into_iter()
+                        .find(|cand| cand.source == "SC Free DL" && cand.key() == key)
+                    {
+                        saved.choice = Some(fresh);
+                    }
+                }
                 if matches!(state.as_str(), "pick" | "review" | "failed" | "skip")
                     && let Some(s) = saved.choice.as_mut().and_then(|c| c.fetch.as_mut())
                 {
@@ -494,6 +526,9 @@ pub fn money(cur: &str, n: u64) -> String {
     format!("{cur} {}.{:02}", n / 100, n % 100)
 }
 pub fn price_label(p: &Pick, prices: &Prices) -> String {
+    if p.choice.as_ref().is_some_and(|c| c.source == "SC Free DL") {
+        return "Free".into();
+    }
     match p.price(prices) {
         Some((_, 0)) if prices.get(&p.key()).is_some_and(|r| r.nyp) => "Name your price".into(),
         Some((_, 0)) => "Free".into(),
@@ -687,7 +722,12 @@ impl Plan {
                     "INSERT OR IGNORE INTO shortlist(url,label) VALUES(?1,?2)",
                     params![url, e.req.label()],
                 )?;
-                e.set(db, "browser", "Waiting for download")?;
+                let note = if e.provider() == Some("SC Free DL") {
+                    "Open page to download · set SoundCloud cookies in Settings to auto-download"
+                } else {
+                    "Waiting for download"
+                };
+                e.set(db, "browser", note)?;
             }
         }
         tx.commit()?;
@@ -1232,6 +1272,109 @@ mod tests {
         }
         r.meta.as_mut().unwrap().buy = Some("https://artist.example.org/files/track.flac".into());
         assert!(propose(&r).0.fetch().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn soundcloud_free_download_is_prioritized_and_strictly_original_only() -> Result<()> {
+        let mut db = Inbox::init(Connection::open_in_memory()?)?;
+        let mut link = Link::parse("https://soundcloud.com/artist/free-track")?;
+        link.soundcloud_id = Some("track:42".into());
+        link.meta = Some(crate::discovery::Meta {
+            title: "Free Track".into(),
+            artist: "Artist".into(),
+            uploader: "Artist".into(),
+            seconds: 210,
+            buy: Some("https://artist.bandcamp.com/track/free-track".into()),
+            count: 0,
+            sc_free_download: true,
+        });
+        db.save(&[link])?;
+        let mut req = queue::requests(&db)?.pop().unwrap();
+        req.offer = Some(crate::discovery::Offer {
+            url: Some("https://artist.bandcamp.com/track/free-track".into()),
+            text: "1 Bandcamp · 1 Soulseek".into(),
+            hits: vec![
+                crate::shop::Hit {
+                    backend: "bandcamp".into(),
+                    url: "https://artist.bandcamp.com/track/free-track".into(),
+                    kind: "track".into(),
+                    artist: "Artist".into(),
+                    title: "Free Track".into(),
+                    duration_secs: Some(210),
+                    price: "$2 USD".into(),
+                    ..Default::default()
+                },
+                crate::shop::Hit {
+                    backend: "soulseek".into(),
+                    item_ref: "soulseek:100:1411:peer:Artist - Free Track.flac".into(),
+                    kind: "track".into(),
+                    artist: "Artist".into(),
+                    title: "Free Track".into(),
+                    formats: Some(vec!["FLAC".into()]),
+                    duration_secs: Some(210),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        // Without SoundCloud cookies: prioritized #1, opens page in browser, suggests cookies.
+        let (pick_no_auth, state_no_auth) = propose_with_sc_auth(&req, false);
+        assert_eq!(state_no_auth, "pick");
+        let c_no_auth = pick_no_auth.choice.as_ref().unwrap();
+        assert_eq!(c_no_auth.source, "SC Free DL");
+        assert_eq!(c_no_auth.provider(), Some("SC Free DL"));
+        assert_eq!(
+            c_no_auth.url.as_deref(),
+            Some("https://soundcloud.com/artist/free-track")
+        );
+        assert!(c_no_auth.fetch.is_none());
+        assert!(c_no_auth.label.contains("cookies"));
+        assert_eq!(price_label(&pick_no_auth, &Prices::new()), "Free");
+
+        // With SoundCloud cookies: prioritized #1, auto-fetches with --original-only, still has page URL.
+        let (pick_auth, state_auth) = propose_with_sc_auth(&req, true);
+        assert_eq!(state_auth, "pick");
+        let c_auth = pick_auth.choice.as_ref().unwrap();
+        assert_eq!(c_auth.source, "SC Free DL");
+        assert_eq!(
+            c_auth.url.as_deref(),
+            Some("https://soundcloud.com/artist/free-track")
+        );
+        let sel = c_auth.fetch.as_ref().unwrap();
+        assert_eq!(sel.format, "original");
+        let cmd = sel.command(std::path::Path::new("/tmp/out"))?;
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"--original-only".to_owned()), "got {args:?}");
+
+        // Meanwhile SC fallback remains available without --original-only.
+        let fallback = crate::offers::choices_with_sc_auth(&req, true)
+            .into_iter()
+            .find(|c| c.source == "SC fallback")
+            .unwrap();
+        let fb_cmd = fallback
+            .fetch
+            .as_ref()
+            .unwrap()
+            .command(std::path::Path::new("/tmp/out"))?;
+        let fb_args: Vec<_> = fb_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!fb_args.contains(&"--original-only".to_owned()));
+
+        // Approving without cookies creates a browser approval with the cookie hint note.
+        let rows = entries(&db)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].provider(), Some("SC Free DL"));
+        Plan::new(&rows, &Prices::new()).approve(&db, false)?;
+        let approved = entries(&db)?;
+        assert_eq!(approved[0].state, "browser");
+        assert!(approved[0].note.contains("cookies"));
         Ok(())
     }
 }
