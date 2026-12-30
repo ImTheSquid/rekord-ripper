@@ -372,6 +372,46 @@ fn split_credit(s: &str) -> Option<(String, String)> {
         .map(|(a, t)| (norm(a), title(t)))
 }
 
+/// Strip a leading track number (`"01 "`, `"02. "`, `"12 - "`) from a Bandcamp
+/// track segment inside a 3-part filename like `"Artist - Album - 01 Title"`.
+fn strip_track_number(s: &str) -> Option<&str> {
+    let trimmed = s.trim_start();
+    let digits_end = trimmed
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if !(1..=3).contains(&digits_end) {
+        return None;
+    }
+    let rest = &trimmed[digits_end..];
+    let after = rest
+        .strip_prefix(". ")
+        .or_else(|| rest.strip_prefix(" - "))
+        .or_else(|| rest.strip_prefix(' '))?;
+    let after = after.trim_start();
+    (!after.is_empty()).then_some(after)
+}
+
+/// Parse Bandcamp's `"Artist - Album - 01 Title"` or standard `"Artist - Title"`
+/// from an untagged audio filename stem (common for WAV downloads).
+pub(crate) fn parse_untagged_filename(stem: &str) -> Option<(String, String, String)> {
+    for sep in [" - ", " – ", " — "] {
+        let parts: Vec<&str> = stem.split(sep).collect();
+        if parts.len() >= 3
+            && let Some(track_title) = strip_track_number(parts[2..].join(sep).as_str())
+        {
+            let a = norm(parts[0]);
+            let alb = norm(parts[1]);
+            let t = title(track_title);
+            if !a.is_empty() && !t.is_empty() {
+                return Some((a, t, alb));
+            }
+        }
+    }
+    let (a, t) = split_credit(stem)?;
+    (!a.is_empty() && !t.is_empty()).then_some((a, t, String::new()))
+}
+
 fn untagged_tempo_title(stem: &str) -> Option<String> {
     use std::sync::LazyLock;
     static BPM: LazyLock<regex::Regex> =
@@ -394,10 +434,19 @@ pub struct Key {
 }
 impl Key {
     pub fn new(f: &Local) -> Self {
-        let t = title(&f.title);
-        let artist = norm(&f.artist);
         let filename = f.stem();
         let stem = title(&filename);
+        let (mut t, mut artist, mut album) = (title(&f.title), norm(&f.artist), norm(&f.album));
+        if t.is_empty()
+            && artist.is_empty()
+            && let Some((fa, ft, falb)) = parse_untagged_filename(&filename)
+        {
+            artist = fa;
+            t = ft;
+            if album.is_empty() {
+                album = falb;
+            }
+        }
         let tempo_title = if artist.is_empty() && (t.is_empty() || t == stem) {
             untagged_tempo_title(&filename)
         } else {
@@ -408,9 +457,14 @@ impl Key {
             t,
             artist,
             stem,
-            credit: split_credit(&f.title),
+            credit: split_credit(&f.title).or_else(|| {
+                f.title
+                    .is_empty()
+                    .then(|| split_credit(&filename))
+                    .flatten()
+            }),
             tempo_title,
-            album: norm(&f.album),
+            album,
             album_artist: norm(&f.album_artist),
             seconds: f.seconds,
         }
