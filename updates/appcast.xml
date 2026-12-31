@@ -8,6 +8,22 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.5</title>
+      <pubDate>Thu, 31 Dec 2026 04:59:39 GMT</pubDate>
+      <sparkle:version>3.0.5</sparkle:version>
+      <sparkle:shortVersionString>3.0.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Discovery &amp;amp; Import Fixes&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Windows invalid-filename (&lt;code&gt;os error 123&lt;/code&gt;) fix:&lt;/strong&gt; Sanitized album folder names derived from embedded tags (e.g. &lt;code&gt;WHOISZOEY?&lt;/code&gt;), Soulseek peer folders/tracks, ZIP archive entries, and direct audio URLs through a centralized cross-platform path-safety module (&lt;code&gt;rekord_ripper::platform&lt;/code&gt;), preventing Windows &lt;code&gt;ERROR_INVALID_NAME&lt;/code&gt; failures on forbidden characters (&lt;code&gt;/\:*?&amp;quot;&amp;lt;&amp;gt;|&lt;/code&gt;), trailing dots/spaces, and reserved device names.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Centralized Windows path &amp;amp; process safety:&lt;/strong&gt; Consolidated verbatim &lt;code&gt;\\?\&lt;/code&gt; / &lt;code&gt;\\?\UNC\&lt;/code&gt; stripping, extended-length (&lt;code&gt;&amp;gt; MAX_PATH&lt;/code&gt;) Win32 encoding, cross-OS path error classification, case-insensitive path matching, and hidden console spawning into &lt;code&gt;rekord_ripper::platform&lt;/code&gt;, eliminating &lt;code&gt;\\?\&lt;/code&gt; prefixes in import error messages and fixing &lt;code&gt;\\?\UNC\&lt;/code&gt; handling in Explorer/Recycle Bin calls.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Allow importing local copies when a non-cloud row is missing on this machine:&lt;/strong&gt; Duplicate-bytes import checks now ignore local (non-cloud-synced) Rekordbox rows whose files are not present on the current machine (such as tracks stored locally on another computer), while continuing to deduplicate against cloud-synced tracks and local files present on disk.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Windows queue status labels:&lt;/strong&gt; Replaced raw &lt;code&gt;Queued: awaiting_import&lt;/code&gt; / &lt;code&gt;entry.state.as_str()&lt;/code&gt; strings in the Windows Upgrade column, Activity panel, and Inspector with the shared human-readable queue state labels (&lt;code&gt;awaiting import&lt;/code&gt;, &lt;code&gt;imported&lt;/code&gt;, &lt;code&gt;ready to apply&lt;/code&gt;, &lt;code&gt;applied&lt;/code&gt;, &lt;code&gt;rejected&lt;/code&gt;, etc.) matching macOS and the TUI.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.5/RekordRipper-macos-arm64.zip" length="35904851" type="application/octet-stream" sparkle:edSignature="g2Ah/Ni3Y/L3Ggmzy8fVPtq8yDRr8sKJ5rDu9+OgvOrL8JlWoVwEi/rhLbmGEqs3v5fLWVJvP8oq6oh0fqUJDA=="></enclosure>
+    </item>
+    <item>
       <title>Version 3.0.4</title>
       <pubDate>Thu, 31 Dec 2026 03:28:35 GMT</pubDate>
       <sparkle:version>3.0.4</sparkle:version>
@@ -226,6 +242,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: x97q1Uqrj56bNVb8knI5V3qG4mp7FjEuMXc0EQGTa12IqfoMpv88puhF5Zl7FVi7M/SPEHV6e7If8jcyqtJDAQ==
-length: 28791
+edSignature: KYpUL2PUGHynef7PMg50rxYYm6DV64S37ZNXtH4h3dCuNV0bDkYq2EH6uyPg8GFa+Uh6RJJKbZAuKUv5dSTLBA==
+length: 31702
 -->
