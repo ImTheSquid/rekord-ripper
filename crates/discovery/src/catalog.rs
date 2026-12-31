@@ -246,7 +246,8 @@ pub fn scan(db: &mut Inbox, home: &Path) -> Result<LinkedFiles> {
         .collect();
     let mut changes = vec![];
     for f in lib.files {
-        let sig = filing::stamp(&f.path)?;
+        let sig =
+            filing::stamp(&f.path).with_context(|| format!("checking {}", f.path.display()))?;
         let previous = known.remove(&f.path);
         let same = previous.as_ref().filter(|v| v.stamp == sig);
         let moved = f.status == View::Moved;

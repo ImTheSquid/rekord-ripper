@@ -496,9 +496,11 @@ impl Engine {
             let settings = config::get();
             settings.validate(&self.home)?;
             for path in settings.folders(&self.home) {
-                fs::create_dir_all(&path)?;
+                fs::create_dir_all(&path)
+                    .with_context(|| format!("Creating folder {}", path.display()))?;
                 ensure!(
-                    crate::platform::same_canonical_path(&path)?,
+                    crate::platform::same_canonical_path(&path)
+                        .with_context(|| format!("Checking folder {}", path.display()))?,
                     "Check folder {}",
                     path.display()
                 );

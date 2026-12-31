@@ -547,7 +547,7 @@ fn classify_with_prefix(
     let mut seen_ids = HashSet::with_capacity(audio.len());
     let mut files = Vec::with_capacity(audio.len());
     for Audio { path, meta } in audio {
-        let id = identity(&path)?;
+        let id = identity(&path).with_context(|| format!("reading {}", path.display()))?;
         seen_ids.insert(id);
         let mut old_path = None;
         let mut playlists = BTreeSet::new();
@@ -600,11 +600,22 @@ fn classify_with_prefix(
             continue;
         };
         let path = match fs::symlink_metadata(raw_path) {
-            Ok(meta) if meta.is_file() => raw_path.to_path_buf(),
-            Ok(meta) if meta.file_type().is_symlink() => match fs::canonicalize(raw_path) {
-                Ok(real) if fs::symlink_metadata(&real).is_ok_and(|rm| rm.is_file()) => real,
-                _ => continue,
-            },
+            Ok(meta) if meta.is_file() => {
+                #[cfg(windows)]
+                {
+                    PathBuf::from(raw_path.to_string_lossy().replace('/', "\\"))
+                }
+                #[cfg(not(windows))]
+                {
+                    raw_path.to_path_buf()
+                }
+            }
+            Ok(meta) if meta.file_type().is_symlink() => {
+                match crate::platform::canonicalize_clean(raw_path) {
+                    Ok(real) if fs::symlink_metadata(&real).is_ok_and(|rm| rm.is_file()) => real,
+                    _ => continue,
+                }
+            }
             _ => continue,
         };
         let Ok(meta) = fs::metadata(&path) else {

@@ -90,7 +90,13 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                     .into(),
             );
         }
-        if !state.discovery.library_status.is_empty() {
+        if !state.discovery.library_status.is_empty()
+            && state
+                .discovery
+                .error
+                .as_ref()
+                .is_none_or(|e| e.message != state.discovery.library_status)
+        {
             d_items.push(
                 TextBlock::new()
                     .text(&state.discovery.library_status)

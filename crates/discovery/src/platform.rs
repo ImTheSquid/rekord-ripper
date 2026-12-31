@@ -189,12 +189,11 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
         let move_once = |s: &Path, d: &Path| -> io::Result<()> {
-            let src: Vec<u16> = s.as_os_str().encode_wide().chain(Some(0)).collect();
-            let dst: Vec<u16> = d.as_os_str().encode_wide().chain(Some(0)).collect();
+            let src = win_extended_path_wide(s)?;
+            let dst = win_extended_path_wide(d)?;
             // Omitting MOVEFILE_REPLACE_EXISTING fails with ERROR_ALREADY_EXISTS if `d` exists.
             let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) };
             if ok != 0 {
@@ -456,44 +455,83 @@ pub(crate) fn confirm_rekordbox_closed() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn encode_win_extended_units(units: &[u16]) -> Vec<u16> {
+    const BS: u16 = b'\\' as u16;
+    const SL: u16 = b'/' as u16;
+    const Q: u16 = b'?' as u16;
+    const DOT: u16 = b'.' as u16;
+
+    // Already verbatim (`\\?\...`) or device (`\\.\...`): pass through as-is.
+    if units.len() >= 4
+        && units[0] == BS
+        && units[1] == BS
+        && (units[2] == Q || units[2] == DOT)
+        && units[3] == BS
+    {
+        let mut out = Vec::with_capacity(units.len() + 1);
+        out.extend_from_slice(units);
+        out.push(0);
+        return out;
+    }
+
+    let mut out = Vec::with_capacity(units.len() + 9);
+    if units.len() >= 2 && (units[0] == BS || units[0] == SL) && (units[1] == BS || units[1] == SL)
+    {
+        // UNC path `\\server\share\...` -> `\\?\UNC\server\share\...`
+        out.extend(r"\\?\UNC\".encode_utf16());
+        out.extend(units[2..].iter().map(|&u| if u == SL { BS } else { u }));
+    } else {
+        // Drive path `C:\...` -> `\\?\C:\...`
+        out.extend(r"\\?\".encode_utf16());
+        out.extend(units.iter().map(|&u| if u == SL { BS } else { u }));
+    }
+    out.push(0);
+    out
+}
+
+#[cfg(windows)]
+fn win_extended_path_wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let abs = std::path::absolute(path)?;
+    let units: Vec<u16> = abs.as_os_str().encode_wide().collect();
+    Ok(encode_win_extended_units(&units))
+}
+
 #[cfg(windows)]
 fn win_file_info(
     path: &Path,
     no_follow: bool,
 ) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetFileInformationByHandle, OPEN_EXISTING,
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
     };
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let flags = FILE_FLAG_BACKUP_SEMANTICS
         | if no_follow {
             FILE_FLAG_OPEN_REPARSE_POINT
         } else {
             0
         };
+    // Open through `std::fs::OpenOptions` instead of raw `CreateFileW` so Rust's
+    // stdlib applies `\\?\` verbatim prefixing for long paths (> MAX_PATH / 260
+    // chars), matching `fs::read_dir` and `fs::metadata`.
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(flags)
+        .open(path)?;
     unsafe {
-        let handle = CreateFileW(
-            wide.as_ptr(),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            flags,
-            std::ptr::null_mut(),
-        );
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
         let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-        let ok = GetFileInformationByHandle(handle, &mut info);
-        let err = io::Error::last_os_error();
-        CloseHandle(handle);
-        if ok == 0 { Err(err) } else { Ok(info) }
+        if GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(info)
+        }
     }
 }
 
@@ -556,4 +594,66 @@ pub(crate) mod test_cmd {
 #[allow(dead_code)]
 fn _keep_anyhow() -> Result<()> {
     Err(anyhow!("unused"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_wide(units: &[u16]) -> String {
+        assert_eq!(units.last(), Some(&0));
+        String::from_utf16(&units[..units.len() - 1]).unwrap()
+    }
+
+    #[test]
+    fn encode_win_extended_units_prefixes_drive_unc_and_keeps_verbatim() {
+        let drive: Vec<u16> = r"C:\Users\dj/Music\track.flac".encode_utf16().collect();
+        assert_eq!(
+            decode_wide(&encode_win_extended_units(&drive)),
+            r"\\?\C:\Users\dj\Music\track.flac"
+        );
+
+        let unc: Vec<u16> = r"\\nas\music/set\track.wav".encode_utf16().collect();
+        assert_eq!(
+            decode_wide(&encode_win_extended_units(&unc)),
+            r"\\?\UNC\nas\music\set\track.wav"
+        );
+
+        let verbatim: Vec<u16> = r"\\?\C:\Already\Verbatim.flac".encode_utf16().collect();
+        assert_eq!(
+            decode_wide(&encode_win_extended_units(&verbatim)),
+            r"\\?\C:\Already\Verbatim.flac"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_identity_stamp_and_rename_handle_paths_over_max_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut dir = root.path().to_path_buf();
+        for i in 0..6 {
+            dir = dir.join(format!(
+                "very-long-album-folder-segment-{i}-with-extra-padding"
+            ));
+        }
+        fs::create_dir_all(&dir)?;
+        let src = dir.join("01 - Artist - Long Track Title (Extended Club Mix).flac");
+        let dst = dir.join("02 - Artist - Renamed Track Title (Extended Club Mix).flac");
+        assert!(
+            src.to_string_lossy().len() > 260,
+            "expected > MAX_PATH, got {}",
+            src.display()
+        );
+        fs::write(&src, b"audio")?;
+
+        let id = file_identity(&src)?;
+        let stamp = file_stamp(&src)?;
+        assert!(!stamp.is_empty());
+
+        rename_exclusive(&src, &dst)?;
+        assert!(!src.try_exists()?);
+        assert_eq!(file_identity(&dst)?, id);
+        assert_eq!(file_stamp(&dst)?, stamp);
+        Ok(())
+    }
 }
