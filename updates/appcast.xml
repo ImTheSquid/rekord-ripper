@@ -8,6 +8,20 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.6</title>
+      <pubDate>Thu, 31 Dec 2026 19:47:26 GMT</pubDate>
+      <sparkle:version>3.0.6</sparkle:version>
+      <sparkle:shortVersionString>3.0.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Library &amp;amp; Playlist Reliability&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Relocate &amp;amp; Auto Relocate Missing Files (macOS &amp;amp; Windows):&lt;/strong&gt; Right-click any missing track (or click &lt;strong&gt;Relocate…&lt;/strong&gt; next to the Missing badge in the Inspector) to point its Rekordbox row at its new file on disk while preserving cues, beat grids, playlists, ratings, and artwork. Use &lt;strong&gt;Auto Relocate Missing Files…&lt;/strong&gt; (from the &lt;strong&gt;Library&lt;/strong&gt; menu or right-click menu on missing tracks) to scan a folder and batch-relocate missing tracks by filename or exact size and duration after a backup and confirmation review.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Fixed ghost tracks appearing in playlists after deleting a track:&lt;/strong&gt; Deleting a track from the library now immediately rebuilds &lt;code&gt;row_index_by_id&lt;/code&gt; and clears the cached playlist row indices, preventing shifted neighbor tracks from appearing in an open playlist view until reload.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.6/RekordRipper-macos-arm64.zip" length="35958486" type="application/octet-stream" sparkle:edSignature="vhoov/Dh4EHqvtvTfnsBpeTnv53KLn6pl3umLwZSeT936by639rWpRzDBckCG6T4R8j1h9Zdc6Egcot8sD/ADA=="></enclosure>
+    </item>
+    <item>
       <title>Version 3.0.5</title>
       <pubDate>Thu, 31 Dec 2026 04:59:39 GMT</pubDate>
       <sparkle:version>3.0.5</sparkle:version>
@@ -242,6 +256,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: KYpUL2PUGHynef7PMg50rxYYm6DV64S37ZNXtH4h3dCuNV0bDkYq2EH6uyPg8GFa+Uh6RJJKbZAuKUv5dSTLBA==
-length: 31702
+edSignature: di+8ucrvNFbtgADB+rj7HroX8Quc9g/dBMov9pUCMaDQNpscBp9I+eo/Mgbr9KCqp+agzON8tiOQykWwSTcoBw==
+length: 33489
 -->
