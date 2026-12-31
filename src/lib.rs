@@ -17,6 +17,7 @@ pub mod library;
 pub mod paths;
 pub mod pending;
 pub mod phaseit;
+pub mod platform;
 pub mod playlist_edit;
 pub mod playlist_xml;
 pub mod playlists;

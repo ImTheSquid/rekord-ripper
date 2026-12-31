@@ -998,12 +998,7 @@ impl Engine {
                         let lib_locals = self.local_library_slice();
                         let norm_target = raw.replace('\\', "/");
                         let exact_lib = lib_locals.iter().find(|l| {
-                            let lp = l.path.to_string_lossy().replace('\\', "/");
-                            if cfg!(windows) {
-                                lp.eq_ignore_ascii_case(&norm_target)
-                            } else {
-                                lp == norm_target
-                            }
+                            crate::platform::paths_match_str(&l.path.to_string_lossy(), raw)
                         });
                         let lib_choice = match exact_lib {
                             Some(l) => Some(l.clone()),

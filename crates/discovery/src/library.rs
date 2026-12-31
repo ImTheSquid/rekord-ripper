@@ -267,24 +267,9 @@ pub fn all_local_tracks() -> Result<Vec<crate::catalog::Local>> {
     all_local_tracks_from_conn(&db.conn, cloud_root.as_deref())
 }
 
-fn is_native_local_path(p: &str) -> bool {
-    if p.is_empty() || p.starts_with("/contents_") {
-        return false;
-    }
-    if cfg!(windows) {
-        p.len() >= 3 && p.as_bytes()[1] == b':' && matches!(p.as_bytes()[2], b'/' | b'\\')
-    } else {
-        p.starts_with('/')
-    }
-}
-
-fn normalize_native_path(p: &str) -> PathBuf {
-    if cfg!(windows) {
-        PathBuf::from(p.replace('/', "\\"))
-    } else {
-        PathBuf::from(p)
-    }
-}
+use crate::platform::{
+    is_native_local_path, is_unresolvable_path_error, normalize_native_path,
+};
 
 fn resolve_db_local_path(
     folder_path: &str,
@@ -401,32 +386,6 @@ fn move_key(path: &Path, size: u64) -> Option<(String, u64)> {
     Some((path.file_name()?.to_str()?.to_lowercase(), size))
 }
 
-fn is_unresolvable_path_error(e: &io::Error) -> bool {
-    if matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
-    ) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        // Paths from another OS (e.g. macOS Cloud Sync filenames with newlines,
-        // colons, or >260 chars) or unmounted/offline drives cannot exist here:
-        // 3 ERROR_PATH_NOT_FOUND, 15 ERROR_INVALID_DRIVE, 21 ERROR_NOT_READY,
-        // 53 ERROR_BAD_NETPATH, 67 ERROR_BAD_NET_NAME, 123 ERROR_INVALID_NAME,
-        // 161 ERROR_BAD_PATHNAME, 206 ERROR_FILENAME_EXCED_RANGE.
-        matches!(
-            e.raw_os_error(),
-            Some(3 | 15 | 21 | 53 | 67 | 123 | 161 | 206)
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        // EINVAL (22), ENAMETOOLONG (63 on macOS, 36 on Linux).
-        matches!(e.raw_os_error(), Some(22 | 36 | 63))
-    }
-}
-
 // A row can refer to both a managed copy and the original local song.
 // Compare existing regular files by identity, never by filename alone.
 fn file_id(path: &Path) -> Result<Option<(u64, u64)>> {
@@ -490,11 +449,7 @@ fn classify_with_prefix(
             let s = r.path.to_string_lossy();
             s.starts_with("/contents_").then(|| {
                 let rel = s.trim_start_matches(['/', '\\']);
-                if cfg!(windows) {
-                    root.join(rel.replace('/', "\\"))
-                } else {
-                    root.join(rel)
-                }
+                root.join(normalize_native_path(rel))
             })
         });
         let current = file_id(&r.path)?;
@@ -600,16 +555,7 @@ fn classify_with_prefix(
             continue;
         };
         let path = match fs::symlink_metadata(raw_path) {
-            Ok(meta) if meta.is_file() => {
-                #[cfg(windows)]
-                {
-                    PathBuf::from(raw_path.to_string_lossy().replace('/', "\\"))
-                }
-                #[cfg(not(windows))]
-                {
-                    raw_path.to_path_buf()
-                }
-            }
+            Ok(meta) if meta.is_file() => normalize_native_path(&raw_path.to_string_lossy()),
             Ok(meta) if meta.file_type().is_symlink() => {
                 match crate::platform::canonicalize_clean(raw_path) {
                     Ok(real) if fs::symlink_metadata(&real).is_ok_and(|rm| rm.is_file()) => real,

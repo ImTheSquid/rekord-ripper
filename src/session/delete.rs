@@ -107,7 +107,7 @@ fn path_key(path: &str) -> Option<String> {
         return None;
     }
     // Be conservative about case on case-insensitive volumes.
-    let resolved = path.canonicalize().ok()?;
+    let resolved = crate::platform::canonicalize_clean(path).ok()?;
     Some(resolved.to_string_lossy().to_lowercase())
 }
 

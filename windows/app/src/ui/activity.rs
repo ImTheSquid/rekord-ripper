@@ -449,7 +449,7 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
                             .spacing(6.0)
                             .children((
                                 TextBlock::new()
-                                    .text(e.state.as_str())
+                                    .text(state.queue_entry_label(e))
                                     .font_size(11.0)
                                     .foreground(Brush::Solid(TEXT_MUTED))
                                     .vertical_alignment(VerticalAlignment::Center),

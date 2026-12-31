@@ -234,6 +234,7 @@ pub struct UiSnapshot {
     pub confirmations: Vec<ConfirmSnapshot>,
     pub open_confirm_request: Option<ConfirmKind>,
     pub queue_entries: Vec<Entry>,
+    pub queue_entry_labels: HashMap<i64, String>,
     pub shop_progress: ShopProgress,
     pub offers: Vec<OfferSnapshot>,
     pub shop_track_states: HashMap<String, i64>,
@@ -312,6 +313,7 @@ fn worker_main(
                 confirmations: Vec::new(),
                 open_confirm_request: None,
                 queue_entries: Vec::new(),
+                queue_entry_labels: HashMap::new(),
                 shop_progress: ShopProgress::default(),
                 offers: Vec::new(),
                 shop_track_states: HashMap::new(),
@@ -964,6 +966,12 @@ fn worker_main(
             notices,
             confirmations,
             open_confirm_request: open_confirm_request.take(),
+            queue_entry_labels: session
+                .queue
+                .entries
+                .iter()
+                .map(|e| (e.id, rekord_ripper::session::view::entry_state(&session, e).0))
+                .collect(),
             queue_entries: session.queue.entries.clone(),
             shop_progress,
             offers,

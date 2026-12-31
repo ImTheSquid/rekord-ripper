@@ -638,6 +638,7 @@ pub struct AppState {
     pub confirmations: Vec<ConfirmSnapshot>,
     pub presented_confirm: Option<ConfirmKind>,
     pub queue_entries: Vec<Entry>,
+    pub queue_entry_labels: HashMap<i64, String>,
     pub shop_progress: ShopProgress,
     pub offers: Vec<OfferSnapshot>,
     pub shop_track_states: HashMap<String, i64>,
@@ -726,6 +727,7 @@ impl AppState {
             confirmations: Vec::new(),
             presented_confirm: None,
             queue_entries: Vec::new(),
+            queue_entry_labels: HashMap::new(),
             shop_progress: ShopProgress::default(),
             offers: Vec::new(),
             shop_track_states: HashMap::new(),
@@ -1021,6 +1023,7 @@ impl AppState {
         }
 
         self.queue_entries = snap.queue_entries;
+        self.queue_entry_labels = snap.queue_entry_labels;
         self.shop_progress = snap.shop_progress;
         self.offers = snap.offers;
         self.shop_track_states = snap.shop_track_states;
@@ -1223,13 +1226,26 @@ impl AppState {
         parts.join(" / ")
     }
 
+    pub fn queue_entry_label(&self, entry: &Entry) -> String {
+        if let Some(label) = self.queue_entry_labels.get(&entry.id) {
+            return label.clone();
+        }
+        rekord_ripper::session::view::stored_state_label(
+            entry.state,
+            entry.verdict.as_deref(),
+            false,
+        )
+        .0
+    }
+
     pub fn upgrade_summary_for(&self, track_id: &str) -> String {
         if let Some(entry) = self
             .queue_entries
             .iter()
-            .find(|e| e.src_content_id == track_id)
+            .filter(|e| e.src_content_id == track_id)
+            .max_by_key(|e| e.id)
         {
-            return format!("Queued: {}", entry.state.as_str());
+            return self.queue_entry_label(entry);
         }
         if let Some(best) = self.offers.iter().find(|o| o.src_id == track_id) {
             let fmt = match best.offer.offer.formats.as_deref() {

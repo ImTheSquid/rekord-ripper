@@ -284,7 +284,8 @@ fn existing_row_for_verified_content(
     info: &AudioInfo,
 ) -> Result<Option<(String, String)>> {
     let mut stmt = db.conn.prepare(
-        "SELECT ID, COALESCE(Title, ''), COALESCE(FolderPath, ''), COALESCE(FileNameL, '')
+        "SELECT ID, COALESCE(Title, ''), COALESCE(FolderPath, ''), COALESCE(OrgFolderPath, ''),
+                COALESCE(FileNameL, ''), FileType, ServiceID
          FROM djmdContent
          WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)
            AND FileSize = ?1 AND Length = ?2",
@@ -295,6 +296,9 @@ fn existing_row_for_verified_content(
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, Option<i64>>(5)?,
+            r.get::<_, Option<i64>>(6)?,
         ))
     })?;
     let is_pcm = info
@@ -311,18 +315,33 @@ fn existing_row_for_verified_content(
         .as_deref()
         .map(norm_ascii_alnum)
         .unwrap_or_default();
+    let cloud_root = crate::paths::cloud_sync_root();
 
     for row in rows {
-        let (id, title, folder_path, file_name) = row?;
-        let candidate_path = (!folder_path.is_empty()).then(|| PathBuf::from(&folder_path));
-        if let Some(existing_path) = candidate_path.as_deref().filter(|p| p.is_file()) {
+        let (id, title, folder_path, org_folder_path, file_name, file_type, service_id) = row?;
+        let resolved_existing = crate::paths::resolve_audio_path(
+            (!folder_path.is_empty()).then_some(folder_path.as_str()),
+            (!org_folder_path.is_empty()).then_some(org_folder_path.as_str()),
+            cloud_root.as_deref(),
+        );
+        if let Some(existing_path) = resolved_existing.as_deref().filter(|p| p.is_file()) {
             match files_have_same_bytes(abs, existing_path) {
                 Ok(true) => return Ok(Some((id, title))),
                 Ok(false) => continue,
                 Err(_) => {}
             }
         }
-        // Existing file isn't reachable on disk (e.g. offline drive or cloud sync).
+        // If the existing row is a local, non-cloud-synced track whose file is
+        // not present on this machine (e.g. a local track from another OS/device
+        // synced only as metadata), allow importing this local copy.
+        let is_cloud =
+            crate::format::origin(file_type, Some(&folder_path), service_id)
+                == crate::format::Origin::Cloud
+                || folder_path.starts_with("/contents_");
+        if !is_cloud {
+            continue;
+        }
+        // Existing cloud-synced file isn't downloaded locally yet.
         // Uncompressed PCM (WAV/AIFF) files of identical bar count share exact
         // (FileSize, Length) even for unrelated tracks, so require a title/stem
         // match when bytes cannot be verified.
@@ -358,8 +377,8 @@ pub fn plan_insert(
     title: Option<&str>,
     artist: Option<&str>,
 ) -> Result<NewContent> {
-    let abs =
-        std::fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))?;
+    let abs = crate::platform::canonicalize_clean(path)
+        .with_context(|| format!("resolving {}", path.display()))?;
     if let Some((existing, existing_title)) = existing_row_for_path_with_title(db, &abs)? {
         bail!(
             "{} is already in rekordbox as {}",
@@ -1860,12 +1879,14 @@ mod tests {
                  FileNameL TEXT,
                  Length INTEGER,
                  FileSize INTEGER,
+                 FileType INTEGER,
+                 ServiceID INTEGER,
                  rb_local_deleted INTEGER
              );",
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO djmdContent VALUES ('42', 'Track A', ?1, ?1, 'Track A.wav', 126, 4096, 0)",
+            "INSERT INTO djmdContent VALUES ('42', 'Track A', ?1, ?1, 'Track A.wav', 126, 4096, 11, 0, 0)",
             params![crate::paths::rekordbox_folder_path(&a)],
         )
         .unwrap();
@@ -1893,6 +1914,77 @@ mod tests {
         assert_eq!(
             existing_row_for_verified_content(&db, &c, &wav_info).unwrap(),
             Some(("42".into(), "Track A".into()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_non_cloud_local_row_does_not_block_import_while_cloud_row_still_dedups() {
+        let dir = std::env::temp_dir().join(format!("rr-missing-local-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let incoming = dir.join("02 - STAY IN UR LANE.flac");
+        std::fs::write(&incoming, vec![0x33u8; 4096]).unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE djmdContent (
+                 ID TEXT PRIMARY KEY,
+                 Title TEXT,
+                 FolderPath TEXT,
+                 OrgFolderPath TEXT,
+                 FileNameL TEXT,
+                 Length INTEGER,
+                 FileSize INTEGER,
+                 FileType INTEGER,
+                 ServiceID INTEGER,
+                 rb_local_deleted INTEGER
+             );",
+        )
+        .unwrap();
+        // A local, non-cloud-synced track from another machine whose file does
+        // not exist on this host.
+        conn.execute(
+            "INSERT INTO djmdContent VALUES (
+                 '146588920', 'STAY IN UR LANE',
+                 '/nonexistent/other-machine/02 - STAY IN UR LANE.flac',
+                 '/nonexistent/other-machine/02 - STAY IN UR LANE.flac',
+                 '02 - STAY IN UR LANE.flac', 180, 4096, 5, 0, 0
+             )",
+            [],
+        )
+        .unwrap();
+        let db = MasterDb {
+            conn,
+            app_dir: dir.clone(),
+        };
+        let flac_info = crate::audio::AudioInfo {
+            duration_secs: 180.0,
+            sample_rate: Some(44100),
+            bit_depth: Some(16),
+            channels: Some(2),
+            bit_rate: Some(900_000),
+            codec: Some("flac".into()),
+            file_size: 4096,
+            tags: Default::default(),
+        };
+
+        // Missing non-cloud local row must NOT block importing this local copy.
+        assert_eq!(
+            existing_row_for_verified_content(&db, &incoming, &flac_info).unwrap(),
+            None
+        );
+
+        // Once the existing row is cloud-synced, it MUST still deduplicate even
+        // when not downloaded locally.
+        db.conn
+            .execute(
+                "UPDATE djmdContent SET FolderPath = '/contents_abc/02 - STAY IN UR LANE.flac', ServiceID = 2 WHERE ID = '146588920'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            existing_row_for_verified_content(&db, &incoming, &flac_info).unwrap(),
+            Some(("146588920".into(), "STAY IN UR LANE".into()))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

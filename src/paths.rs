@@ -248,14 +248,7 @@ pub fn rekordbox_folder_path(path: &std::path::Path) -> String {
 
 #[cfg(any(target_os = "windows", test))]
 fn normalize_windows_rekordbox_path(raw: &str) -> String {
-    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!("//{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.to_owned()
-    };
-    stripped.replace('\\', "/")
+    crate::platform::strip_verbatim_str(raw).replace('\\', "/")
 }
 
 #[cfg(test)]

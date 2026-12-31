@@ -109,7 +109,7 @@ fn display_path(home: &Path, path: &Path) -> String {
     let relative = path
         .strip_prefix(home)
         .ok()
-        .or_else(|| path.strip_prefix(home.canonicalize().ok()?).ok());
+        .or_else(|| path.strip_prefix(crate::platform::canonicalize_clean(home).ok()?).ok());
     match relative {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),

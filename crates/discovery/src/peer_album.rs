@@ -5,6 +5,7 @@ use crate::{
     downloads::rename_exclusive,
     filing::stamp,
     offers::Choice,
+    platform::{safe_join_dir, safe_join_file, sanitize_dir_name, sanitize_file_name},
     sources::plain,
 };
 use anyhow::{Context, Result, ensure};
@@ -154,7 +155,9 @@ impl Album {
     fn validate(&self, selected: &str) -> Result<()> {
         let (user, dir, _) = source(selected)?;
         ensure!(
-            safe(&self.folder) && Some(self.folder.as_str()) == dir.rsplit(['\\', '/']).next(),
+            safe(&self.folder)
+                && Some(self.folder.as_str()) == dir.rsplit(['\\', '/']).next()
+                && sanitize_dir_name(&self.folder).is_some(),
             "Unsafe album name"
         );
         ensure!(
@@ -162,10 +165,15 @@ impl Album {
             "Only one track in this folder · choose another offer"
         );
         let mut seen = HashSet::new();
+        let mut seen_local = HashSet::new();
         for t in &self.tracks {
+            let Some(local) = sanitize_file_name(&t.name) else {
+                anyhow::bail!("Unexpected or duplicate track name");
+            };
             ensure!(
                 safe(&t.name)
                     && seen.insert(t.name.to_lowercase())
+                    && seen_local.insert(local.to_lowercase())
                     && source(&t.target)? == (user, dir, t.name.as_str()),
                 "Unexpected or duplicate track name"
             );
@@ -224,7 +232,7 @@ impl Run {
             fs::symlink_metadata(&root)?.is_dir(),
             "Check your albums folder"
         );
-        let dest = root.join(&album.folder);
+        let dest = safe_join_dir(&root, &album.folder).context("Unsafe album name")?;
         ensure!(
             !dest.try_exists()?,
             "Album folder already exists · {}",
@@ -237,7 +245,7 @@ impl Run {
             fs::symlink_metadata(&stage)?.is_dir(),
             "Invalid staging folder"
         );
-        let anchor = dest.join(source(&s.target)?.2);
+        let anchor = safe_join_file(&dest, source(&s.target)?.2).context("Unsafe track name")?;
         let mut run = Self {
             stage,
             dest,
@@ -250,7 +258,7 @@ impl Run {
         };
         // Previously verified tracks survive pause, quit, failed transfers and retries.
         while let Some(track) = run.current() {
-            let path = run.stage.join(&track.name);
+            let path = safe_join_file(&run.stage, &track.name).context("Unsafe track name")?;
             if !path.try_exists()? {
                 break;
             }
@@ -314,21 +322,21 @@ impl Run {
                 && let Some(artist) = [tag("album_artist"), tag("albumartist")]
                     .into_iter()
                     .find(|v| !v.is_empty())
+                && let Some(folder) = sanitize_dir_name(&format!("{artist} - {title}"))
             {
-                let folder = format!("{artist} - {title}");
-                if safe(&folder) {
-                    self.dest.set_file_name(folder);
-                    ensure!(
-                        !self.dest.try_exists()?,
-                        "Already exists · {}",
-                        self.dest.display()
-                    );
-                    self.anchor = self.dest.join(
-                        self.anchor
-                            .file_name()
-                            .context("Missing selected filename")?,
-                    );
-                }
+                let mut candidate = self.dest.clone();
+                candidate.set_file_name(folder);
+                ensure!(
+                    !candidate.try_exists()?,
+                    "Already exists · {}",
+                    candidate.display()
+                );
+                self.dest = candidate;
+                self.anchor = self.dest.join(
+                    self.anchor
+                        .file_name()
+                        .context("Missing selected filename")?,
+                );
             }
         }
         Ok(())
@@ -344,10 +352,8 @@ impl Run {
             self.stage.display()
         );
         for (track, sig) in self.album.tracks.iter().zip(&self.stamps) {
-            ensure!(
-                stamp(&self.stage.join(&track.name))? == *sig,
-                "Staged track changed"
-            );
+            let path = safe_join_file(&self.stage, &track.name).context("Unsafe track name")?;
+            ensure!(stamp(&path)? == *sig, "Staged track changed");
         }
         Ok(())
     }
@@ -371,9 +377,8 @@ impl Run {
         }
     }
     pub fn accept(&mut self, file: &Path) -> Result<()> {
-        let dest = self
-            .stage
-            .join(&self.current().context("Album complete")?.name);
+        let dest = safe_join_file(&self.stage, &self.current().context("Album complete")?.name)
+            .context("Unsafe track name")?;
         let sig = stamp(file)?;
         self.check_track(file)?;
         rename_exclusive(file, &dest)?;
@@ -436,6 +441,122 @@ mod tests {
         );
         assert!(run.check_tags(&json!({"track":"1/2"})).is_err());
         assert!(run.check_tags(&json!({"ALBUM":"Different album"})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn windows_unsafe_album_and_track_names_are_sanitized_for_local_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        fs::create_dir_all(home.join("Documents/albums"))?;
+        let mut s = single();
+        s.target = r"soulseek:30:0:peer:music\Artist\WHOISZOEY?\02 WHAT?.flac".into();
+        let listing: PeerDirectory = serde_json::from_value(json!({
+            "name": r"music\Artist\WHOISZOEY?",
+            "files": [
+                {"filename": "02 WHAT?.flac", "size": 30, "length": 133},
+                {"filename": r"music\Artist\WHOISZOEY?\01 OSCILLATOR.flac", "size": 20, "length": 136},
+            ]
+        }))
+        .unwrap();
+        let selection = release(&s, listing)?.fetch.unwrap();
+        let mut run = Run::open(
+            home,
+            &home.join("review"),
+            &selection,
+            selection.album.clone().unwrap(),
+        )?;
+        assert_eq!(run.dest.file_name().unwrap(), "WHOISZOEY_");
+        assert_eq!(run.anchor.file_name().unwrap(), "02 WHAT_.flac");
+
+        // Embedded tags with Windows-forbidden characters like `?` must sanitize
+        // cleanly instead of failing with Windows ERROR_INVALID_NAME (os error 123).
+        run.check_tags(&json!({
+            "album": "WHOISZOEY?",
+            "album_artist": "Zoey808",
+            "track": "1/2"
+        }))?;
+        assert_eq!(run.dest.file_name().unwrap(), "Zoey808 - WHOISZOEY_");
+        assert!(
+            run.anchor
+                .ends_with(Path::new("Zoey808 - WHOISZOEY_").join("02 WHAT_.flac"))
+        );
+
+        // Two remote tracks that collide after Windows sanitization must be rejected.
+        let colliding: PeerDirectory = serde_json::from_value(json!({
+            "name": r"music\Artist\WHOISZOEY?",
+            "files": [
+                {"filename": "02 WHAT?.flac", "size": 30, "length": 133},
+                {"filename": "02 WHAT*.flac", "size": 20, "length": 136},
+            ]
+        }))
+        .unwrap();
+        assert!(release(&s, colliding).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn accept_and_publish_album_with_question_mark_tag_and_peer_names() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        let albums = home.join("Documents/albums");
+        let review = home.join("review");
+        fs::create_dir_all(&albums)?;
+        fs::create_dir_all(&review)?;
+
+        let mut s = single();
+        s.duration = 1;
+        s.target = r"soulseek:30:0:peer:music\Zoey808\WHOISZOEY?\02 LEFTRIGHT?.flac".into();
+        let listing: PeerDirectory = serde_json::from_value(json!({
+            "name": r"music\Zoey808\WHOISZOEY?",
+            "files": [
+                {"filename": "01 - Zoey808 - OSCILLATOR.flac", "size": 20, "length": 1},
+                {"filename": "02 LEFTRIGHT?.flac", "size": 30, "length": 1},
+            ]
+        }))
+        .unwrap();
+        let selection = release(&s, listing)?.fetch.unwrap();
+        let mut run = Run::open(home, &review, &selection, selection.album.clone().unwrap())?;
+
+        for (track_num, filename) in [
+            ("1/2", "track1.flac"),
+            ("2/2", "track2.flac"),
+        ] {
+            let incoming = temp.path().join(filename);
+            ensure!(
+                rekord_ripper::media_command("ffmpeg")
+                    .args([
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "sine=duration=1",
+                        "-metadata",
+                        "artist=Zoey808",
+                        "-metadata",
+                        "album_artist=Zoey808",
+                        "-metadata",
+                        "album=WHOISZOEY?",
+                        "-metadata",
+                        &format!("track={track_num}"),
+                        "-metadata",
+                        "disc=1/1",
+                    ])
+                    .arg(&incoming)
+                    .status()?
+                    .success(),
+                "ffmpeg fixture"
+            );
+            run.accept(&incoming)?;
+        }
+
+        run.publish()?;
+        let published = albums.join("Zoey808 - WHOISZOEY_");
+        assert!(published.join("01 - Zoey808 - OSCILLATOR.flac").is_file());
+        assert!(published.join("02 LEFTRIGHT_.flac").is_file());
+        assert_eq!(run.anchor, published.join("02 LEFTRIGHT_.flac"));
         Ok(())
     }
     #[test]

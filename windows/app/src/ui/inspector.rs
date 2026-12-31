@@ -682,7 +682,7 @@ fn build_single_inspector(
                             .children((
                                 TextBlock::new().text(fname).font_size(12.0),
                                 TextBlock::new()
-                                    .text(e.state.as_str())
+                                    .text(state.queue_entry_label(e))
                                     .font_size(11.5)
                                     .foreground(Brush::Solid(
                                         if matches!(e.state, PendingState::Rejected) {

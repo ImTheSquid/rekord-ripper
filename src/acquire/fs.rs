@@ -13,27 +13,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::error::{BackendError, Result};
-
-/// Characters that cause trouble in a filename on either platform, plus the path
-/// separator itself.
-fn sanitize_component(s: &str) -> String {
-    let cleaned: String = s
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    // A leading dot would hide the file; a trailing dot or space breaks Windows.
-    let trimmed = cleaned.trim().trim_end_matches('.').trim_start_matches('.');
-    let out = trimmed.trim();
-    if out.is_empty() {
-        "untitled".to_string()
-    } else {
-        out.to_string()
-    }
-}
+pub use crate::platform::{sanitize_dir_name, sanitize_file_name};
+use crate::platform::{escape_windows_reserved, sanitize_component};
 
 /// `Artist - Title.ext`, sanitised, with a length cap that leaves room for the
 /// de-duplication suffix.
@@ -49,6 +30,12 @@ pub fn track_filename(artist: Option<&str>, title: Option<&str>, ext: &str) -> S
     // 150 chars keeps the whole path clear of the 255-byte limit most
     // filesystems impose, even with a multi-byte title.
     let stem: String = stem.chars().take(150).collect();
+    let stem = stem.trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+    let stem = if stem.is_empty() {
+        "untitled".to_string()
+    } else {
+        escape_windows_reserved(stem)
+    };
     format!("{stem}.{ext}")
 }
 
@@ -256,6 +243,45 @@ mod tests {
             "got {} chars",
             name.chars().count()
         );
+    }
+
+    #[test]
+    fn sanitize_dir_and_file_names_handle_windows_invalid_chars_and_reserved_names() {
+        assert_eq!(
+            sanitize_dir_name("Zoey808 - WHOISZOEY?").as_deref(),
+            Some("Zoey808 - WHOISZOEY_")
+        );
+        assert_eq!(
+            sanitize_dir_name("Album. .").as_deref(),
+            Some("Album")
+        );
+        assert_eq!(sanitize_dir_name("CON").as_deref(), Some("CON_"));
+        assert_eq!(sanitize_dir_name("nul.extra").as_deref(), Some("nul_.extra"));
+        assert_eq!(sanitize_dir_name("..."), None);
+
+        assert_eq!(
+            sanitize_file_name("01 - Zoey808 - OSCILLATOR.flac").as_deref(),
+            Some("01 - Zoey808 - OSCILLATOR.flac")
+        );
+        assert_eq!(
+            sanitize_file_name("05 - Zoey808 - WHO?.flac").as_deref(),
+            Some("05 - Zoey808 - WHO_.flac")
+        );
+        assert_eq!(
+            sanitize_file_name("01 - Wait....flac").as_deref(),
+            Some("01 - Wait....flac")
+        );
+        assert_eq!(
+            sanitize_file_name("CON.flac").as_deref(),
+            Some("CON_.flac")
+        );
+        assert_eq!(
+            sanitize_file_name("CON.extra.flac").as_deref(),
+            Some("CON_.extra.flac")
+        );
+        assert_eq!(sanitize_file_name("....flac"), None);
+        assert_eq!(track_filename(None, Some("NUL"), "flac"), "NUL_.flac");
+        assert_eq!(track_filename(None, Some("foo. ."), "flac"), "foo.flac");
     }
 
     #[test]

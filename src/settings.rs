@@ -364,7 +364,7 @@ pub fn write(path: &Path, text: &str, private: bool) -> Result<()> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
 
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = crate::platform::canonicalize_or_clean(path);
     let dir = target
         .parent()
         .ok_or_else(|| anyhow!("{} has no folder", target.display()))?;

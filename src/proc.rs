@@ -139,15 +139,9 @@ fn resolve_in(set: &[(&str, PathBuf)], program: &str) -> Option<OsString> {
 }
 
 /// Suppress console window flashes when spawning tools from a Windows GUI app.
-#[cfg(windows)]
 fn hide_console(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::platform::hide_console_window(cmd);
 }
-
-#[cfg(not(windows))]
-fn hide_console(_cmd: &mut Command) {}
 
 /// A command whose output we don't want: all three streams discarded, only the
 /// exit status is meaningful.

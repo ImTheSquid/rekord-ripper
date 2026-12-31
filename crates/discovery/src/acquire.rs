@@ -746,7 +746,8 @@ pub fn direct_name(raw: &str) -> Option<String> {
         "flac" | "wav" | "mp3" | "m4a" | "aiff" | "aif" | "aac"
     ) && !name.starts_with('.')
         && name.len() <= 240)
-        .then(|| name.to_string())
+        .then(|| crate::platform::sanitize_file_name(name))
+        .flatten()
 }
 fn direct_command(raw: &str, dir: &Path) -> Result<Command> {
     use std::net::{IpAddr, ToSocketAddrs};

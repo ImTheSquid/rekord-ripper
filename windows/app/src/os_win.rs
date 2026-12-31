@@ -54,16 +54,14 @@ pub fn open_with_default_app(target: &str) -> Result<()> {
 
 /// Open Windows Explorer and highlight `path` (`SHOpenFolderAndSelectItems`).
 pub fn reveal_in_explorer(path: &Path) -> Result<()> {
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let raw = abs.to_string_lossy();
-    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let wide = to_wide_null(OsStr::new(clean));
+    let clean = rekord_ripper::platform::canonicalize_or_clean(path);
+    let wide = to_wide_null(clean.as_os_str());
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
         if pidl.is_null() {
             // Fall back to opening the parent folder.
-            if let Some(parent) = Path::new(clean).parent() {
+            if let Some(parent) = clean.parent() {
                 return open_with_default_app(&parent.to_string_lossy());
             }
             bail!("Could not resolve Explorer item for {}", path.display());
@@ -77,10 +75,9 @@ pub fn reveal_in_explorer(path: &Path) -> Result<()> {
 
 /// Move a file or directory to the Windows Recycle Bin (`SHFileOperationW`).
 pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let raw = abs.to_string_lossy();
-    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let wide: Vec<u16> = OsStr::new(clean)
+    let clean = rekord_ripper::platform::canonicalize_or_clean(path);
+    let wide: Vec<u16> = clean
+        .as_os_str()
         .encode_wide()
         .chain([0u16, 0u16])
         .collect();
@@ -461,11 +458,9 @@ pub fn notify_if_inactive(title: &str, body: &str) {
          [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('RekordRipper').Show($toast)"
     );
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+        rekord_ripper::platform::hide_console_window(&mut cmd);
+        let _ = cmd.output();
     });
 }

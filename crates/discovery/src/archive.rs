@@ -184,7 +184,12 @@ impl Archives {
                     "Selection changed"
                 );
                 let (src_to_move, dest, count) = if is_album {
-                    let dest = root.join(path.file_stem().context("Invalid album name")?);
+                    let raw_stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .context("Invalid album name")?;
+                    let dest = crate::platform::safe_join_dir(&root, raw_stem)
+                        .context("Invalid album name")?;
                     ensure!(!dest.try_exists()?, "Album folder already exists");
                     let album = norm(&release.title);
                     ensure!(
@@ -314,7 +319,12 @@ fn unpack(
             "ZIP extraction limit"
         );
         remaining -= size;
-        let path = stage.join(enclosed.file_name().context("Missing track name")?);
+        let raw_name = enclosed
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Missing track name")?;
+        let path = crate::platform::safe_join_file(stage, raw_name)
+            .context("Invalid track name")?;
         let mut dest = fs::File::create_new(&path)?;
         ensure!(
             std::io::copy(&mut (&mut f).take(size + 1), &mut dest)? == size,
@@ -741,6 +751,58 @@ mod tests {
         assert_eq!(archives.check(home.path(), &db, &dir)?, 0);
         assert_eq!(archives.check(home.path(), &db, &dir)?, 1);
         assert!(singles.join("NVADRZ - he says, she says.wav").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn unpack_sanitizes_windows_unsafe_entry_names() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let zip = tmp.path().join("release.zip");
+        let file = tmp.path().join("source.flac");
+        ensure!(
+            Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=1",
+                    "-metadata",
+                    "artist=Zoey808",
+                    "-metadata",
+                    "title=OSCILLATOR",
+                    "-metadata",
+                    "album=WHOISZOEY?"
+                ])
+                .arg(&file)
+                .status()?
+                .success(),
+            "fixture"
+        );
+        let mut z = ZipWriter::new(fs::File::create(&zip)?);
+        z.start_file(
+            "Zoey808 - WHOISZOEY? - 01 OSCILLATOR.flac",
+            SimpleFileOptions::default(),
+        )?;
+        z.write_all(&fs::read(&file)?)?;
+        z.finish()?;
+        let release = Release {
+            title: "WHOISZOEY?".into(),
+            artist: "Zoey808".into(),
+            count: 1,
+            ..Default::default()
+        };
+        let stage = tmp.path().join("stage");
+        fs::create_dir_all(&stage)?;
+        let (manifest, _) = unpack(&zip, &stage, &release, true)?;
+        assert!(manifest.is_some());
+        assert!(
+            stage
+                .join("Zoey808 - WHOISZOEY_ - 01 OSCILLATOR.flac")
+                .is_file()
+        );
         Ok(())
     }
 }

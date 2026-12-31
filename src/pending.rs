@@ -415,7 +415,7 @@ pub fn find_imported_row(db: &MasterDb, path: &Path) -> Result<Option<String>> {
 /// Absolute path as a string, resolving symlinks when possible and matching
 /// Rekordbox's `FolderPath` format on Windows (`C:/…`).
 fn canonical(p: &Path) -> String {
-    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let resolved = crate::platform::canonicalize_or_clean(p);
     crate::paths::rekordbox_folder_path(&resolved)
 }
 
