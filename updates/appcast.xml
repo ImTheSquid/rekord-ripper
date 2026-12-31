@@ -8,6 +8,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.4</title>
+      <pubDate>Thu, 31 Dec 2026 03:28:35 GMT</pubDate>
+      <sparkle:version>3.0.4</sparkle:version>
+      <sparkle:shortVersionString>3.0.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Discovery &amp;amp; Acquisition&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Auto-cover sibling album tracks &amp;amp; releases (macOS &amp;amp; Windows):&lt;/strong&gt; Approving a Bandcamp or Soulseek album now automatically detects and marks sibling wanted tracks/releases from that same album as &lt;strong&gt;In Album&lt;/strong&gt; so they are not purchased or downloaded twice, and cleanly releases them for review if the album is cancelled.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Windows long-path (&lt;code&gt;&amp;gt; MAX_PATH&lt;/code&gt;) fix:&lt;/strong&gt; Switched Windows Discovery file identity, stamp, and atomic rename operations from raw Win32 paths to extended-length (&lt;code&gt;\\?\&lt;/code&gt;) / &lt;code&gt;std::fs::OpenOptions&lt;/code&gt; handling, fixing &lt;code&gt;The system cannot find the path specified. (os error 3)&lt;/code&gt; during Discovery library scans and Live mode activation on deeply nested folders or long track names.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Clearer Discovery path diagnostics:&lt;/strong&gt; Added exact file/folder path context to Discovery scan and Live folder check errors, normalized Windows out-of-folder playlist paths, and prevented duplicate error lines in the Windows Activity panel.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.4/RekordRipper-macos-arm64.zip" length="35895493" type="application/octet-stream" sparkle:edSignature="MdDTbb3oeS4jdxzVKNsExcCRV4K0lpHChnzFIGKye+xCrs2sdPq4JOIPBq3P/tbB+GY10tFCEVsjFe33prV0Dg=="></enclosure>
+    </item>
+    <item>
       <title>Version 3.0.3</title>
       <pubDate>Wed, 30 Dec 2026 22:22:02 GMT</pubDate>
       <sparkle:version>3.0.3</sparkle:version>
@@ -211,6 +226,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: U3ScU4/91Zh5U08DZgEL/mEHyfbIPUjmmGa0L5Zo9Pe89p1cTZwfOO/+80ex4O4HCOJH/TYs/YOkIGr/2gheBg==
-length: 26803
+edSignature: x97q1Uqrj56bNVb8knI5V3qG4mp7FjEuMXc0EQGTa12IqfoMpv88puhF5Zl7FVi7M/SPEHV6e7If8jcyqtJDAQ==
+length: 28791
 -->
