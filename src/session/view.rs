@@ -266,6 +266,41 @@ impl Session {
                     },
                 )
             }
+            ConfirmKind::Relocate => {
+                let batch = self.confirmations.relocate()?;
+                for plan in &batch.plans {
+                    let heading = if plan.artist.trim().is_empty() {
+                        plan.title.clone()
+                    } else {
+                        format!("{} — {}", plan.artist, plan.title)
+                    };
+                    lines.push((Tone::Strong, heading));
+                    lines.push((Tone::Muted, format!("  from: {}", plan.old_path)));
+                    lines.push((Tone::Good, format!("    to: {}", plan.new_path)));
+                    for w in &plan.warnings {
+                        lines.push((Tone::Warn, format!("  warning: {w}")));
+                    }
+                }
+                if !batch.skipped.is_empty() {
+                    lines.push((Tone::Warn, "Skipped:".into()));
+                    for (name, why) in &batch.skipped {
+                        lines.push((Tone::Plain, format!("  {name}: {why}")));
+                    }
+                }
+                if batch.unmatched_count > 0 {
+                    lines.push((
+                        Tone::Muted,
+                        format!(
+                            "{} missing track(s) had no match in the selected folder(s).",
+                            batch.unmatched_count
+                        ),
+                    ));
+                }
+                (
+                    format!("Relocate {} track(s)?", batch.plans.len()),
+                    "Relocate".to_string(),
+                )
+            }
         };
         Some(ConfirmView {
             kind,

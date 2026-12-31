@@ -1629,6 +1629,19 @@ final class SessionModel {
         send { $0.import_local_files(json, targetPlaylist) }
     }
 
+    func relocateTrack(_ id: Track.ID, to url: URL) {
+        guard url.isFileURL else { return }
+        ask(.relocate)
+        send { $0.relocate_track(id, url.path) }
+    }
+
+    func autoRelocate(_ ids: some Sequence<Track.ID>, in folder: URL) {
+        guard folder.isFileURL else { return }
+        let csv = ids.sorted().joined(separator: ",")
+        ask(.relocate)
+        send { $0.auto_relocate(csv, folder.path) }
+    }
+
     func checkDownloads() {
         send { $0.start_apply() }
     }

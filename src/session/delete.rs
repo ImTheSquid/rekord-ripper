@@ -44,7 +44,9 @@ impl Session {
         };
 
         self.rows.retain(|row| !ids.contains(row.id.as_str()));
+        self.rebuild_row_indices();
         self.rows_revision += 1;
+        self.playlists_revision += 1;
         self.status
             .ok(format!("Deleted {count} track(s) from the library."));
         if with_audio && count > 0 && files.is_empty() {
@@ -154,5 +156,32 @@ mod tests {
             audio_to_trash(&db, &HashSet::from(["1", "2", "5"])).unwrap(),
             [shared]
         );
+    }
+
+    #[test]
+    fn delete_tracks_invalidates_row_indices_and_playlist_cache() {
+        // Regression test: deleting a track from `self.rows` used to leave raw
+        // `Vec<usize>` indices in `playlist_members_cache` and `row_index_by_id`
+        // pointing at shifted neighbor tracks from outside the playlist.
+        let mut session = super::super::test_session_with_playlist_rows();
+        let before = session.scoped_visible(
+            &crate::session::collections::Scope::Playlist("pl-1".into()),
+            "",
+        );
+        assert_eq!(before.len(), 2);
+        assert_eq!(session.rows[before[0]].id, "t1");
+        assert_eq!(session.rows[before[1]].id, "t2");
+
+        // Delete t2 from the library; t3 (not in pl-1) shifts into rows[1].
+        let _ = session.delete_tracks(&[("t2", "u2")], false);
+
+        let after = session.scoped_visible(
+            &crate::session::collections::Scope::Playlist("pl-1".into()),
+            "",
+        );
+        assert_eq!(after.len(), 1, "ghost neighbor track must not appear in playlist");
+        assert_eq!(session.rows[after[0]].id, "t1");
+        assert_eq!(session.row_index_by_id.get("t2"), None);
+        assert_eq!(session.row_index_by_id.get("t3"), Some(&1));
     }
 }

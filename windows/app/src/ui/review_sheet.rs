@@ -244,7 +244,7 @@ pub fn build_review_dialog(
                 }
             }
         }
-        ConfirmKind::ImportRows | ConfirmKind::ClearQueue => {
+        ConfirmKind::ImportRows | ConfirmKind::ClearQueue | ConfirmKind::Relocate => {
             for (tone, text) in &confirm.view.lines {
                 body_items.push(
                     TextBlock::new()

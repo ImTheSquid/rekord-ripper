@@ -112,6 +112,14 @@ pub struct FilesProbedPayload {
     pub playlist_id: Option<String>,
 }
 
+/// Probed relocation candidate(s) ready for `relocate::plan_relocate`.
+pub struct RelocateProbedPayload {
+    pub matched: Vec<(String, PathBuf, Result<crate::audio::AudioInfo, String>)>,
+    pub unmatched: Vec<(String, String)>,
+    pub ambiguous: Vec<(String, String)>,
+    pub is_auto: bool,
+}
+
 /// Work the UI can ask for.
 pub enum Job {
     /// One or many searches. A single search is a one-element `specs`, so bulk
@@ -132,6 +140,16 @@ pub enum Job {
     ProbeFiles {
         paths: Vec<PathBuf>,
         playlist_id: Option<String>,
+    },
+    /// Probe one local file chosen to relocate an existing track row.
+    ProbeRelocate {
+        content_id: String,
+        path: PathBuf,
+    },
+    /// Scan folder(s) for missing tracks and probe every unique match.
+    AutoRelocateScan {
+        targets: Vec<crate::relocate::MissingTrackSpec>,
+        search_dirs: Vec<PathBuf>,
     },
     /// The fingerprint gate for one queued transfer.
     ///
@@ -170,7 +188,10 @@ impl Job {
     pub fn kind(&self) -> JobKind {
         match self {
             Self::Shop { .. } => JobKind::Search,
-            Self::Probe { .. } | Self::ProbeFiles { .. } => JobKind::Probe,
+            Self::Probe { .. }
+            | Self::ProbeFiles { .. }
+            | Self::ProbeRelocate { .. }
+            | Self::AutoRelocateScan { .. } => JobKind::Probe,
             Self::Fingerprint { .. } => JobKind::Fingerprint,
             Self::CoverSearch { .. } | Self::CoverDownload { .. } => JobKind::Cover,
         }
@@ -296,6 +317,8 @@ pub enum Update {
     Probed(Box<(i64, u64, Result<crate::audio::AudioInfo, String>)>),
     /// Standalone local audio files probed for direct import.
     FilesProbed(Box<FilesProbedPayload>),
+    /// Single or auto-relocate file(s) probed and ready to plan.
+    RelocateProbed(Box<RelocateProbedPayload>),
     /// `(entry_id, generation, result)`.
     Fingerprinted(Box<(i64, u64, Result<crate::transfer::GateOutcome, String>)>),
     /// PhaseIt batch or model-download progress.
@@ -340,6 +363,7 @@ impl Update {
                 | Self::Fetched(_)
                 | Self::Probed(_)
                 | Self::FilesProbed(_)
+                | Self::RelocateProbed(_)
                 | Self::Fingerprinted(_)
                 | Self::ModelDownloaded(_)
                 | Self::DeckLoaded(_)
@@ -356,7 +380,9 @@ impl Update {
         match self {
             Self::Finished(_) => Some(JobKind::Search),
             Self::Fetched(_) => Some(JobKind::Fetch),
-            Self::Probed(_) | Self::FilesProbed(_) => Some(JobKind::Probe),
+            Self::Probed(_) | Self::FilesProbed(_) | Self::RelocateProbed(_) => {
+                Some(JobKind::Probe)
+            }
             Self::Fingerprinted(_) => Some(JobKind::Fingerprint),
             Self::ModelDownloaded(_) | Self::DeckAnalyzed(_) | Self::BatchAnalyzed(_) => {
                 Some(JobKind::Analyze)
@@ -474,6 +500,39 @@ impl Worker {
                             let msg = Update::FilesProbed(Box::new(FilesProbedPayload {
                                 results,
                                 playlist_id,
+                            }));
+                            if up_tx.send(msg).is_err() {
+                                return;
+                            }
+                        }
+                        Job::ProbeRelocate { content_id, path } => {
+                            if up_tx.send(Update::Started).is_err() {
+                                return;
+                            }
+                            let res = crate::audio::probe(&path).map_err(|e| format!("{e:#}"));
+                            let msg = Update::RelocateProbed(Box::new(RelocateProbedPayload {
+                                matched: vec![(content_id, path, res)],
+                                unmatched: Vec::new(),
+                                ambiguous: Vec::new(),
+                                is_auto: false,
+                            }));
+                            if up_tx.send(msg).is_err() {
+                                return;
+                            }
+                        }
+                        Job::AutoRelocateScan {
+                            targets,
+                            search_dirs,
+                        } => {
+                            if up_tx.send(Update::Started).is_err() {
+                                return;
+                            }
+                            let scan = crate::relocate::scan_auto_relocate(&targets, &search_dirs);
+                            let msg = Update::RelocateProbed(Box::new(RelocateProbedPayload {
+                                matched: scan.matched,
+                                unmatched: scan.unmatched,
+                                ambiguous: scan.ambiguous,
+                                is_auto: true,
                             }));
                             if up_tx.send(msg).is_err() {
                                 return;

@@ -154,6 +154,8 @@ mod ffi {
         fn queue_entries(&self) -> Vec<QueueEntryView>;
         fn start_import(&mut self);
         fn import_local_files(&mut self, paths_json: &str, playlist_id: &str);
+        fn relocate_track(&mut self, content_id: &str, path: &str);
+        fn auto_relocate(&mut self, ids_csv: &str, folder_path: &str);
         fn start_apply(&mut self);
         fn retry_entry(&mut self, id: i64);
         fn forget_entry(&mut self, id: i64);
@@ -603,6 +605,7 @@ fn confirm_code(kind: ConfirmKind) -> u8 {
         ConfirmKind::ForceApply => 3,
         ConfirmKind::ClearQueue => 4,
         ConfirmKind::Analyze => 5,
+        ConfirmKind::Relocate => 6,
     }
 }
 
@@ -613,6 +616,7 @@ fn confirm_kind(code: u8) -> Option<ConfirmKind> {
         3 => ConfirmKind::ForceApply,
         4 => ConfirmKind::ClearQueue,
         5 => ConfirmKind::Analyze,
+        6 => ConfirmKind::Relocate,
         _ => return None,
     })
 }
@@ -1015,6 +1019,26 @@ impl CoreSession {
             .collect();
         let pid = (!playlist_id.is_empty()).then(|| playlist_id.to_string());
         self.0.import_local_files(paths, pid);
+    }
+
+    fn relocate_track(&mut self, content_id: &str, path: &str) {
+        self.0
+            .relocate_track(content_id.to_string(), std::path::PathBuf::from(path));
+    }
+
+    fn auto_relocate(&mut self, ids_csv: &str, folder_path: &str) {
+        let ids: Vec<String> = ids_csv
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let dirs = if folder_path.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![std::path::PathBuf::from(folder_path)]
+        };
+        self.0.auto_relocate(ids, dirs);
     }
 
     fn start_apply(&mut self) {

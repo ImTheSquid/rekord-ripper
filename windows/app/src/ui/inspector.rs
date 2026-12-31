@@ -99,6 +99,19 @@ fn build_single_inspector(
     )];
     if row.present == Some(false) {
         tags.push(pill("Missing", TONE_WARN));
+        if row.origin != Origin::Stream {
+            let s_rel = sender.clone();
+            let rid = row.id.clone();
+            tags.push(
+                Button::new()
+                    .content("Relocate…")
+                    .padding(Thickness::xy(8.0, 2.0))
+                    .on_click(move || {
+                        let _ = s_rel.send(AppMessage::PromptRelocateTrack(rid.clone()));
+                    })
+                    .into(),
+            );
+        }
     }
     if row.locked {
         tags.push(pill("Locked", TEXT_MUTED));

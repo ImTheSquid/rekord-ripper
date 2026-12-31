@@ -179,6 +179,8 @@ pub fn build_library_table(
             let id_ctx = track_id.clone();
             let has_art = resolved.artwork_path.is_some();
             let is_locked = row.locked;
+            let is_stream = row.origin == rekord_ripper::format::Origin::Stream;
+            let is_missing = row.present == Some(false) && !is_stream;
             let can_paste = copied_art.as_deref().is_some_and(|c| c != id_ctx.as_str()) && can_write;
 
             let mut ctx_items = vec![
@@ -204,6 +206,10 @@ pub fn build_library_table(
                 },
                 MenuItem::item("queue_local", "Queue Local Audio File…"),
             ];
+            if is_missing {
+                ctx_items.push(MenuItem::item("relocate", "Relocate…"));
+                ctx_items.push(MenuItem::item("auto_relocate", "Auto Relocate Missing File…"));
+            }
             if in_playlist {
                 ctx_items.push(MenuItem::separator("r_sep2"));
                 if can_reorder {
@@ -241,6 +247,12 @@ pub fn build_library_table(
                 }
                 Some("queue_local") => {
                     let _ = s_ctx.send(AppMessage::PickLocalFileForTrack(id_ctx.clone()));
+                }
+                Some("relocate") => {
+                    let _ = s_ctx.send(AppMessage::PromptRelocateTrack(id_ctx.clone()));
+                }
+                Some("auto_relocate") => {
+                    let _ = s_ctx.send(AppMessage::PromptAutoRelocate(vec![id_ctx.clone()]));
                 }
                 Some("move_up") => {
                     let _ = s_ctx.send(AppMessage::MoveSelectedTracks(MoveDir::Up));

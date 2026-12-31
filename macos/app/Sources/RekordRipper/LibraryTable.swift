@@ -540,6 +540,23 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
 
             menu.addItem(.separator())
 
+            let missingRelocate = ids.compactMap { model.track($0) }.filter { $0.origin != .stream && $0.missing }
+            if ids.count == 1, let single = missingRelocate.first {
+                menu.addItem(ClosureMenuItem(title: "Relocate…") { [model] in
+                    promptRelocateTrack(model, track: single)
+                })
+            }
+            if !missingRelocate.isEmpty {
+                let missingIDs = missingRelocate.map(\.id)
+                menu.addItem(ClosureMenuItem(
+                    title: missingIDs.count == 1
+                        ? "Auto Relocate Missing File…"
+                        : "Auto Relocate \(missingIDs.count) Missing Files…"
+                ) { [model] in
+                    promptAutoRelocate(model, ids: missingIDs)
+                })
+            }
+
             menu.addItem(ClosureMenuItem(
                 title: ids.count == 1 ? "Find Better Copies" : "Find Better Copies for \(ids.count) Tracks"
             ) { [model] in

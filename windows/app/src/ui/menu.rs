@@ -135,6 +135,7 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
     lib_items.extend([
         MenuItem::separator("l_sep2"),
         MenuItem::item("import_local", "Import Local Files… (Ctrl+O)"),
+        MenuItem::item("auto_relocate", "Auto Relocate Missing Files…"),
         MenuItem::item("import", "Import Downloads…"),
         MenuItem::item("check", "Check Downloads"),
         MenuItem::separator("l_sep3"),
@@ -219,6 +220,9 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
         }
         Some("import_local") => {
             let _ = s_lib.send(AppMessage::PromptImportLocalFiles { playlist_id: None });
+        }
+        Some("auto_relocate") => {
+            let _ = s_lib.send(AppMessage::PromptAutoRelocate(Vec::new()));
         }
         Some("import") => {
             let _ = s_lib.send(AppMessage::StartImport);

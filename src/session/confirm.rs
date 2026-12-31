@@ -5,7 +5,7 @@
 //! frontend shows the newest; the others wait behind it.
 
 use super::analyze::AnalyzeBatch;
-use super::queue::{ForceBatch, ImportBatch};
+use super::queue::{ForceBatch, ImportBatch, RelocateBatch};
 use super::transfer::PendingBatch;
 
 /// Which confirmation, and therefore what a yes means.
@@ -21,6 +21,8 @@ pub enum ConfirmKind {
     ClearQueue,
     /// Writing PhaseIt beat grids to `ANLZ0000.DAT` and `master.db`.
     Analyze,
+    /// Updating `FolderPath` on existing `djmdContent` rows to relocated files.
+    Relocate,
 }
 
 /// What a yes writes, snapshotted when the confirmation opened.
@@ -30,6 +32,7 @@ pub enum Batch {
     ForceApply(ForceBatch),
     ClearQueue,
     Analyze(AnalyzeBatch),
+    Relocate(RelocateBatch),
 }
 
 impl Batch {
@@ -40,6 +43,7 @@ impl Batch {
             Self::ForceApply(_) => ConfirmKind::ForceApply,
             Self::ClearQueue => ConfirmKind::ClearQueue,
             Self::Analyze(_) => ConfirmKind::Analyze,
+            Self::Relocate(_) => ConfirmKind::Relocate,
         }
     }
 }
@@ -96,6 +100,13 @@ impl Confirmations {
     pub fn analyze(&self) -> Option<&AnalyzeBatch> {
         self.0.iter().find_map(|b| match b {
             Batch::Analyze(p) => Some(p),
+            _ => None,
+        })
+    }
+
+    pub fn relocate(&self) -> Option<&RelocateBatch> {
+        self.0.iter().find_map(|b| match b {
+            Batch::Relocate(p) => Some(p),
             _ => None,
         })
     }

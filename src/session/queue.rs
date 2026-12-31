@@ -237,6 +237,13 @@ pub struct ForceBatch {
     pub verdict: crate::fingerprint::Verdict,
 }
 
+/// Planned `djmdContent` relocations awaiting user confirmation.
+pub struct RelocateBatch {
+    pub plans: Vec<crate::relocate::RelocatePlan>,
+    pub skipped: Vec<(String, String)>,
+    pub unmatched_count: usize,
+}
+
 impl Session {
     /// Re-read the store, sweeping first.
     ///
@@ -634,6 +641,204 @@ impl Session {
             self.start_apply();
         }
         true
+    }
+
+    /// Probe a chosen local audio file to relocate an existing track row in place.
+    pub fn relocate_track(&mut self, content_id: String, path: std::path::PathBuf) {
+        let Some(row) = self.row(&content_id) else {
+            self.status.err(format!("Track {content_id} not found."));
+            return;
+        };
+        if row.origin == crate::format::Origin::Stream {
+            self.status
+                .warn("Streaming tracks cannot be relocated — import or upgrade them instead.");
+            return;
+        }
+        let job = worker::Job::ProbeRelocate { content_id, path };
+        if self.worker.as_mut().is_some_and(|w| w.submit(job)) {
+            self.status.info("Checking replacement file…");
+        } else {
+            self.status.err("Worker is not running.");
+        }
+    }
+
+    /// Scan `search_dirs` for missing tracks (either the given `track_ids`, or
+    /// all missing local tracks in the library when `track_ids` is empty).
+    pub fn auto_relocate(
+        &mut self,
+        track_ids: Vec<String>,
+        search_dirs: Vec<std::path::PathBuf>,
+    ) {
+        if search_dirs.is_empty() {
+            self.status.warn("Choose at least one folder to search.");
+            return;
+        }
+        let filter: std::collections::HashSet<&str> =
+            track_ids.iter().map(String::as_str).collect();
+        let scoped = !filter.is_empty();
+
+        let mut targets = Vec::new();
+        for row in &self.rows {
+            if scoped && !filter.contains(row.id.as_str()) {
+                continue;
+            }
+            if row.origin == crate::format::Origin::Stream {
+                continue;
+            }
+            if row.present != Some(false) {
+                continue;
+            }
+            let (old_path, file_name, file_size): (String, String, Option<u64>) = self
+                .db
+                .conn
+                .query_row(
+                    "SELECT COALESCE(FolderPath, ''), COALESCE(FileNameL, ''), FileSize
+                     FROM djmdContent WHERE ID = ?1",
+                    [row.id.as_str()],
+                    |r| {
+                        let folder: String = r.get(0)?;
+                        let name: String = r.get(1)?;
+                        let size: Option<i64> = r.get(2)?;
+                        Ok((folder, name, size.filter(|&s| s > 0).map(|s| s as u64)))
+                    },
+                )
+                .unwrap_or_default();
+            targets.push(crate::relocate::MissingTrackSpec {
+                content_id: row.id.clone(),
+                title: row.title.clone(),
+                artist: row.artist.clone(),
+                old_path,
+                file_name,
+                file_size,
+                length_secs: row.length,
+            });
+        }
+
+        if targets.is_empty() {
+            if scoped {
+                self.status
+                    .info("Selected track(s) are already present on disk.");
+            } else {
+                self.status.info("No missing local tracks found in library.");
+            }
+            return;
+        }
+
+        let count = targets.len();
+        let job = worker::Job::AutoRelocateScan {
+            targets,
+            search_dirs,
+        };
+        if self.worker.as_mut().is_some_and(|w| w.submit(job)) {
+            self.status
+                .info(format!("Searching for {count} missing track(s)…"));
+        } else {
+            self.status.err("Worker is not running.");
+        }
+    }
+
+    /// Relocate probe / auto-relocate scan finished: plan updates and open confirmation.
+    pub(super) fn on_relocate_probed(&mut self, payload: worker::RelocateProbedPayload) {
+        let mut plans = Vec::new();
+        let mut skipped = payload.ambiguous;
+        let mut seen_new_paths = std::collections::HashSet::new();
+
+        for (content_id, path, result) in payload.matched {
+            let label = self
+                .row(&content_id)
+                .map(|r| {
+                    if r.artist.is_empty() {
+                        r.title.clone()
+                    } else {
+                        format!("{} — {}", r.artist, r.title)
+                    }
+                })
+                .unwrap_or_else(|| content_id.clone());
+            let planned = result.and_then(|info| {
+                crate::relocate::plan_relocate(&self.db, &content_id, &path, &info)
+                    .map_err(|e| format!("{e:#}"))
+            });
+            match planned {
+                Ok(plan) => {
+                    let key = if cfg!(windows) {
+                        plan.new_path.to_lowercase()
+                    } else {
+                        plan.new_path.clone()
+                    };
+                    if seen_new_paths.insert(key) {
+                        plans.push(plan);
+                    } else {
+                        skipped.push((label, format!("duplicate target {}", plan.new_path)));
+                    }
+                }
+                Err(why) => skipped.push((label, why)),
+            }
+        }
+
+        if plans.is_empty() {
+            if let Some((name, why)) = skipped.first() {
+                if !payload.is_auto || skipped.len() == 1 {
+                    self.status.err(format!("Cannot relocate {name}: {why}"));
+                } else {
+                    self.status.err(format!(
+                        "Could not relocate any tracks ({} skipped; e.g. {name}: {why}).",
+                        skipped.len()
+                    ));
+                }
+            } else {
+                self.status.warn(format!(
+                    "No matching files found for {} missing track(s) in the selected folder.",
+                    payload.unmatched.len()
+                ));
+            }
+            return;
+        }
+
+        self.confirmations.open(Batch::Relocate(RelocateBatch {
+            plans,
+            skipped,
+            unmatched_count: payload.unmatched.len(),
+        }));
+    }
+
+    /// Confirmation accepted: update `FolderPath` and format metadata on disk.
+    pub fn apply_relocate_batch(&mut self) -> bool {
+        let Some(Batch::Relocate(batch)) = self.confirmations.take(ConfirmKind::Relocate) else {
+            return false;
+        };
+
+        if !self.preflight() {
+            self.confirmations.open(Batch::Relocate(batch));
+            return false;
+        }
+        if let Err(e) = self.ensure_session_backup() {
+            self.status
+                .err(format!("backup failed, nothing written: {e}"));
+            return false;
+        }
+
+        match crate::relocate::apply_relocate(&mut self.db, &batch.plans) {
+            Ok(updated) => {
+                if let Err(e) = self.reload_rows() {
+                    self.status.warn(format!(
+                        "Relocated {updated} track(s), but library reload failed: {e:#}"
+                    ));
+                } else if batch.unmatched_count > 0 {
+                    self.status.ok(format!(
+                        "Relocated {updated} track(s) ({} still missing).",
+                        batch.unmatched_count
+                    ));
+                } else {
+                    self.status.ok(format!("Relocated {updated} track(s)."));
+                }
+                true
+            }
+            Err(e) => {
+                self.unresolved_errors = true;
+                self.status.err(format!("Relocate failed: {e:#}"));
+                true
+            }
+        }
     }
 
     /// Fingerprint the queued downloads that now have a row, one at a time.

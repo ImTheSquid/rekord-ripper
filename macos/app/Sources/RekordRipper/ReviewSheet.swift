@@ -22,6 +22,15 @@ struct ReviewSheet: View {
                         }
                     case .importRows:
                         ImportList(lines: confirmation.lines)
+                    case .relocate:
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(confirmation.lines.enumerated()), id: \.offset) { _, line in
+                                Text(line.text)
+                                    .font(line.tone == .strong ? .callout.weight(.semibold) : .callout)
+                                    .foregroundStyle(line.tone.color)
+                                    .textSelection(.enabled)
+                            }
+                        }
                     case .clearQueue:
                         ForEach(confirmation.lines, id: \.self) { Text($0.text) }
                     case .analyze:
@@ -89,6 +98,7 @@ struct ReviewSheet: View {
         case .forceApply: "exclamationmark.octagon"
         case .clearQueue: "trash"
         case .analyze: "waveform.path.ecg"
+        case .relocate: "folder.badge.questionmark"
         }
     }
 

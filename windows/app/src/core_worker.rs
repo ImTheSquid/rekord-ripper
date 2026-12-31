@@ -86,6 +86,8 @@ pub enum CoreCommand {
     OpenOffer { src_id: String, item_ref: ItemRef },
     QueueLocalFile { src_id: String, path: PathBuf },
     ImportLocalFiles { paths: Vec<PathBuf>, playlist_id: Option<String> },
+    RelocateTrack { content_id: String, path: PathBuf },
+    AutoRelocate { track_ids: Vec<String>, search_dirs: Vec<PathBuf> },
     StartImport,
     StartApply,
     RetryEntry(i64),
@@ -552,6 +554,15 @@ fn worker_main(
                         }
                         CoreCommand::ImportLocalFiles { paths, playlist_id } => {
                             session.import_local_files(paths, playlist_id);
+                        }
+                        CoreCommand::RelocateTrack { content_id, path } => {
+                            session.relocate_track(content_id, path);
+                        }
+                        CoreCommand::AutoRelocate {
+                            track_ids,
+                            search_dirs,
+                        } => {
+                            session.auto_relocate(track_ids, search_dirs);
                         }
                         CoreCommand::StartImport => session.start_import(),
                         CoreCommand::StartApply => session.start_apply(),

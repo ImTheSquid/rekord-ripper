@@ -71,6 +71,7 @@ struct InspectorScroll<Content: View>: View {
 }
 
 struct TrackHeader: View {
+    @Environment(SessionModel.self) private var model
     let track: Track
 
     var body: some View {
@@ -85,6 +86,11 @@ struct TrackHeader: View {
                     SourceBadge(track: track)
                     if track.missing { Tag("Missing", .orange) }
                     if track.locked { Tag("Locked", .secondary) }
+                    if track.missing && track.origin != .stream {
+                        Button("Relocate…") { promptRelocateTrack(model, track: track) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
                 }
                 .padding(.top, 2)
             }

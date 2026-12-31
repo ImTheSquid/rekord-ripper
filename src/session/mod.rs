@@ -299,8 +299,9 @@ impl Session {
         Ok(session)
     }
 
-    pub fn reload_rows(&mut self) -> anyhow::Result<()> {
-        self.rows = load_rows(&self.db)?;
+    /// Rebuild `row_index_by_id` and invalidate cached playlist row indices.
+    /// Must be called after any mutation that adds, removes, or reorders `self.rows`.
+    pub(super) fn rebuild_row_indices(&mut self) {
         self.row_index_by_id = self
             .rows
             .iter()
@@ -308,6 +309,11 @@ impl Session {
             .map(|(i, r)| (r.id.clone(), i))
             .collect();
         self.playlist_members_cache.borrow_mut().clear();
+    }
+
+    pub fn reload_rows(&mut self) -> anyhow::Result<()> {
+        self.rows = load_rows(&self.db)?;
+        self.rebuild_row_indices();
         self.suggested = suggested_destinations(&self.db)?;
         self.rows_revision += 1;
         Ok(())
@@ -362,6 +368,7 @@ impl Session {
             ConfirmKind::ForceApply => self.apply_force_batch(),
             ConfirmKind::ClearQueue => self.clear_queue(),
             ConfirmKind::Analyze => self.apply_analyze_batch_with_lock(None),
+            ConfirmKind::Relocate => self.apply_relocate_batch(),
         }
     }
 
@@ -413,6 +420,7 @@ impl Session {
                     self.on_probed(entry_id, generation, result);
                 }
                 worker::Update::FilesProbed(payload) => self.on_files_probed(*payload),
+                worker::Update::RelocateProbed(payload) => self.on_relocate_probed(*payload),
                 worker::Update::Fingerprinted(r) => {
                     let (entry_id, generation, result) = *r;
                     self.on_fingerprinted(entry_id, generation, result);
@@ -483,6 +491,89 @@ impl Session {
 
     pub fn shop_busy(&self) -> bool {
         self.worker.as_ref().map(|w| w.is_busy()).unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_session_with_playlist_rows() -> Session {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE agentRegistry (registry_id TEXT PRIMARY KEY, int_1 INTEGER, updated_at TEXT);
+         INSERT INTO agentRegistry VALUES ('localUpdateCount', 10, '');
+         CREATE TABLE djmdArtist (ID TEXT PRIMARY KEY, Name TEXT);
+         CREATE TABLE djmdKey (ID TEXT PRIMARY KEY, ScaleName TEXT);
+         CREATE TABLE djmdCue (ID TEXT PRIMARY KEY, ContentID TEXT, rb_local_deleted INTEGER);
+         CREATE TABLE djmdContent (
+             ID TEXT PRIMARY KEY, UUID TEXT, Title TEXT, Subtitle TEXT, ArtistID TEXT,
+             BPM INTEGER, Length INTEGER, Analysed INTEGER, FileType INTEGER, KeyID TEXT,
+             ImagePath TEXT, FolderPath TEXT, OrgFolderPath TEXT, ServiceID INTEGER,
+             rb_local_deleted INTEGER, rb_local_synced INTEGER, rb_local_usn INTEGER, updated_at TEXT
+         );
+         CREATE TABLE djmdPlaylist (
+             ID TEXT PRIMARY KEY, Name TEXT, ParentID TEXT, Attribute INTEGER,
+             SmartList TEXT, Seq INTEGER, rb_local_deleted INTEGER
+         );
+         CREATE TABLE djmdSongPlaylist (
+             ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT, TrackNo INTEGER,
+             rb_local_deleted INTEGER
+         );
+         INSERT INTO djmdPlaylist VALUES ('pl-1', 'MASTER 2', 'root', 0, NULL, 1, 0);
+         INSERT INTO djmdContent VALUES
+             ('t1', 'u1', 'Keep', '', NULL, 12000, 180, 0, 5, NULL, NULL, '/a.flac', '/a.flac', 0, 0, 1, 1, ''),
+             ('t2', 'u2', 'Deleted', '', NULL, 12000, 180, 0, 5, NULL, NULL, '/b.flac', '/b.flac', 0, 0, 1, 2, ''),
+             ('t3', 'u3', 'TEK.FLUID', '', NULL, 9400, 176, 0, 5, NULL, NULL, '/c.flac', '/c.flac', 0, 0, 1, 3, '');
+         INSERT INTO djmdSongPlaylist VALUES
+             ('e1', 'pl-1', 't1', 1, 0),
+             ('e2', 'pl-1', 't2', 2, 0);",
+    )
+    .unwrap();
+    let db = MasterDb {
+        conn,
+        app_dir: std::path::PathBuf::from("."),
+    };
+    let rows = load_rows(&db).unwrap();
+    let row_index_by_id = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.clone(), i))
+        .collect();
+    let cfg = crate::config::Config::default();
+    let creds = crate::config::Credentials::default();
+    Session {
+        db,
+        safety: SafetyOpts {
+            bypass_rekordbox_check: true,
+        },
+        rows,
+        row_index_by_id,
+        playlist_members_cache: RefCell::new(HashMap::new()),
+        rows_revision: 0,
+        playlists_revision: 0,
+        rb_running: false,
+        rb_last_polled: Instant::now(),
+        copy_opts: CopyOpts::default(),
+        status: StatusLine::default(),
+        worker: None,
+        shop: ShopState::Idle,
+        fetch: FetchState::Idle,
+        fetch_queue: FetchQueue::default(),
+        fetched: HashSet::new(),
+        shop_queued: Vec::new(),
+        config_watch: config::ConfigWatch::new(std::path::PathBuf::from("."), None),
+        cfg,
+        creds,
+        config_revision: 0,
+        unresolved_errors: false,
+        queue: QueueState::default(),
+        store: None,
+        confirmations: Confirmations::default(),
+        auto_advance: false,
+        suggested: HashSet::new(),
+        edit_backup: Some(std::path::PathBuf::from("/tmp/test-backup.bak")),
+        undo: playlist::UndoStack::default(),
+        analyze: AnalyzeState::default(),
+        deck: DeckState::default(),
+        covers: covers::CoverState::default(),
     }
 }
 

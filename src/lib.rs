@@ -31,6 +31,7 @@ pub fn media_command(program: &str) -> std::process::Command {
 }
 pub mod query;
 pub mod relink;
+pub mod relocate;
 pub mod select;
 pub mod session;
 pub mod settings;

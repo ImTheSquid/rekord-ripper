@@ -997,6 +997,37 @@ impl Component for RekordRipperApp {
                     });
                 }
             }
+            AppMessage::PromptRelocateTrack(content_id) => {
+                let title = self
+                    .state
+                    .track_by_id(&content_id)
+                    .map(|t| format!("Relocate \"{}\"", state::display_title(&t.row)))
+                    .unwrap_or_else(|| "Relocate Audio File".to_string());
+                if let Ok(Some(path)) = os_win::pick_file(
+                    None,
+                    &title,
+                    &[("Audio Files", "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac")],
+                ) {
+                    self.core
+                        .send(CoreCommand::RelocateTrack { content_id, path });
+                }
+            }
+            AppMessage::PromptAutoRelocate(track_ids) => {
+                let title = if track_ids.is_empty() {
+                    "Choose Folder to Auto Relocate Missing Files".to_string()
+                } else {
+                    format!(
+                        "Choose Folder to Auto Relocate {} Track(s)",
+                        track_ids.len()
+                    )
+                };
+                if let Ok(Some(dir)) = os_win::pick_folder(None, &title) {
+                    self.core.send(CoreCommand::AutoRelocate {
+                        track_ids,
+                        search_dirs: vec![dir],
+                    });
+                }
+            }
             AppMessage::StartImport => self.core.send(CoreCommand::StartImport),
             AppMessage::StartApply => self.core.send(CoreCommand::StartApply),
             AppMessage::RetryEntry(id) => self.core.send(CoreCommand::RetryEntry(id)),

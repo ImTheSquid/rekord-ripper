@@ -115,6 +115,8 @@ pub enum AppMessage {
     PromptImportLocalFiles {
         playlist_id: Option<String>,
     },
+    PromptRelocateTrack(String),
+    PromptAutoRelocate(Vec<String>),
     StartImport,
     StartApply,
     RetryEntry(i64),

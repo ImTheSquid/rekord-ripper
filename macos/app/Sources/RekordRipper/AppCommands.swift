@@ -83,6 +83,7 @@ struct AppCommands: Commands {
             }
             Divider()
             Button("Import Local Files…") { promptImportLocalFiles(model, into: nil) }
+            Button("Auto Relocate Missing Files…") { promptAutoRelocate(model, ids: []) }
             Button("Import Downloads…") { model.importDownloads() }
             Button("Check Downloads") { model.checkDownloads() }
             Divider()
@@ -149,6 +150,36 @@ func promptImportLocalFiles(_ model: SessionModel, into playlist: PlaylistNode?)
     panel.allowedContentTypes = audioExts.compactMap { UTType(filenameExtension: $0) } + [.audio]
     if panel.runModal() == .OK, !panel.urls.isEmpty {
         model.importLocalFiles(panel.urls, into: target?.id)
+    }
+}
+
+/// Opens a single-file audio picker to relocate an existing track row in place.
+@MainActor
+func promptRelocateTrack(_ model: SessionModel, track: Track) {
+    let panel = NSOpenPanel()
+    panel.title = "Relocate “\(track.displayTitle)”"
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    let audioExts = ["flac", "wav", "aiff", "aif", "mp3", "m4a", "alac"]
+    panel.allowedContentTypes = audioExts.compactMap { UTType(filenameExtension: $0) } + [.audio]
+    if panel.runModal() == .OK, let url = panel.url {
+        model.relocateTrack(track.id, to: url)
+    }
+}
+
+/// Opens a folder picker to auto-relocate missing tracks (all missing tracks when `ids` is empty).
+@MainActor
+func promptAutoRelocate(_ model: SessionModel, ids: [Track.ID]) {
+    let panel = NSOpenPanel()
+    panel.title = ids.isEmpty
+        ? "Choose Folder to Auto Relocate Missing Files"
+        : "Choose Folder to Auto Relocate \(ids.count) Track(s)"
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = false
+    if panel.runModal() == .OK, let url = panel.url {
+        model.autoRelocate(ids, in: url)
     }
 }
 

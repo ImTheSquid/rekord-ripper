@@ -562,7 +562,7 @@ struct PlanReview: Identifiable, Equatable {
 }
 
 struct Confirmation: Equatable, Identifiable {
-    enum Kind: UInt8 { case transfer = 1, importRows, forceApply, clearQueue, analyze }
+    enum Kind: UInt8 { case transfer = 1, importRows, forceApply, clearQueue, analyze, relocate }
     struct Line: Equatable, Hashable {
         let tone: Tone
         let text: String
@@ -587,6 +587,7 @@ struct Confirmation: Equatable, Identifiable {
         case .forceApply: "Review unverified transfer"
         case .clearQueue: "Clear queue"
         case .analyze: "Review beat grids"
+        case .relocate: "Review relocate"
         }
     }
 }
