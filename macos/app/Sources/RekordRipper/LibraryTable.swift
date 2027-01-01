@@ -215,7 +215,8 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                 pos.isHidden = !isPlaylist
             }
 
-            let dataChanged = scopeChanged
+            let dataChanged =
+                scopeChanged
                 || lastVisibleRevision != visibleRevision
                 || (scope == .discovery && lastDiscoveryKeys != discoveryKeys)
             let sortChanged = lastSavedSorts != savedSorts
@@ -374,24 +375,29 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
 
             switch col {
             case .position:
-                let cell = reuseTextCell(in: tableView, id: id, alignment: .right, monospaced: true, color: .secondaryLabelColor)
+                let cell = reuseTextCell(
+                    in: tableView, id: id, alignment: .right, monospaced: true, color: .secondaryLabelColor)
                 cell.textField?.stringValue = "\(item.position)"
                 return cell
             case .artwork:
-                let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? ArtworkCellView) ?? {
-                    let v = ArtworkCellView()
-                    v.identifier = id
-                    return v
-                }()
+                let cell =
+                    (tableView.makeView(withIdentifier: id, owner: nil) as? ArtworkCellView)
+                    ?? {
+                        let v = ArtworkCellView()
+                        v.identifier = id
+                        return v
+                    }()
                 let scale = tableView.window?.backingScaleFactor ?? 2
                 cell.configure(path: t.artworkPath, pixels: Int(20 * scale), revision: lastArtworkRevision)
                 return cell
             case .title:
-                let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TitleCellView) ?? {
-                    let v = TitleCellView()
-                    v.identifier = id
-                    return v
-                }()
+                let cell =
+                    (tableView.makeView(withIdentifier: id, owner: nil) as? TitleCellView)
+                    ?? {
+                        let v = TitleCellView()
+                        v.identifier = id
+                        return v
+                    }()
                 cell.configure(title: t.displayTitle, missing: t.missing)
                 return cell
             case .artist:
@@ -411,27 +417,33 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                 cell.textField?.stringValue = t.lengthText
                 return cell
             case .source:
-                let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? SourceCellView) ?? {
-                    let v = SourceCellView()
-                    v.identifier = id
-                    return v
-                }()
+                let cell =
+                    (tableView.makeView(withIdentifier: id, owner: nil) as? SourceCellView)
+                    ?? {
+                        let v = SourceCellView()
+                        v.identifier = id
+                        return v
+                    }()
                 cell.configure(track: t)
                 return cell
             case .cues:
-                let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? CuesCellView) ?? {
-                    let v = CuesCellView()
-                    v.identifier = id
-                    return v
-                }()
+                let cell =
+                    (tableView.makeView(withIdentifier: id, owner: nil) as? CuesCellView)
+                    ?? {
+                        let v = CuesCellView()
+                        v.identifier = id
+                        return v
+                    }()
                 cell.configure(cueCount: t.cueCount, locked: t.locked)
                 return cell
             case .upgrade:
-                let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? UpgradeCellView) ?? {
-                    let v = UpgradeCellView()
-                    v.identifier = id
-                    return v
-                }()
+                let cell =
+                    (tableView.makeView(withIdentifier: id, owner: nil) as? UpgradeCellView)
+                    ?? {
+                        let v = UpgradeCellView()
+                        v.identifier = id
+                        return v
+                    }()
                 cell.configure(upgrade: model.upgrade(for: t.id))
                 return cell
             }
@@ -453,7 +465,8 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             tf.lineBreakMode = .byTruncatingTail
             tf.alignment = alignment
             tf.textColor = color
-            tf.font = monospaced
+            tf.font =
+                monospaced
                 ? NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
                 : NSFont.systemFont(ofSize: NSFont.systemFontSize)
             tf.translatesAutoresizingMaskIntoConstraints = false
@@ -489,7 +502,8 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             guard let table = tableView else { return nil }
             let targetIndexes: IndexSet
             if clickedRow >= 0, clickedRow < rows.count {
-                targetIndexes = table.selectedRowIndexes.contains(clickedRow)
+                targetIndexes =
+                    table.selectedRowIndexes.contains(clickedRow)
                     ? table.selectedRowIndexes
                     : IndexSet(integer: clickedRow)
             } else {
@@ -500,10 +514,12 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
 
             let menu = NSMenu()
             if ids.count == 1, let singleId = ids.first, let t = model.track(singleId),
-               t.origin != .stream && !t.missing {
-                menu.addItem(ClosureMenuItem(title: "Open in Beat Grid Deck") { [model] in
-                    model.openInDeck(singleId)
-                })
+                t.origin != .stream && !t.missing
+            {
+                menu.addItem(
+                    ClosureMenuItem(title: "Open in Beat Grid Deck") { [model] in
+                        model.openInDeck(singleId)
+                    })
             }
             let analyzeItem = NSMenuItem(
                 title: ids.count == 1 ? "Analyze Beat Grid (PhaseIt)" : "Analyze \(ids.count) Tracks (PhaseIt)",
@@ -512,9 +528,10 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             )
             let analyzeSub = NSMenu()
             for mode in PhaseItMode.allCases {
-                analyzeSub.addItem(ClosureMenuItem(title: "\(mode.description)…") { [model] in
-                    model.analyzeTracks(ids, mode: mode)
-                })
+                analyzeSub.addItem(
+                    ClosureMenuItem(title: "\(mode.description)…") { [model] in
+                        model.analyzeTracks(ids, mode: mode)
+                    })
             }
             analyzeItem.submenu = analyzeSub
             menu.addItem(analyzeItem)
@@ -542,37 +559,42 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
 
             let missingRelocate = ids.compactMap { model.track($0) }.filter { $0.origin != .stream && $0.missing }
             if ids.count == 1, let single = missingRelocate.first {
-                menu.addItem(ClosureMenuItem(title: "Relocate…") { [model] in
-                    promptRelocateTrack(model, track: single)
-                })
+                menu.addItem(
+                    ClosureMenuItem(title: "Relocate…") { [model] in
+                        promptRelocateTrack(model, track: single)
+                    })
             }
             if !missingRelocate.isEmpty {
                 let missingIDs = missingRelocate.map(\.id)
-                menu.addItem(ClosureMenuItem(
-                    title: missingIDs.count == 1
-                        ? "Auto Relocate Missing File…"
-                        : "Auto Relocate \(missingIDs.count) Missing Files…"
-                ) { [model] in
-                    promptAutoRelocate(model, ids: missingIDs)
-                })
+                menu.addItem(
+                    ClosureMenuItem(
+                        title: missingIDs.count == 1
+                            ? "Auto Relocate Missing File…"
+                            : "Auto Relocate \(missingIDs.count) Missing Files…"
+                    ) { [model] in
+                        promptAutoRelocate(model, ids: missingIDs)
+                    })
             }
 
-            menu.addItem(ClosureMenuItem(
-                title: ids.count == 1 ? "Find Better Copies" : "Find Better Copies for \(ids.count) Tracks"
-            ) { [model] in
-                model.findBetterCopies(ids)
-            })
-            menu.addItem(ClosureMenuItem(
-                title: ids.count == 1 ? "Fetch Cover Art…" : "Fetch Cover Art for \(ids.count) Tracks…"
-            ) { [model] in
-                model.fetchCovers(for: ids, includeExisting: ids.count == 1)
-            })
+            menu.addItem(
+                ClosureMenuItem(
+                    title: ids.count == 1 ? "Find Better Copies" : "Find Better Copies for \(ids.count) Tracks"
+                ) { [model] in
+                    model.findBetterCopies(ids)
+                })
+            menu.addItem(
+                ClosureMenuItem(
+                    title: ids.count == 1 ? "Fetch Cover Art…" : "Fetch Cover Art for \(ids.count) Tracks…"
+                ) { [model] in
+                    model.fetchCovers(for: ids, includeExisting: ids.count == 1)
+                })
             let menuTracks = ids.compactMap { model.track($0) }.sorted { $0.displayTitle < $1.displayTitle }
             let selectedWithArt = menuTracks.filter { $0.artworkPath != nil }
             if ids.count == 1, let single = menuTracks.first, single.artworkPath != nil {
-                menu.addItem(ClosureMenuItem(title: "Copy Cover Art") { [model] in
-                    model.rememberCoverArtSource(single.id)
-                })
+                menu.addItem(
+                    ClosureMenuItem(title: "Copy Cover Art") { [model] in
+                        model.rememberCoverArtSource(single.id)
+                    })
             }
             if ids.count > 1, !selectedWithArt.isEmpty {
                 let copyArtItem = NSMenuItem(title: "Copy Cover Art From", action: nil, keyEquivalent: "")
@@ -605,13 +627,15 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
             menu.addItem(addItem)
 
             if let playlist = model.editablePlaylist {
-                menu.addItem(ClosureMenuItem(title: "Remove from \(playlist.name)") { [model] in
-                    model.removeFromPlaylist(ids)
-                })
+                menu.addItem(
+                    ClosureMenuItem(title: "Remove from \(playlist.name)") { [model] in
+                        model.removeFromPlaylist(ids)
+                    })
             }
-            menu.addItem(ClosureMenuItem(title: "Delete from Library…") { [model] in
-                confirmDeleteTracks(model, ids)
-            })
+            menu.addItem(
+                ClosureMenuItem(title: "Delete from Library…") { [model] in
+                    confirmDeleteTracks(model, ids)
+                })
 
             menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(title: "Copy Artist and Title") { [model] in model.copy(ids, .both) })
@@ -636,9 +660,10 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
                     item.submenu = buildPlaylistSubmenu(nodes: node.children ?? [], ids: ids)
                     sub.addItem(item)
                 } else if node.editable {
-                    sub.addItem(ClosureMenuItem(title: node.name) { [model] in
-                        model.addToPlaylist(node.id, ids)
-                    })
+                    sub.addItem(
+                        ClosureMenuItem(title: node.name) { [model] in
+                            model.addToPlaylist(node.id, ids)
+                        })
                 }
             }
             return sub
@@ -663,70 +688,81 @@ private struct TrackTableViewRepresentable: NSViewRepresentable {
 
             var addedPrior = false
             if !ids.isEmpty {
-                menu.addItem(ClosureMenuItem(title: ids.count == 1 ? "Refresh Offers" : "Refresh Offers (\(ids.count))") {
-                    discovery.refreshOffers(rows)
-                })
+                menu.addItem(
+                    ClosureMenuItem(title: ids.count == 1 ? "Refresh Offers" : "Refresh Offers (\(ids.count))") {
+                        discovery.refreshOffers(rows)
+                    })
                 addedPrior = true
             }
             if rows.count == 1, let row = rows.first, let id = row.requestID {
-                menu.addItem(ClosureMenuItem(title: "Edit Search Title…") {
-                    promptDiscoveryField(title: "Edit Search Title", placeholder: "Search title", initial: row.title) {
-                        discovery.send("edit", ["id": id, "title": $0])
-                    }
-                })
-                menu.addItem(ClosureMenuItem(title: "Match Local File…") {
-                    discovery.openMatchPicker(for: row)
-                })
+                menu.addItem(
+                    ClosureMenuItem(title: "Edit Search Title…") {
+                        promptDiscoveryField(
+                            title: "Edit Search Title", placeholder: "Search title", initial: row.title
+                        ) {
+                            discovery.send("edit", ["id": id, "title": $0])
+                        }
+                    })
+                menu.addItem(
+                    ClosureMenuItem(title: "Match Local File…") {
+                        discovery.openMatchPicker(for: row)
+                    })
                 addedPrior = true
             }
             if !acceptRows.isEmpty {
-                menu.addItem(ClosureMenuItem(
-                    title: acceptRows.count == 1 ? "Confirm Match" : "Confirm \(acceptRows.count) Matches"
-                ) {
-                    discovery.acceptMatches(acceptRows)
-                })
+                menu.addItem(
+                    ClosureMenuItem(
+                        title: acceptRows.count == 1 ? "Confirm Match" : "Confirm \(acceptRows.count) Matches"
+                    ) {
+                        discovery.acceptMatches(acceptRows)
+                    })
                 addedPrior = true
             }
             if !matchRows.isEmpty {
-                menu.addItem(ClosureMenuItem(
-                    title: matchRows.count == 1 ? "Dismiss Candidate" : "Dismiss \(matchRows.count) Candidates"
-                ) {
-                    discovery.dismissMatches(matchRows)
-                })
+                menu.addItem(
+                    ClosureMenuItem(
+                        title: matchRows.count == 1 ? "Dismiss Candidate" : "Dismiss \(matchRows.count) Candidates"
+                    ) {
+                        discovery.dismissMatches(matchRows)
+                    })
                 addedPrior = true
             }
             if !pickRows.isEmpty {
-                menu.addItem(ClosureMenuItem(
-                    title: pickRows.count == 1 ? "Mark Manual Only" : "Mark \(pickRows.count) Manual Only"
-                ) {
-                    discovery.toggleManual(pickRows, toManual: true, state: state)
-                })
+                menu.addItem(
+                    ClosureMenuItem(
+                        title: pickRows.count == 1 ? "Mark Manual Only" : "Mark \(pickRows.count) Manual Only"
+                    ) {
+                        discovery.toggleManual(pickRows, toManual: true, state: state)
+                    })
                 addedPrior = true
             }
             if !nonPickRows.isEmpty {
-                menu.addItem(ClosureMenuItem(
-                    title: nonPickRows.count == 1 ? "Include in Batch" : "Include \(nonPickRows.count) in Batch"
-                ) {
-                    discovery.toggleManual(nonPickRows, toManual: false, state: state)
-                })
+                menu.addItem(
+                    ClosureMenuItem(
+                        title: nonPickRows.count == 1 ? "Include in Batch" : "Include \(nonPickRows.count) in Batch"
+                    ) {
+                        discovery.toggleManual(nonPickRows, toManual: false, state: state)
+                    })
                 addedPrior = true
             }
             if !filingRows.isEmpty {
-                menu.addItem(ClosureMenuItem(
-                    title: filingRows.count == 1 ? "Approve Filing" : "Approve Filing (\(filingRows.count))"
-                ) {
-                    discovery.approveFiling(filingRows)
-                })
+                menu.addItem(
+                    ClosureMenuItem(
+                        title: filingRows.count == 1 ? "Approve Filing" : "Approve Filing (\(filingRows.count))"
+                    ) {
+                        discovery.approveFiling(filingRows)
+                    })
                 addedPrior = true
             }
             if addedPrior { menu.addItem(.separator()) }
-            menu.addItem(ClosureMenuItem(
-                title: allExcluded
-                    ? (rows.count == 1 ? "Restore Discovery" : "Restore \(rows.count) Items")
-                    : (rows.count == 1 ? "Exclude" : "Exclude \(rows.count) Items")
-            ) {
-                discovery.toggleExclude(rows)
-            })
+            menu.addItem(
+                ClosureMenuItem(
+                    title: allExcluded
+                        ? (rows.count == 1 ? "Restore Discovery" : "Restore \(rows.count) Items")
+                        : (rows.count == 1 ? "Exclude" : "Exclude \(rows.count) Items")
+                ) {
+                    discovery.toggleExclude(rows)
+                })
         }
     }
 }
@@ -742,7 +778,8 @@ private final class TrackNSTableView: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         if let chars = event.charactersIgnoringModifiers,
-           chars == "\u{7F}" || chars == String(UnicodeScalar(NSDeleteFunctionKey)!) {
+            chars == "\u{7F}" || chars == UnicodeScalar(NSDeleteFunctionKey).map(String.init)
+        {
             if coordinator?.handleDeleteKey() == true { return }
         }
         super.keyDown(with: event)
@@ -764,7 +801,7 @@ private final class ClosureMenuItem: NSMenuItem {
         target = self
     }
 
-    required init(coder: NSCoder) { fatalError() }
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func invoke() { handler() }
 }
@@ -812,7 +849,7 @@ private final class ArtworkCellView: NSTableCellView {
         ])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(path: String?, pixels: Int, revision: UInt64) {
         if currentPath == path && currentRevision == revision && (path == nil || thumb.image != nil) { return }
@@ -834,7 +871,9 @@ private final class ArtworkCellView: NSTableCellView {
         note.isHidden = false
         loadTask = Task { [weak self] in
             let image = await Artwork.thumbnail(path, pixels: pixels)
-            guard !Task.isCancelled, let self, self.currentPath == path, self.currentRevision == revision else { return }
+            guard !Task.isCancelled, let self, self.currentPath == path, self.currentRevision == revision else {
+                return
+            }
             if let image {
                 self.thumb.image = NSImage(cgImage: image, size: NSSize(width: 20, height: 20))
                 self.note.isHidden = true
@@ -872,7 +911,7 @@ private final class TitleCellView: NSTableCellView {
         ])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(title: String, missing: Bool) {
         icon.isHidden = !missing
@@ -907,7 +946,7 @@ private final class SourceCellView: NSTableCellView {
         ])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(track: Track) {
         switch track.origin {
@@ -924,11 +963,12 @@ private final class SourceCellView: NSTableCellView {
             icon.toolTip = nil
         }
         label.stringValue = track.fileType
-        label.textColor = switch track.lossless {
-        case true?: .systemGreen
-        case false?: .systemOrange
-        case nil: .secondaryLabelColor
-        }
+        label.textColor =
+            switch track.lossless {
+            case true?: .systemGreen
+            case false?: .systemOrange
+            case nil: .secondaryLabelColor
+            }
     }
 }
 
@@ -960,7 +1000,7 @@ private final class CuesCellView: NSTableCellView {
         ])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(cueCount: Int64, locked: Bool) {
         label.stringValue = cueCount > 0 ? "\(cueCount)" : "—"
@@ -996,7 +1036,7 @@ private final class UpgradeCellView: NSTableCellView {
         ])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(upgrade: Upgrade?) {
         guard let upgrade else {
@@ -1005,11 +1045,12 @@ private final class UpgradeCellView: NSTableCellView {
             label.stringValue = ""
             return
         }
-        let spinning: Bool = switch upgrade {
-        case .searching, .downloading: true
-        case .entry(let e): e.inFlight
-        default: false
-        }
+        let spinning: Bool =
+            switch upgrade {
+            case .searching, .downloading: true
+            case .entry(let e): e.inFlight
+            default: false
+            }
         spinner.isHidden = !spinning
         if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         label.stringValue = upgrade.text

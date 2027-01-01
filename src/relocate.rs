@@ -56,7 +56,7 @@ pub struct AutoRelocateScan {
 
 fn bit_rate_kbps(info: &AudioInfo) -> i64 {
     info.bit_rate
-        .map(|bps| (bps.saturating_add(500) / 1000) as i64)
+        .map(|bps| bps.saturating_add(500) / 1000)
         .unwrap_or(0)
 }
 
@@ -106,7 +106,15 @@ pub fn plan_relocate(
         );
     }
 
-    let row: Option<(String, String, String, Option<i64>, Option<i64>, Option<i64>)> = db
+    type ContentRow = (
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let row: Option<ContentRow> = db
         .conn
         .query_row(
             "SELECT COALESCE(c.Title, ''), COALESCE(a.Name, ''), COALESCE(c.FolderPath, ''),
@@ -201,9 +209,9 @@ pub fn plan_relocate(
         file_size: info.file_size,
         file_type,
         length: new_length,
-        sample_rate: info.sample_rate.unwrap_or(0) as i64,
+        sample_rate: info.sample_rate.unwrap_or(0),
         bit_rate: bit_rate_kbps(info),
-        bit_depth: info.bit_depth.unwrap_or(0) as i64,
+        bit_depth: info.bit_depth.unwrap_or(0),
         warnings,
     })
 }
@@ -409,10 +417,7 @@ pub fn scan_auto_relocate(
                 {
                     continue;
                 }
-                let is_pcm = info
-                    .codec
-                    .as_deref()
-                    .is_some_and(|c| c.starts_with("pcm_"));
+                let is_pcm = info.codec.as_deref().is_some_and(|c| c.starts_with("pcm_"));
                 if is_pcm {
                     let cand_title = info
                         .tags
@@ -540,7 +545,7 @@ mod tests {
         assert!(plan.warnings.is_empty());
         assert!(!plan.new_path.starts_with(r"\\?\"));
 
-        let count = apply_relocate(&mut db, &[plan.clone()]).unwrap();
+        let count = apply_relocate(&mut db, std::slice::from_ref(&plan)).unwrap();
         assert_eq!(count, 1);
 
         let (folder, org, fname, anlz, synced, usn): (String, String, String, String, i64, i64) =
@@ -704,7 +709,7 @@ mod tests {
             },
         ];
 
-        let scan = scan_auto_relocate(&targets, &[dir.clone()]);
+        let scan = scan_auto_relocate(&targets, std::slice::from_ref(&dir));
         assert_eq!(scan.matched.len(), 1);
         assert_eq!(scan.matched[0].0, "1");
         assert!(scan.matched[0].2.is_ok());

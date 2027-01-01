@@ -590,7 +590,11 @@ fn disambiguate_constant_octave(
         let hi_m = even_m.max(odd_m);
         let lo_m = even_m.min(odd_m);
         if hi_m >= 0.25 && lo_m < 0.25 * hi_m {
-            let anchor_t = if even_m >= odd_m { beat_ts[0] } else { beat_ts[1] };
+            let anchor_t = if even_m >= odd_m {
+                beat_ts[0]
+            } else {
+                beat_ts[1]
+            };
             let new_phi0 = (-half_om * anchor_t).rem_euclid(1.0);
             return (half_om, new_phi0);
         }
@@ -1164,7 +1168,12 @@ pub fn decode_phaseit_grid(heads: &PhaseItHeads<'_>, mode: DecodeMode) -> Decode
 
     let times: Vec<f64> = (0..t_len).map(|i| i as f64 / fps as f64).collect();
     let z1: Vec<C64> = (0..t_len)
-        .map(|i| C64::new(heads.phase_beat[i] as f64, heads.phase_beat[t_len + i] as f64))
+        .map(|i| {
+            C64::new(
+                heads.phase_beat[i] as f64,
+                heads.phase_beat[t_len + i] as f64,
+            )
+        })
         .collect();
     let z4: Vec<C64> = (0..t_len)
         .map(|i| C64::new(heads.phase_bar[i] as f64, heads.phase_bar[t_len + i] as f64))
@@ -1229,8 +1238,7 @@ pub fn decode_phaseit_grid(heads: &PhaseItHeads<'_>, mode: DecodeMode) -> Decode
         let om_init = weighted_median(seg_om, seg_w);
         let (mut om_opt, mut phi0_abs, coherence, rms_err_ms) =
             coherent_phasor_fit(seg_t, seg_u1, seg_w, om_init, MIN_BPM, MAX_BPM);
-        let mean_el =
-            seg_el.iter().map(|&v| v as f64).sum::<f64>() / seg_el.len().max(1) as f64;
+        let mean_el = seg_el.iter().map(|&v| v as f64).sum::<f64>() / seg_el.len().max(1) as f64;
 
         let use_constant = mode == DecodeMode::Constant
             || (mode == DecodeMode::Auto

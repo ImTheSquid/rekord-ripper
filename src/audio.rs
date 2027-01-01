@@ -213,11 +213,7 @@ fn build_tags(raw: &[(String, String)]) -> Tags {
 ///
 /// Returns `Ok(true)` if the file was updated, `Ok(false)` if it already had
 /// the requested tags or uses a container we do not rewrite.
-pub fn write_missing_tags(
-    path: &Path,
-    title: Option<&str>,
-    artist: Option<&str>,
-) -> Result<bool> {
+pub fn write_missing_tags(path: &Path, title: Option<&str>, artist: Option<&str>) -> Result<bool> {
     let title = title.map(str::trim).filter(|s| !s.is_empty());
     let artist = artist.map(str::trim).filter(|s| !s.is_empty());
     if title.is_none() && artist.is_none() {
@@ -801,9 +797,18 @@ bit_rate=128000
         let make = |name: &str, extra: &[&str]| -> Option<PathBuf> {
             let out = dir.join(name);
             let mut cmd = proc::capture("ffmpeg");
-            cmd.args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
-                .args(extra)
-                .arg(&out);
+            cmd.args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+            ])
+            .args(extra)
+            .arg(&out);
             proc::run_with_deadline(cmd, Instant::now() + PROBE_TIMEOUT)
                 .is_ok_and(|o| o.status.success())
                 .then_some(out)

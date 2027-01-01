@@ -25,14 +25,20 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
     } else {
         None
     };
-    let can_paste_art = state.copied_artwork_track_id.as_ref().is_some_and(|src| {
-        state.selection.iter().any(|id| id != src) && state.deck_can_write()
-    });
+    let can_paste_art = state
+        .copied_artwork_track_id
+        .as_ref()
+        .is_some_and(|src| state.selection.iter().any(|id| id != src) && state.deck_can_write());
     let paste_label = state
         .copied_artwork_track_id
         .as_deref()
         .and_then(|id| state.track_by_id(id))
-        .map(|t| format!("Paste Cover Art from \"{}\"", crate::state::display_title(&t.row)))
+        .map(|t| {
+            format!(
+                "Paste Cover Art from \"{}\"",
+                crate::state::display_title(&t.row)
+            )
+        })
         .unwrap_or_else(|| "Paste Cover Art".into());
     let can_reorder = state.can_reorder_playlist();
 
@@ -103,7 +109,11 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
 
     let mut lib_items = vec![
         MenuItem::item("reload", "Reload (Ctrl+R)"),
-        item_if("select_all", "Select All (Ctrl+A)", !state.sorted_rows.is_empty()),
+        item_if(
+            "select_all",
+            "Select All (Ctrl+A)",
+            !state.sorted_rows.is_empty(),
+        ),
         MenuItem::separator("l_sep1"),
         item_if("shop", "Find Better Copies (Ctrl+Shift+F)", has_sel),
         item_if(
@@ -120,12 +130,20 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
             ],
         ),
         item_if("fetch_cover", "Fetch Cover Art…", has_sel && !cover_busy),
-        item_if("fetch_missing_covers", "Fetch Missing Cover Art…", !cover_busy),
+        item_if(
+            "fetch_missing_covers",
+            "Fetch Missing Cover Art…",
+            !cover_busy,
+        ),
         item_if("copy_art", "Copy Cover Art", single_art_src.is_some()),
         item_if("paste_art", &paste_label, can_paste_art),
     ];
     if state.deck_shown {
-        lib_items.push(item_if("undo_deck", "Undo Deck Edit (Ctrl+Z)", state.deck.can_undo()));
+        lib_items.push(item_if(
+            "undo_deck",
+            "Undo Deck Edit (Ctrl+Z)",
+            state.deck.can_undo(),
+        ));
         lib_items.push(item_if(
             "redo_deck",
             "Redo Deck Edit (Ctrl+Shift+Z)",
@@ -142,7 +160,11 @@ pub fn build_menu_bar(state: &AppState, sender: LocalSender<AppMessage>) -> View
         item_if("move_up", "Move Up (Ctrl+Alt+Up)", can_reorder),
         item_if("move_down", "Move Down (Ctrl+Alt+Down)", can_reorder),
         item_if("move_top", "Move to Top (Ctrl+Alt+Shift+Up)", can_reorder),
-        item_if("move_bottom", "Move to Bottom (Ctrl+Alt+Shift+Down)", can_reorder),
+        item_if(
+            "move_bottom",
+            "Move to Bottom (Ctrl+Alt+Shift+Down)",
+            can_reorder,
+        ),
         MenuItem::separator("l_sep4"),
         MenuItem::item(
             "toggle_replace",

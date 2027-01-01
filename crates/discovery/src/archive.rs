@@ -323,8 +323,8 @@ fn unpack(
             .file_name()
             .and_then(|s| s.to_str())
             .context("Missing track name")?;
-        let path = crate::platform::safe_join_file(stage, raw_name)
-            .context("Invalid track name")?;
+        let path =
+            crate::platform::safe_join_file(stage, raw_name).context("Invalid track name")?;
         let mut dest = fs::File::create_new(&path)?;
         ensure!(
             std::io::copy(&mut (&mut f).take(size + 1), &mut dest)? == size,
@@ -380,15 +380,14 @@ fn unpack(
                     .iter()
                     .any(|t| norm(t) == track_title || norm(t) == norm(&track.stem()));
             let album_ok = track_album == rel_title
-                || (untagged && track_album.is_empty() && (release.tracks.is_empty() || in_tracklist));
+                || (untagged
+                    && track_album.is_empty()
+                    && (release.tracks.is_empty() || in_tracklist));
             let artist_ok = track_artist == rel_artist
                 || track_album_artist == rel_artist
                 || (untagged && (track_album == rel_title || in_tracklist));
             ensure!(
-                album_ok
-                    && artist_ok
-                    && !track_title.is_empty()
-                    && tracks.insert(track_title),
+                album_ok && artist_ok && !track_title.is_empty() && tracks.insert(track_title),
                 "Ambiguous album tags"
             );
         } else {
@@ -744,7 +743,10 @@ mod tests {
         );
         let zip = dir.join("NVADRZ - he says, she says.zip");
         let mut z = ZipWriter::new(fs::File::create(&zip)?);
-        z.start_file("NVADRZ - he says, she says.wav", SimpleFileOptions::default())?;
+        z.start_file(
+            "NVADRZ - he says, she says.wav",
+            SimpleFileOptions::default(),
+        )?;
         z.write_all(&fs::read(&wav)?)?;
         z.finish()?;
         let mut archives = Archives::default();

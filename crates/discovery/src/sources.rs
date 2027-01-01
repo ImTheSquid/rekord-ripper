@@ -491,7 +491,12 @@ mod tests {
         let saved = watch.check_with(&mut db, &dir, |_| anyhow::bail!("Permission denied"))?;
         assert_eq!(saved.added, 1);
         assert_eq!(saved.issues.len(), 1);
-        assert!(watch.check_with(&mut db, &dir, |_| panic!("cleanup must back off"))?.issues.is_empty());
+        assert!(
+            watch
+                .check_with(&mut db, &dir, |_| panic!("cleanup must back off"))?
+                .issues
+                .is_empty()
+        );
         fs::write(&input, "https://example.org/second-link")?;
         watch.check_with(&mut db, &dir, |_| panic!("changed file must settle"))?;
         let saved = watch.check_with(&mut db, &dir, |path| {
@@ -515,7 +520,10 @@ mod tests {
         let set = playlist_url("https://m.soundcloud.com/dj/sets/new-music/?si=123#tracks")?;
         assert_eq!(set, "https://soundcloud.com/dj/sets/new-music");
         let secret = playlist_url("https://soundcloud.com/dj/sets/private-mix/s-AbC123/?si=1")?;
-        assert_eq!(secret, "https://soundcloud.com/dj/sets/private-mix/s-AbC123");
+        assert_eq!(
+            secret,
+            "https://soundcloud.com/dj/sets/private-mix/s-AbC123"
+        );
         for bad in [
             "https://soundcloud.com/name/track",
             "https://soundcloud.com/name/sets/mix/secret",

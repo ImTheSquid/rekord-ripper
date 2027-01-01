@@ -54,572 +54,572 @@ private final class WaveformMetalPipeline: @unchecked Sendable {
     let pipelineState: MTLRenderPipelineState?
 
     private static let shaderSource = """
-    #include <metal_stdlib>
-    using namespace metal;
+        #include <metal_stdlib>
+        using namespace metal;
 
-    struct BeatGPU {
-        float timeSec;
-        uint  beatNumber;
-        uint  barNumber;
-        uint  _pad;
-    };
-
-    struct CueGPU {
-        float startSec;
-        float endSec;
-        uint  kind;
-        uint  _pad;
-    };
-
-    struct Uniforms {
-        float viewportWidth;
-        float viewportHeight;
-        float topRailPx;
-        float backingScale;
-        float tMin;
-        float tMax;
-        float playheadSec;
-        float durationSec;
-        float visibleDurationSec;
-        float waveformFPS;
-        uint  totalCols;
-        uint  beatCount;
-        uint  anchorCount;
-        uint  cueCount;
-        uint  isOverview;
-        float tempCueSec;
-    };
-
-    struct VertexOut {
-        float4 position [[position]];
-        float2 uv;
-    };
-
-    // Crisp 4x5 pixel font bitmasks (LSB = top-left, 4 cols x 5 rows = 20 bits) for digits 0..9.
-    constant uint DIGIT_FONT[10] = {
-        // 0: 0110 / 1001 / 1001 / 1001 / 0110
-        (0x6u) | (0x9u << 4) | (0x9u << 8) | (0x9u << 12) | (0x6u << 16),
-        // 1: 0100 / 1100 / 0100 / 0100 / 1110
-        (0x2u) | (0x3u << 4) | (0x2u << 8) | (0x2u << 12) | (0x7u << 16),
-        // 2: 0110 / 1001 / 0010 / 0100 / 1111
-        (0x6u) | (0x9u << 4) | (0x4u << 8) | (0x2u << 12) | (0xFu << 16),
-        // 3: 1110 / 0001 / 0110 / 0001 / 1110
-        (0x7u) | (0x8u << 4) | (0x6u << 8) | (0x8u << 12) | (0x7u << 16),
-        // 4: 1001 / 1001 / 1111 / 0001 / 0001
-        (0x9u) | (0x9u << 4) | (0xFu << 8) | (0x8u << 12) | (0x8u << 16),
-        // 5: 1111 / 1000 / 1110 / 0001 / 1110
-        (0xFu) | (0x1u << 4) | (0x7u << 8) | (0x8u << 12) | (0x7u << 16),
-        // 6: 0110 / 1000 / 1110 / 1001 / 0110
-        (0x6u) | (0x1u << 4) | (0x7u << 8) | (0x9u << 12) | (0x6u << 16),
-        // 7: 1111 / 0001 / 0010 / 0100 / 0100
-        (0xFu) | (0x8u << 4) | (0x4u << 8) | (0x2u << 12) | (0x2u << 16),
-        // 8: 0110 / 1001 / 0110 / 1001 / 0110
-        (0x6u) | (0x9u << 4) | (0x6u << 8) | (0x9u << 12) | (0x6u << 16),
-        // 9: 0110 / 1001 / 0111 / 0001 / 0110
-        (0x6u) | (0x9u << 4) | (0xEu << 8) | (0x8u << 12) | (0x6u << 16)
-    };
-
-    // Exact Rekordbox 7 "Colorful" palette for Hot Cues A..H (slots 1..8).
-    constant float3 HOT_CUE_COLORS[8] = {
-        float3(235.0/255.0,  75.0/255.0, 113.0/255.0), // A #EB4B71
-        float3( 98.0/255.0, 170.0/255.0, 215.0/255.0), // B #62AAD7
-        float3(140.0/255.0, 191.0/255.0,  82.0/255.0), // C #8CBF52
-        float3(162.0/255.0, 116.0/255.0, 247.0/255.0), // D #A274F7
-        float3(104.0/255.0, 207.0/255.0, 120.0/255.0), // E #68CF78
-        float3(209.0/255.0, 107.0/255.0,  50.0/255.0), // F #D16B32
-        float3( 58.0/255.0,  89.0/255.0, 246.0/255.0), // G #3A59F6
-        float3(192.0/255.0, 176.0/255.0,  57.0/255.0)  // H #C0B039
-    };
-
-    inline float sampleDigit(uint digit, int gx, int gy) {
-        if (digit > 9 || gx < 0 || gx >= 4 || gy < 0 || gy >= 5) return 0.0;
-        uint bit = uint(gy * 4 + gx);
-        return ((DIGIT_FONT[digit] >> bit) & 1u) != 0u ? 1.0 : 0.0;
-    }
-
-    inline float sampleBarNumberPoint(uint barNum, float localX, float localY, float cellPx, uint nDigits) {
-        int gy = int(floor(localY / cellPx));
-        if (gy < 0 || gy >= 5) return 0.0;
-        float glyphAdvance = 5.0 * cellPx; // 4px glyph + 1px spacing
-        int slot = int(floor(localX / glyphAdvance));
-        if (slot < 0 || uint(slot) >= nDigits) return 0.0;
-        int gx = int(floor((localX - float(slot) * glyphAdvance) / cellPx));
-        if (gx < 0 || gx >= 4) return 0.0;
-
-        // Extract `slot`-th most-significant decimal digit
-        uint div = 1u;
-        for (uint k = uint(slot) + 1u; k < nDigits; ++k) {
-            div *= 10u;
-        }
-        uint digit = (barNum / div) % 10u;
-        return sampleDigit(digit, gx, gy);
-    }
-
-    // Exact 1-pixel horizontal box-filtered glyph sampling: eliminates both
-    // horizontal snapping judder and 1x sub-pixel stroke dropping/doubling.
-    inline float sampleBarNumber(uint barNum, float localX, float localY, float cellPx, uint nDigits) {
-        float x0 = localX - 0.5;
-        float x1 = localX + 0.5;
-        float boundary = floor(x1 / cellPx) * cellPx;
-        if (boundary > x0 && boundary < x1) {
-            float w0 = boundary - x0;
-            float w1 = x1 - boundary;
-            float s0 = sampleBarNumberPoint(barNum, x0 + 0.5 * w0, localY, cellPx, nDigits);
-            float s1 = sampleBarNumberPoint(barNum, boundary + 0.5 * w1, localY, cellPx, nDigits);
-            return s0 * w0 + s1 * w1;
-        }
-        return sampleBarNumberPoint(barNum, localX, localY, cellPx, nDigits);
-    }
-
-    inline uint countDigits(uint n) {
-        if (n >= 1000u) return 4u;
-        if (n >= 100u) return 3u;
-        if (n >= 10u) return 2u;
-        return 1u;
-    }
-
-    // Binary search: first beat index with beats[idx].timeSec >= target
-    inline uint lowerBoundBeat(device const BeatGPU *beats, uint count, float target) {
-        uint lo = 0u;
-        uint hi = count;
-        while (lo < hi) {
-            uint mid = (lo + hi) >> 1;
-            if (beats[mid].timeSec < target) {
-                lo = mid + 1u;
-            } else {
-                hi = mid;
-            }
-        }
-        return lo;
-    }
-
-    vertex VertexOut waveformVertex(uint vid [[vertex_id]]) {
-        float2 pos[3] = {
-            float2(-1.0, -1.0),
-            float2( 3.0, -1.0),
-            float2(-1.0,  3.0)
+        struct BeatGPU {
+            float timeSec;
+            uint  beatNumber;
+            uint  barNumber;
+            uint  _pad;
         };
-        VertexOut out;
-        out.position = float4(pos[vid], 0.0, 1.0);
-        out.uv = float2((pos[vid].x + 1.0) * 0.5, (1.0 - pos[vid].y) * 0.5);
-        return out;
-    }
 
-    // Exact 1-pixel box-filter overlap for a vertical line of width `widthPx`
-    // centered at `dx = 0`. Conserves total area identically at every sub-pixel x.
-    inline float verticalLineCoverage(float dx, float widthPx) {
-        float halfW = 0.5 * widthPx;
-        return max(0.0, min(halfW, dx + 0.5) - max(-halfW, dx - 0.5));
-    }
+        struct CueGPU {
+            float startSec;
+            float endSec;
+            uint  kind;
+            uint  _pad;
+        };
 
-    // Approximate linear-light blend (gamma 2.0) so sub-pixel 1px lines keep
-    // constant physical luminance as they scroll across 1x pixel boundaries.
-    inline float3 mixLinearLight(float3 dst, float3 src, float a) {
-        float3 d2 = dst * dst;
-        float3 s2 = src * src;
-        return sqrt(max(mix(d2, s2, clamp(a, 0.0, 1.0)), float3(0.0)));
-    }
+        struct Uniforms {
+            float viewportWidth;
+            float viewportHeight;
+            float topRailPx;
+            float backingScale;
+            float tMin;
+            float tMax;
+            float playheadSec;
+            float durationSec;
+            float visibleDurationSec;
+            float waveformFPS;
+            uint  totalCols;
+            uint  beatCount;
+            uint  anchorCount;
+            uint  cueCount;
+            uint  isOverview;
+            float tempCueSec;
+        };
 
-    // C1-continuous Hann-windowed L2 band-limited sample at continuous column `fc`.
-    inline float3 sampleDetailBands(
-        device const uchar4 *cols,
-        int maxIdx,
-        float fc,
-        float radius
-    ) {
-        float3 acc = float3(0.0);
-        float wSum = 0.0;
-        if (radius <= 8.0) {
-            int cMin = clamp(int(floor(fc - radius)), 0, maxIdx);
-            int cMax = clamp(int(ceil(fc + radius)), 0, maxIdx);
-            for (int c = cMin; c <= cMax; ++c) {
-                float d = (float(c) - fc) / radius;
-                if (abs(d) >= 1.0) continue;
-                float wt = 0.5 + 0.5 * cos(3.14159265 * d);
-                float3 cv = float3(cols[c].xyz) / 255.0;
-                acc += wt * (cv * cv);
-                wSum += wt;
-            }
-        } else {
-            for (int k = 0; k < 15; ++k) {
-                float d = ((float(k) + 0.5) / 15.0) * 2.0 - 1.0;
-                float fk = fc + d * radius;
-                int i0 = clamp(int(floor(fk)), 0, maxIdx);
-                int i1 = clamp(i0 + 1, 0, maxIdx);
-                float fr = clamp(fk - floor(fk), 0.0, 1.0);
-                float3 cv = mix(float3(cols[i0].xyz), float3(cols[i1].xyz), fr) / 255.0;
-                float wt = 0.5 + 0.5 * cos(3.14159265 * d);
-                acc += wt * (cv * cv);
-                wSum += wt;
-            }
-        }
-        return (wSum > 1e-5) ? sqrt(max(acc / wSum, float3(0.0))) : float3(0.0);
-    }
+        struct VertexOut {
+            float4 position [[position]];
+            float2 uv;
+        };
 
-    fragment float4 waveformFragment(
-        VertexOut in [[stage_in]],
-        constant Uniforms &u [[buffer(0)]],
-        device const uchar4 *cols [[buffer(1)]],
-        device const BeatGPU *beats [[buffer(2)]],
-        device const float *anchors [[buffer(3)]],
-        device const CueGPU *cues [[buffer(4)]]
-    ) {
-        float w = max(u.viewportWidth, 1.0);
-        float h = max(u.viewportHeight, 1.0);
-        float s = max(u.backingScale, 1.0);
-        // Use exact pixel-center fragment coordinates (px + 0.5, py + 0.5) to
-        // avoid fullscreen-triangle UV float32 ULP drift on 1x displays.
-        float x = in.position.x;
-        float y = in.position.y;
+        // Crisp 4x5 pixel font bitmasks (LSB = top-left, 4 cols x 5 rows = 20 bits) for digits 0..9.
+        constant uint DIGIT_FONT[10] = {
+            // 0: 0110 / 1001 / 1001 / 1001 / 0110
+            (0x6u) | (0x9u << 4) | (0x9u << 8) | (0x9u << 12) | (0x6u << 16),
+            // 1: 0100 / 1100 / 0100 / 0100 / 1110
+            (0x2u) | (0x3u << 4) | (0x2u << 8) | (0x2u << 12) | (0x7u << 16),
+            // 2: 0110 / 1001 / 0010 / 0100 / 1111
+            (0x6u) | (0x9u << 4) | (0x4u << 8) | (0x2u << 12) | (0xFu << 16),
+            // 3: 1110 / 0001 / 0110 / 0001 / 1110
+            (0x7u) | (0x8u << 4) | (0x6u << 8) | (0x8u << 12) | (0x7u << 16),
+            // 4: 1001 / 1001 / 1111 / 0001 / 0001
+            (0x9u) | (0x9u << 4) | (0xFu << 8) | (0x8u << 12) | (0x8u << 16),
+            // 5: 1111 / 1000 / 1110 / 0001 / 1110
+            (0xFu) | (0x1u << 4) | (0x7u << 8) | (0x8u << 12) | (0x7u << 16),
+            // 6: 0110 / 1000 / 1110 / 1001 / 0110
+            (0x6u) | (0x1u << 4) | (0x7u << 8) | (0x9u << 12) | (0x6u << 16),
+            // 7: 1111 / 0001 / 0010 / 0100 / 0100
+            (0xFu) | (0x8u << 4) | (0x4u << 8) | (0x2u << 12) | (0x2u << 16),
+            // 8: 0110 / 1001 / 0110 / 1001 / 0110
+            (0x6u) | (0x9u << 4) | (0x6u << 8) | (0x9u << 12) | (0x6u << 16),
+            // 9: 0110 / 1001 / 0111 / 0001 / 0110
+            (0x6u) | (0x9u << 4) | (0xEu << 8) | (0x8u << 12) | (0x6u << 16)
+        };
 
-        float3 bg = float3(0.032, 0.038, 0.050);
-        float3 railBg = float3(0.020, 0.024, 0.032);
-        // Rekordbox 3-band palette & overlap blend adapted from FizzyApple12/dj-tools
-        // (Copyright (c) 2026 FizzyApple12, MIT License; see THIRD_PARTY_NOTICES.md).
-        float3 colLow     = float3(0.0745098, 0.3058824, 0.8431373); // #134ED7
-        float3 colMid     = float3(0.9969784, 0.6078431, 0.1686275); // #FE9B2B
-        float3 colOverlap = float3(0.6627451, 0.3607843, 0.1176471); // #A95C1E
-        float3 colDownbeat = float3(1.00, 0.24, 0.20);
-        float3 colAnchor   = float3(0.76, 0.48, 1.00);
-        float3 colPlayhead = float3(1.00, 0.26, 0.22);
+        // Exact Rekordbox 7 "Colorful" palette for Hot Cues A..H (slots 1..8).
+        constant float3 HOT_CUE_COLORS[8] = {
+            float3(235.0/255.0,  75.0/255.0, 113.0/255.0), // A #EB4B71
+            float3( 98.0/255.0, 170.0/255.0, 215.0/255.0), // B #62AAD7
+            float3(140.0/255.0, 191.0/255.0,  82.0/255.0), // C #8CBF52
+            float3(162.0/255.0, 116.0/255.0, 247.0/255.0), // D #A274F7
+            float3(104.0/255.0, 207.0/255.0, 120.0/255.0), // E #68CF78
+            float3(209.0/255.0, 107.0/255.0,  50.0/255.0), // F #D16B32
+            float3( 58.0/255.0,  89.0/255.0, 246.0/255.0), // G #3A59F6
+            float3(192.0/255.0, 176.0/255.0,  57.0/255.0)  // H #C0B039
+        };
 
-        float3 color = (u.isOverview == 0 && y < u.topRailPx) ? railBg : bg;
-
-        // Subtle rail separator + center axis on detail view
-        if (u.isOverview == 0) {
-            float railLine = 1.0 - smoothstep(0.0, 1.0, abs(y - u.topRailPx));
-            color = mix(color, float3(0.14, 0.16, 0.20), railLine * 0.6);
-
-            if (y >= u.topRailPx) {
-                float waveH = max(h - u.topRailPx - 4.0 * s, 10.0);
-                float midY = u.topRailPx + waveH * 0.5;
-                float axis = 1.0 - smoothstep(0.0, 1.0, abs(y - midY));
-                color = mix(color, float3(0.18, 0.21, 0.27), axis * 0.45);
-            }
+        inline float sampleDigit(uint digit, int gx, int gy) {
+            if (digit > 9 || gx < 0 || gx >= 4 || gy < 0 || gy >= 5) return 0.0;
+            uint bit = uint(gy * 4 + gx);
+            return ((DIGIT_FONT[digit] >> bit) & 1u) != 0u ? 1.0 : 0.0;
         }
 
-        // 1. Loop region tint (behind waveform)
-        float span = max(u.tMax - u.tMin, 0.001);
-        float pxPerSec = w / span;
-        float curSec = (u.isOverview != 0)
-            ? (x / w) * max(u.durationSec, 0.001)
-            : (u.tMin + (x / w) * span);
+        inline float sampleBarNumberPoint(uint barNum, float localX, float localY, float cellPx, uint nDigits) {
+            int gy = int(floor(localY / cellPx));
+            if (gy < 0 || gy >= 5) return 0.0;
+            float glyphAdvance = 5.0 * cellPx; // 4px glyph + 1px spacing
+            int slot = int(floor(localX / glyphAdvance));
+            if (slot < 0 || uint(slot) >= nDigits) return 0.0;
+            int gx = int(floor((localX - float(slot) * glyphAdvance) / cellPx));
+            if (gx < 0 || gx >= 4) return 0.0;
 
-        if (u.isOverview == 0 && y >= u.topRailPx && u.cueCount > 0u) {
-            for (uint ci = 0u; ci < u.cueCount; ++ci) {
-                CueGPU c = cues[ci];
-                if (c.endSec > c.startSec && curSec >= c.startSec && curSec <= c.endSec) {
-                    color = mix(color, float3(1.0, 0.58, 0.12), 0.18);
-                }
+            // Extract `slot`-th most-significant decimal digit
+            uint div = 1u;
+            for (uint k = uint(slot) + 1u; k < nDigits; ++k) {
+                div *= 10u;
             }
+            uint digit = (barNum / div) % 10u;
+            return sampleDigit(digit, gx, gy);
         }
 
-        // 2. 3-band RGB waveform (sub-pixel interpolated / 4x horizontal SSAA -> zero scrolling shimmer)
-        if (u.totalCols > 0u && (u.isOverview != 0 || y >= u.topRailPx)) {
-            int maxIdx = int(u.totalCols) - 1;
+        // Exact 1-pixel horizontal box-filtered glyph sampling: eliminates both
+        // horizontal snapping judder and 1x sub-pixel stroke dropping/doubling.
+        inline float sampleBarNumber(uint barNum, float localX, float localY, float cellPx, uint nDigits) {
+            float x0 = localX - 0.5;
+            float x1 = localX + 0.5;
+            float boundary = floor(x1 / cellPx) * cellPx;
+            if (boundary > x0 && boundary < x1) {
+                float w0 = boundary - x0;
+                float w1 = x1 - boundary;
+                float s0 = sampleBarNumberPoint(barNum, x0 + 0.5 * w0, localY, cellPx, nDigits);
+                float s1 = sampleBarNumberPoint(barNum, boundary + 0.5 * w1, localY, cellPx, nDigits);
+                return s0 * w0 + s1 * w1;
+            }
+            return sampleBarNumberPoint(barNum, localX, localY, cellPx, nDigits);
+        }
 
-            if (u.isOverview != 0) {
-                float f0 = ((x - 0.5) / w) * float(u.totalCols);
-                float f1 = ((x + 0.5) / w) * float(u.totalCols);
-                float fSpan = f1 - f0;
-                float low = 0.0;
-                float mid = 0.0;
-                float high = 0.0;
-                if (fSpan < 1.0) {
-                    // Smooth linear interpolation when upsampling on ultrawide / short tracks
-                    float fc = clamp((x / w) * float(maxIdx), 0.0, float(maxIdx));
-                    int i0 = clamp(int(floor(fc)), 0, maxIdx);
-                    int i1 = clamp(i0 + 1, 0, maxIdx);
-                    float fr = clamp(fc - floor(fc), 0.0, 1.0);
-                    float3 cv = mix(float3(cols[i0].xyz), float3(cols[i1].xyz), fr) / 255.0;
-                    low = cv.x;
-                    mid = cv.y;
-                    high = cv.z;
+        inline uint countDigits(uint n) {
+            if (n >= 1000u) return 4u;
+            if (n >= 100u) return 3u;
+            if (n >= 10u) return 2u;
+            return 1u;
+        }
+
+        // Binary search: first beat index with beats[idx].timeSec >= target
+        inline uint lowerBoundBeat(device const BeatGPU *beats, uint count, float target) {
+            uint lo = 0u;
+            uint hi = count;
+            while (lo < hi) {
+                uint mid = (lo + hi) >> 1;
+                if (beats[mid].timeSec < target) {
+                    lo = mid + 1u;
                 } else {
-                    int c0 = clamp(int(floor(f0)), 0, maxIdx);
-                    int c1 = clamp(max(c0, int(floor(f1))), 0, maxIdx);
-                    int stride = max(1, (c1 - c0 + 1) / 16);
-                    uint lMax = 0, mMax = 0, hMax = 0;
-                    for (int c = c0; c <= c1; c += stride) {
-                        uchar4 v = cols[c];
-                        lMax = max(lMax, uint(v.x));
-                        mMax = max(mMax, uint(v.y));
-                        hMax = max(hMax, uint(v.z));
-                    }
-                    low  = float(lMax) / 255.0;
-                    mid  = float(mMax) / 255.0;
-                    high = float(hMax) / 255.0;
-                }
-
-                // Stacked 3-band overview (Low bottom -> Mid middle -> High cap)
-                // with 0.5x dimming for the played region left of the playhead.
-                float baseY = h - 2.0 * s;
-                float maxH = max(h - 5.0 * s, 4.0);
-                float normDist = (y <= baseY) ? ((baseY - y) / maxH) : 2.0;
-                float aa = 1.15 / maxH;
-
-                float peak = max(low, max(mid, high));
-                float bandSum = max(low + mid + high, 1e-4);
-                float hLow = peak * (low / bandSum);
-                float hMid = peak * ((low + mid) / bandSum);
-
-                float covHigh = (peak > 0.008) ? (1.0 - smoothstep(peak - aa, peak + aa, normDist)) : 0.0;
-                float covMid  = (hMid > 0.008) ? (1.0 - smoothstep(hMid - aa, hMid + aa, normDist)) : 0.0;
-                float covLow  = (hLow > 0.008) ? (1.0 - smoothstep(hLow - aa, hLow + aa, normDist)) : 0.0;
-
-                float3 waveCol = color;
-                waveCol = mix(waveCol, float3(1.0), covHigh);
-                waveCol = mix(waveCol, colMid, covMid);
-                waveCol = mix(waveCol, colLow, covLow);
-
-                float passed = (u.durationSec > 0.0 && curSec < u.playheadSec) ? 1.0 : 0.0;
-                waveCol = mix(waveCol, mix(bg, waveCol, 0.48), passed * covHigh);
-                color = waveCol;
-            } else {
-                float t0 = u.tMin + ((x - 0.5) / w) * span;
-                float t1 = u.tMin + ((x + 0.5) / w) * span;
-                float f0 = t0 * u.waveformFPS;
-                float f1 = t1 * u.waveformFPS;
-                if (t1 >= 0.0 && f0 < float(u.totalCols)) {
-                    float fSpan = max(f1 - f0, 0.0001);
-                    float radius = max(1.05, 1.40 * fSpan);
-                    float waveH = max(h - u.topRailPx - 4.0 * s, 10.0);
-                    float midY = u.topRailPx + waveH * 0.5;
-                    float halfH = max(waveH * 0.46, 4.0);
-                    float normDist = abs(y - midY) / halfH;
-                    float aa = 1.1 / halfH;
-
-                    // 4x horizontal sub-pixel coverage supersampling when downsampling
-                    // (e.g. 1x displays or zoomed-out views) conserves transient area
-                    // across pixel boundaries (<1% shimmer vs ~12% single-sampled).
-                    int subCount = (fSpan > 0.75 || s < 1.5) ? 4 : 1;
-                    float3 accumColor = float3(0.0);
-                    for (int si = 0; si < subCount; ++si) {
-                        float frac = (float(si) + 0.5) / float(subCount);
-                        float fc = f0 + frac * fSpan;
-                        float3 v = sampleDetailBands(cols, maxIdx, fc, radius);
-                        float covLow  = (v.x > 0.008) ? (1.0 - smoothstep(v.x - aa, v.x + aa, normDist)) : 0.0;
-                        float covMid  = (v.y > 0.008) ? (1.0 - smoothstep(v.y - aa, v.y + aa, normDist)) : 0.0;
-                        float covHigh = (v.z > 0.008) ? (1.0 - smoothstep(v.z - aa, v.z + aa, normDist)) : 0.0;
-
-                        float3 waveCol = color;
-                        waveCol = mix(waveCol, colLow, covLow);
-                        waveCol = mix(waveCol, colMid, covMid);
-                        waveCol = mix(waveCol, colOverlap, min(covLow, covMid));
-                        waveCol = mix(waveCol, waveCol * 0.30 + float3(0.70), covHigh);
-                        accumColor += min(waveCol, float3(1.0));
-                    }
-                    color = accumColor / float(subCount);
+                    hi = mid;
                 }
             }
+            return lo;
         }
 
-        // 3. Detail-view beat grid ticks + red Bar-1 pills + bar numbers (baked into same pass!)
-        if (u.isOverview == 0 && u.beatCount > 0u) {
-            // Look back up to 36pt worth of time so bar-number pills extending to the right of a Bar-1 line are covered
-            float lookbackSec = (36.0 * s) / pxPerSec;
-            float lookaheadSec = (4.0 * s) / pxPerSec;
-            uint idx = lowerBoundBeat(beats, u.beatCount, curSec - lookbackSec);
-            for (uint bi = idx; bi < u.beatCount; ++bi) {
-                BeatGPU b = beats[bi];
-                if (b.timeSec > curSec + lookaheadSec) break;
-                float bx = (b.timeSec - u.tMin) * pxPerSec;
-                float dx = x - bx;
-                bool isDownbeat = (b.beatNumber == 1u);
+        vertex VertexOut waveformVertex(uint vid [[vertex_id]]) {
+            float2 pos[3] = {
+                float2(-1.0, -1.0),
+                float2( 3.0, -1.0),
+                float2(-1.0,  3.0)
+            };
+            VertexOut out;
+            out.position = float4(pos[vid], 0.0, 1.0);
+            out.uv = float2((pos[vid].x + 1.0) * 0.5, (1.0 - pos[vid].y) * 0.5);
+            return out;
+        }
+
+        // Exact 1-pixel box-filter overlap for a vertical line of width `widthPx`
+        // centered at `dx = 0`. Conserves total area identically at every sub-pixel x.
+        inline float verticalLineCoverage(float dx, float widthPx) {
+            float halfW = 0.5 * widthPx;
+            return max(0.0, min(halfW, dx + 0.5) - max(-halfW, dx - 0.5));
+        }
+
+        // Approximate linear-light blend (gamma 2.0) so sub-pixel 1px lines keep
+        // constant physical luminance as they scroll across 1x pixel boundaries.
+        inline float3 mixLinearLight(float3 dst, float3 src, float a) {
+            float3 d2 = dst * dst;
+            float3 s2 = src * src;
+            return sqrt(max(mix(d2, s2, clamp(a, 0.0, 1.0)), float3(0.0)));
+        }
+
+        // C1-continuous Hann-windowed L2 band-limited sample at continuous column `fc`.
+        inline float3 sampleDetailBands(
+            device const uchar4 *cols,
+            int maxIdx,
+            float fc,
+            float radius
+        ) {
+            float3 acc = float3(0.0);
+            float wSum = 0.0;
+            if (radius <= 8.0) {
+                int cMin = clamp(int(floor(fc - radius)), 0, maxIdx);
+                int cMax = clamp(int(ceil(fc + radius)), 0, maxIdx);
+                for (int c = cMin; c <= cMax; ++c) {
+                    float d = (float(c) - fc) / radius;
+                    if (abs(d) >= 1.0) continue;
+                    float wt = 0.5 + 0.5 * cos(3.14159265 * d);
+                    float3 cv = float3(cols[c].xyz) / 255.0;
+                    acc += wt * (cv * cv);
+                    wSum += wt;
+                }
+            } else {
+                for (int k = 0; k < 15; ++k) {
+                    float d = ((float(k) + 0.5) / 15.0) * 2.0 - 1.0;
+                    float fk = fc + d * radius;
+                    int i0 = clamp(int(floor(fk)), 0, maxIdx);
+                    int i1 = clamp(i0 + 1, 0, maxIdx);
+                    float fr = clamp(fk - floor(fk), 0.0, 1.0);
+                    float3 cv = mix(float3(cols[i0].xyz), float3(cols[i1].xyz), fr) / 255.0;
+                    float wt = 0.5 + 0.5 * cos(3.14159265 * d);
+                    acc += wt * (cv * cv);
+                    wSum += wt;
+                }
+            }
+            return (wSum > 1e-5) ? sqrt(max(acc / wSum, float3(0.0))) : float3(0.0);
+        }
+
+        fragment float4 waveformFragment(
+            VertexOut in [[stage_in]],
+            constant Uniforms &u [[buffer(0)]],
+            device const uchar4 *cols [[buffer(1)]],
+            device const BeatGPU *beats [[buffer(2)]],
+            device const float *anchors [[buffer(3)]],
+            device const CueGPU *cues [[buffer(4)]]
+        ) {
+            float w = max(u.viewportWidth, 1.0);
+            float h = max(u.viewportHeight, 1.0);
+            float s = max(u.backingScale, 1.0);
+            // Use exact pixel-center fragment coordinates (px + 0.5, py + 0.5) to
+            // avoid fullscreen-triangle UV float32 ULP drift on 1x displays.
+            float x = in.position.x;
+            float y = in.position.y;
+
+            float3 bg = float3(0.032, 0.038, 0.050);
+            float3 railBg = float3(0.020, 0.024, 0.032);
+            // Rekordbox 3-band palette & overlap blend adapted from FizzyApple12/dj-tools
+            // (Copyright (c) 2026 FizzyApple12, MIT License; see THIRD_PARTY_NOTICES.md).
+            float3 colLow     = float3(0.0745098, 0.3058824, 0.8431373); // #134ED7
+            float3 colMid     = float3(0.9969784, 0.6078431, 0.1686275); // #FE9B2B
+            float3 colOverlap = float3(0.6627451, 0.3607843, 0.1176471); // #A95C1E
+            float3 colDownbeat = float3(1.00, 0.24, 0.20);
+            float3 colAnchor   = float3(0.76, 0.48, 1.00);
+            float3 colPlayhead = float3(1.00, 0.26, 0.22);
+
+            float3 color = (u.isOverview == 0 && y < u.topRailPx) ? railBg : bg;
+
+            // Subtle rail separator + center axis on detail view
+            if (u.isOverview == 0) {
+                float railLine = 1.0 - smoothstep(0.0, 1.0, abs(y - u.topRailPx));
+                color = mix(color, float3(0.14, 0.16, 0.20), railLine * 0.6);
 
                 if (y >= u.topRailPx) {
-                    if (isDownbeat) {
-                        float lineCov = verticalLineCoverage(dx, 1.4 * s);
-                        if (lineCov > 0.0) {
-                            color = mixLinearLight(color, colDownbeat, lineCov);
+                    float waveH = max(h - u.topRailPx - 4.0 * s, 10.0);
+                    float midY = u.topRailPx + waveH * 0.5;
+                    float axis = 1.0 - smoothstep(0.0, 1.0, abs(y - midY));
+                    color = mix(color, float3(0.18, 0.21, 0.27), axis * 0.45);
+                }
+            }
+
+            // 1. Loop region tint (behind waveform)
+            float span = max(u.tMax - u.tMin, 0.001);
+            float pxPerSec = w / span;
+            float curSec = (u.isOverview != 0)
+                ? (x / w) * max(u.durationSec, 0.001)
+                : (u.tMin + (x / w) * span);
+
+            if (u.isOverview == 0 && y >= u.topRailPx && u.cueCount > 0u) {
+                for (uint ci = 0u; ci < u.cueCount; ++ci) {
+                    CueGPU c = cues[ci];
+                    if (c.endSec > c.startSec && curSec >= c.startSec && curSec <= c.endSec) {
+                        color = mix(color, float3(1.0, 0.58, 0.12), 0.18);
+                    }
+                }
+            }
+
+            // 2. 3-band RGB waveform (sub-pixel interpolated / 4x horizontal SSAA -> zero scrolling shimmer)
+            if (u.totalCols > 0u && (u.isOverview != 0 || y >= u.topRailPx)) {
+                int maxIdx = int(u.totalCols) - 1;
+
+                if (u.isOverview != 0) {
+                    float f0 = ((x - 0.5) / w) * float(u.totalCols);
+                    float f1 = ((x + 0.5) / w) * float(u.totalCols);
+                    float fSpan = f1 - f0;
+                    float low = 0.0;
+                    float mid = 0.0;
+                    float high = 0.0;
+                    if (fSpan < 1.0) {
+                        // Smooth linear interpolation when upsampling on ultrawide / short tracks
+                        float fc = clamp((x / w) * float(maxIdx), 0.0, float(maxIdx));
+                        int i0 = clamp(int(floor(fc)), 0, maxIdx);
+                        int i1 = clamp(i0 + 1, 0, maxIdx);
+                        float fr = clamp(fc - floor(fc), 0.0, 1.0);
+                        float3 cv = mix(float3(cols[i0].xyz), float3(cols[i1].xyz), fr) / 255.0;
+                        low = cv.x;
+                        mid = cv.y;
+                        high = cv.z;
+                    } else {
+                        int c0 = clamp(int(floor(f0)), 0, maxIdx);
+                        int c1 = clamp(max(c0, int(floor(f1))), 0, maxIdx);
+                        int stride = max(1, (c1 - c0 + 1) / 16);
+                        uint lMax = 0, mMax = 0, hMax = 0;
+                        for (int c = c0; c <= c1; c += stride) {
+                            uchar4 v = cols[c];
+                            lMax = max(lMax, uint(v.x));
+                            mMax = max(mMax, uint(v.y));
+                            hMax = max(hMax, uint(v.z));
+                        }
+                        low  = float(lMax) / 255.0;
+                        mid  = float(mMax) / 255.0;
+                        high = float(hMax) / 255.0;
+                    }
+
+                    // Stacked 3-band overview (Low bottom -> Mid middle -> High cap)
+                    // with 0.5x dimming for the played region left of the playhead.
+                    float baseY = h - 2.0 * s;
+                    float maxH = max(h - 5.0 * s, 4.0);
+                    float normDist = (y <= baseY) ? ((baseY - y) / maxH) : 2.0;
+                    float aa = 1.15 / maxH;
+
+                    float peak = max(low, max(mid, high));
+                    float bandSum = max(low + mid + high, 1e-4);
+                    float hLow = peak * (low / bandSum);
+                    float hMid = peak * ((low + mid) / bandSum);
+
+                    float covHigh = (peak > 0.008) ? (1.0 - smoothstep(peak - aa, peak + aa, normDist)) : 0.0;
+                    float covMid  = (hMid > 0.008) ? (1.0 - smoothstep(hMid - aa, hMid + aa, normDist)) : 0.0;
+                    float covLow  = (hLow > 0.008) ? (1.0 - smoothstep(hLow - aa, hLow + aa, normDist)) : 0.0;
+
+                    float3 waveCol = color;
+                    waveCol = mix(waveCol, float3(1.0), covHigh);
+                    waveCol = mix(waveCol, colMid, covMid);
+                    waveCol = mix(waveCol, colLow, covLow);
+
+                    float passed = (u.durationSec > 0.0 && curSec < u.playheadSec) ? 1.0 : 0.0;
+                    waveCol = mix(waveCol, mix(bg, waveCol, 0.48), passed * covHigh);
+                    color = waveCol;
+                } else {
+                    float t0 = u.tMin + ((x - 0.5) / w) * span;
+                    float t1 = u.tMin + ((x + 0.5) / w) * span;
+                    float f0 = t0 * u.waveformFPS;
+                    float f1 = t1 * u.waveformFPS;
+                    if (t1 >= 0.0 && f0 < float(u.totalCols)) {
+                        float fSpan = max(f1 - f0, 0.0001);
+                        float radius = max(1.05, 1.40 * fSpan);
+                        float waveH = max(h - u.topRailPx - 4.0 * s, 10.0);
+                        float midY = u.topRailPx + waveH * 0.5;
+                        float halfH = max(waveH * 0.46, 4.0);
+                        float normDist = abs(y - midY) / halfH;
+                        float aa = 1.1 / halfH;
+
+                        // 4x horizontal sub-pixel coverage supersampling when downsampling
+                        // (e.g. 1x displays or zoomed-out views) conserves transient area
+                        // across pixel boundaries (<1% shimmer vs ~12% single-sampled).
+                        int subCount = (fSpan > 0.75 || s < 1.5) ? 4 : 1;
+                        float3 accumColor = float3(0.0);
+                        for (int si = 0; si < subCount; ++si) {
+                            float frac = (float(si) + 0.5) / float(subCount);
+                            float fc = f0 + frac * fSpan;
+                            float3 v = sampleDetailBands(cols, maxIdx, fc, radius);
+                            float covLow  = (v.x > 0.008) ? (1.0 - smoothstep(v.x - aa, v.x + aa, normDist)) : 0.0;
+                            float covMid  = (v.y > 0.008) ? (1.0 - smoothstep(v.y - aa, v.y + aa, normDist)) : 0.0;
+                            float covHigh = (v.z > 0.008) ? (1.0 - smoothstep(v.z - aa, v.z + aa, normDist)) : 0.0;
+
+                            float3 waveCol = color;
+                            waveCol = mix(waveCol, colLow, covLow);
+                            waveCol = mix(waveCol, colMid, covMid);
+                            waveCol = mix(waveCol, colOverlap, min(covLow, covMid));
+                            waveCol = mix(waveCol, waveCol * 0.30 + float3(0.70), covHigh);
+                            accumColor += min(waveCol, float3(1.0));
+                        }
+                        color = accumColor / float(subCount);
+                    }
+                }
+            }
+
+            // 3. Detail-view beat grid ticks + red Bar-1 pills + bar numbers (baked into same pass!)
+            if (u.isOverview == 0 && u.beatCount > 0u) {
+                // Look back up to 36pt worth of time so bar-number pills extending to the right of a Bar-1 line are covered
+                float lookbackSec = (36.0 * s) / pxPerSec;
+                float lookaheadSec = (4.0 * s) / pxPerSec;
+                uint idx = lowerBoundBeat(beats, u.beatCount, curSec - lookbackSec);
+                for (uint bi = idx; bi < u.beatCount; ++bi) {
+                    BeatGPU b = beats[bi];
+                    if (b.timeSec > curSec + lookaheadSec) break;
+                    float bx = (b.timeSec - u.tMin) * pxPerSec;
+                    float dx = x - bx;
+                    bool isDownbeat = (b.beatNumber == 1u);
+
+                    if (y >= u.topRailPx) {
+                        if (isDownbeat) {
+                            float lineCov = verticalLineCoverage(dx, 1.4 * s);
+                            if (lineCov > 0.0) {
+                                color = mixLinearLight(color, colDownbeat, lineCov);
+                            }
+                        } else {
+                            float lineCov = verticalLineCoverage(dx, 1.0 * s);
+                            if (lineCov > 0.0) {
+                                color = mixLinearLight(color, float3(1.0), lineCov * 0.42);
+                            }
+                        }
+                    } else if (isDownbeat) {
+                        // Red rounded pill + crisp GPU bar-number digits right on the top rail
+                        uint nDigits = countDigits(b.barNumber);
+                        float cellPx = max(1.0, round(1.1 * s));
+                        float textW = (float(nDigits) * 5.0 - 1.0) * cellPx;
+                        float textH = 5.0 * cellPx;
+                        float padX = 3.5 * s;
+                        float pillW = max(14.0 * s, textW + 2.0 * padX);
+                        float pillH = max(textH + 3.0 * s, u.topRailPx - 3.0 * s);
+                        float pillX = bx - 0.5 * s;
+                        float pillY = (u.topRailPx - pillH) * 0.5;
+
+                        float lx = x - pillX;
+                        float ly = y - pillY;
+                        if (lx >= -1.0 && lx <= pillW + 1.0 && ly >= -1.0 && ly <= pillH + 1.0) {
+                            // Rounded rect SDF with exact linear AA in linear light
+                            float r = 2.5 * s;
+                            float2 halfSize = float2(pillW, pillH) * 0.5;
+                            float2 q = abs(float2(lx, ly) - halfSize) - (halfSize - float2(r));
+                            float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+                            float pillCov = clamp(0.5 - sdf, 0.0, 1.0);
+                            if (pillCov > 0.0) {
+                                color = mixLinearLight(color, colDownbeat, pillCov);
+                                // Keep Y snapped to integer pixels (static vertical position,
+                                // zero ULP row drops at 1x), while X stays continuous in lockstep
+                                // with the pill using 1px horizontal box-filter AA in linear light.
+                                float textX = pillX + (pillW - textW) * 0.5;
+                                float textY = round(pillY + (pillH - textH) * 0.5);
+                                float tx = x - textX;
+                                float ty = y - textY;
+                                float digitCov = sampleBarNumber(b.barNumber, tx, ty, cellPx, nDigits);
+                                if (digitCov > 0.0) {
+                                    color = mixLinearLight(color, float3(1.0), digitCov * pillCov);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. PhaseIt / manual split anchors
+            if (u.anchorCount > 0u) {
+                for (uint ai = 0u; ai < u.anchorCount; ++ai) {
+                    float aSec = anchors[ai];
+                    if (u.isOverview != 0) {
+                        if (u.durationSec > 0.0) {
+                            float ax = (aSec / u.durationSec) * w;
+                            if (y <= 6.0 * s) {
+                                float cov = 1.0 - smoothstep(0.5 * s, 1.1 * s, abs(x - ax));
+                                color = mix(color, colAnchor, cov);
+                            }
                         }
                     } else {
-                        float lineCov = verticalLineCoverage(dx, 1.0 * s);
-                        if (lineCov > 0.0) {
-                            color = mixLinearLight(color, float3(1.0), lineCov * 0.42);
-                        }
-                    }
-                } else if (isDownbeat) {
-                    // Red rounded pill + crisp GPU bar-number digits right on the top rail
-                    uint nDigits = countDigits(b.barNumber);
-                    float cellPx = max(1.0, round(1.1 * s));
-                    float textW = (float(nDigits) * 5.0 - 1.0) * cellPx;
-                    float textH = 5.0 * cellPx;
-                    float padX = 3.5 * s;
-                    float pillW = max(14.0 * s, textW + 2.0 * padX);
-                    float pillH = max(textH + 3.0 * s, u.topRailPx - 3.0 * s);
-                    float pillX = bx - 0.5 * s;
-                    float pillY = (u.topRailPx - pillH) * 0.5;
-
-                    float lx = x - pillX;
-                    float ly = y - pillY;
-                    if (lx >= -1.0 && lx <= pillW + 1.0 && ly >= -1.0 && ly <= pillH + 1.0) {
-                        // Rounded rect SDF with exact linear AA in linear light
-                        float r = 2.5 * s;
-                        float2 halfSize = float2(pillW, pillH) * 0.5;
-                        float2 q = abs(float2(lx, ly) - halfSize) - (halfSize - float2(r));
-                        float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-                        float pillCov = clamp(0.5 - sdf, 0.0, 1.0);
-                        if (pillCov > 0.0) {
-                            color = mixLinearLight(color, colDownbeat, pillCov);
-                            // Keep Y snapped to integer pixels (static vertical position,
-                            // zero ULP row drops at 1x), while X stays continuous in lockstep
-                            // with the pill using 1px horizontal box-filter AA in linear light.
-                            float textX = pillX + (pillW - textW) * 0.5;
-                            float textY = round(pillY + (pillH - textH) * 0.5);
-                            float tx = x - textX;
-                            float ty = y - textY;
-                            float digitCov = sampleBarNumber(b.barNumber, tx, ty, cellPx, nDigits);
-                            if (digitCov > 0.0) {
-                                color = mixLinearLight(color, float3(1.0), digitCov * pillCov);
+                        float ax = (aSec - u.tMin) * pxPerSec;
+                        if (abs(x - ax) <= 6.0 * s) {
+                            if (y < u.topRailPx) {
+                                float cy = u.topRailPx * 0.5;
+                                float manh = abs(x - ax) + abs(y - cy);
+                                float cov = 1.0 - smoothstep(3.8 * s, 4.8 * s, manh);
+                                color = mix(color, colAnchor, cov);
+                            } else {
+                                float cov = verticalLineCoverage(x - ax, 1.0 * s);
+                                if (cov > 0.0) {
+                                    color = mixLinearLight(color, colAnchor, cov * 0.65);
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // 4. PhaseIt / manual split anchors
-        if (u.anchorCount > 0u) {
-            for (uint ai = 0u; ai < u.anchorCount; ++ai) {
-                float aSec = anchors[ai];
-                if (u.isOverview != 0) {
-                    if (u.durationSec > 0.0) {
-                        float ax = (aSec / u.durationSec) * w;
-                        if (y <= 6.0 * s) {
-                            float cov = 1.0 - smoothstep(0.5 * s, 1.1 * s, abs(x - ax));
-                            color = mix(color, colAnchor, cov);
-                        }
+            // 5. Cue triangles (detail) & cue ticks (overview) — exact Rekordbox Colorful A–H palette
+            if (u.cueCount > 0u) {
+                for (uint ci = 0u; ci < u.cueCount; ++ci) {
+                    CueGPU c = cues[ci];
+                    float3 cCol;
+                    if (c.endSec > c.startSec) {
+                        cCol = float3(1.0, 0.58, 0.12);
+                    } else if (c.kind >= 1u && c.kind <= 8u) {
+                        cCol = HOT_CUE_COLORS[c.kind - 1u];
+                    } else {
+                        cCol = float3(1.0, 0.24, 0.20);
                     }
-                } else {
-                    float ax = (aSec - u.tMin) * pxPerSec;
-                    if (abs(x - ax) <= 6.0 * s) {
-                        if (y < u.topRailPx) {
-                            float cy = u.topRailPx * 0.5;
-                            float manh = abs(x - ax) + abs(y - cy);
-                            float cov = 1.0 - smoothstep(3.8 * s, 4.8 * s, manh);
-                            color = mix(color, colAnchor, cov);
-                        } else {
-                            float cov = verticalLineCoverage(x - ax, 1.0 * s);
-                            if (cov > 0.0) {
-                                color = mixLinearLight(color, colAnchor, cov * 0.65);
+                    if (u.isOverview != 0) {
+                        if (u.durationSec > 0.0) {
+                            float cx = (c.startSec / u.durationSec) * w;
+                            float cov = 1.0 - smoothstep(0.5 * s, 1.1 * s, abs(x - cx));
+                            color = mix(color, cCol, cov * 0.9);
+                        }
+                    } else {
+                        float cx = (c.startSec - u.tMin) * pxPerSec;
+                        if (y >= u.topRailPx && abs(x - cx) <= 1.2 * s) {
+                            float tickCov = verticalLineCoverage(x - cx, 1.0 * s);
+                            if (tickCov > 0.0) {
+                                color = mixLinearLight(color, cCol, tickCov * 0.55);
                             }
+                        }
+                        float triH = 7.0 * s;
+                        if (y >= h - triH && abs(x - cx) <= 5.0 * s) {
+                            float dy = y - (h - triH);
+                            float halfW = (dy / triH) * 4.5 * s;
+                            float cov = 1.0 - smoothstep(halfW - 0.5, halfW + 0.6, abs(x - cx));
+                            color = mix(color, cCol, cov);
                         }
                     }
                 }
             }
-        }
 
-        // 5. Cue triangles (detail) & cue ticks (overview) — exact Rekordbox Colorful A–H palette
-        if (u.cueCount > 0u) {
-            for (uint ci = 0u; ci < u.cueCount; ++ci) {
-                CueGPU c = cues[ci];
-                float3 cCol;
-                if (c.endSec > c.startSec) {
-                    cCol = float3(1.0, 0.58, 0.12);
-                } else if (c.kind >= 1u && c.kind <= 8u) {
-                    cCol = HOT_CUE_COLORS[c.kind - 1u];
-                } else {
-                    cCol = float3(1.0, 0.24, 0.20);
-                }
+            // 5b. Pioneer CDJ / Rekordbox temporary CUE triangle (orange, bottom edge)
+            if (u.durationSec > 0.0 && u.tempCueSec >= 0.0) {
+                float3 cdjCueCol = float3(1.0, 0.54, 0.06);
                 if (u.isOverview != 0) {
-                    if (u.durationSec > 0.0) {
-                        float cx = (c.startSec / u.durationSec) * w;
-                        float cov = 1.0 - smoothstep(0.5 * s, 1.1 * s, abs(x - cx));
-                        color = mix(color, cCol, cov * 0.9);
-                    }
-                } else {
-                    float cx = (c.startSec - u.tMin) * pxPerSec;
-                    if (y >= u.topRailPx && abs(x - cx) <= 1.2 * s) {
-                        float tickCov = verticalLineCoverage(x - cx, 1.0 * s);
-                        if (tickCov > 0.0) {
-                            color = mixLinearLight(color, cCol, tickCov * 0.55);
-                        }
-                    }
-                    float triH = 7.0 * s;
+                    float cx = clamp(u.tempCueSec / u.durationSec, 0.0, 1.0) * w;
+                    float triH = 6.0 * s;
                     if (y >= h - triH && abs(x - cx) <= 5.0 * s) {
                         float dy = y - (h - triH);
                         float halfW = (dy / triH) * 4.5 * s;
                         float cov = 1.0 - smoothstep(halfW - 0.5, halfW + 0.6, abs(x - cx));
-                        color = mix(color, cCol, cov);
+                        color = mix(color, cdjCueCol, cov);
+                    }
+                } else {
+                    float cx = (u.tempCueSec - u.tMin) * pxPerSec;
+                    float triH = 8.5 * s;
+                    if (y >= h - triH - 1.0 * s && abs(x - cx) <= 7.5 * s) {
+                        float dy = max(0.0, y - (h - triH));
+                        float halfW = (dy / triH) * 6.0 * s;
+                        float outlineCov = 1.0 - smoothstep(halfW + 0.4 * s, halfW + 1.4 * s, abs(x - cx));
+                        float fillCov = (y >= h - triH)
+                            ? (1.0 - smoothstep(halfW - 0.5, halfW + 0.6, abs(x - cx)))
+                            : 0.0;
+                        color = mix(color, float3(0.04, 0.04, 0.05), outlineCov * 0.75);
+                        color = mix(color, cdjCueCol, fillCov);
                     }
                 }
             }
-        }
 
-        // 5b. Pioneer CDJ / Rekordbox temporary CUE triangle (orange, bottom edge)
-        if (u.durationSec > 0.0 && u.tempCueSec >= 0.0) {
-            float3 cdjCueCol = float3(1.0, 0.54, 0.06);
+            // 6. Overview viewport highlight box & playhead OR Detail centered red playhead
             if (u.isOverview != 0) {
-                float cx = clamp(u.tempCueSec / u.durationSec, 0.0, 1.0) * w;
-                float triH = 6.0 * s;
-                if (y >= h - triH && abs(x - cx) <= 5.0 * s) {
-                    float dy = y - (h - triH);
-                    float halfW = (dy / triH) * 4.5 * s;
-                    float cov = 1.0 - smoothstep(halfW - 0.5, halfW + 0.6, abs(x - cx));
-                    color = mix(color, cdjCueCol, cov);
+                if (u.durationSec > 0.0) {
+                    float halfWin = u.visibleDurationSec * 0.5;
+                    float v0 = clamp((u.playheadSec - halfWin) / u.durationSec, 0.0, 1.0) * w;
+                    float v1 = clamp((u.playheadSec + halfWin) / u.durationSec, 0.0, 1.0) * w;
+                    if (v1 - v0 < 4.0 * s) {
+                        float mid = (v0 + v1) * 0.5;
+                        v0 = mid - 2.0 * s;
+                        v1 = mid + 2.0 * s;
+                    }
+                    if (x >= v0 && x <= v1) {
+                        color = mix(color, float3(1.0), 0.14);
+                    }
+                    float border = max(
+                        (y >= 0.0 && y <= h && (abs(x - v0) <= 0.85 * s || abs(x - v1) <= 0.85 * s)) ? 1.0 : 0.0,
+                        (x >= v0 && x <= v1 && (y <= 1.0 * s || y >= h - 1.0 * s)) ? 1.0 : 0.0
+                    );
+                    color = mix(color, float3(1.0), border * 0.55);
+
+                    float px = clamp(u.playheadSec / u.durationSec, 0.0, 1.0) * w;
+                    float pCov = 1.0 - smoothstep(0.65 * s, 1.25 * s, abs(x - px));
+                    color = mix(color, colPlayhead, pCov);
                 }
             } else {
-                float cx = (u.tempCueSec - u.tMin) * pxPerSec;
-                float triH = 8.5 * s;
-                if (y >= h - triH - 1.0 * s && abs(x - cx) <= 7.5 * s) {
-                    float dy = max(0.0, y - (h - triH));
-                    float halfW = (dy / triH) * 6.0 * s;
-                    float outlineCov = 1.0 - smoothstep(halfW + 0.4 * s, halfW + 1.4 * s, abs(x - cx));
-                    float fillCov = (y >= h - triH)
-                        ? (1.0 - smoothstep(halfW - 0.5, halfW + 0.6, abs(x - cx)))
-                        : 0.0;
-                    color = mix(color, float3(0.04, 0.04, 0.05), outlineCov * 0.75);
-                    color = mix(color, cdjCueCol, fillCov);
-                }
-            }
-        }
-
-        // 6. Overview viewport highlight box & playhead OR Detail centered red playhead
-        if (u.isOverview != 0) {
-            if (u.durationSec > 0.0) {
-                float halfWin = u.visibleDurationSec * 0.5;
-                float v0 = clamp((u.playheadSec - halfWin) / u.durationSec, 0.0, 1.0) * w;
-                float v1 = clamp((u.playheadSec + halfWin) / u.durationSec, 0.0, 1.0) * w;
-                if (v1 - v0 < 4.0 * s) {
-                    float mid = (v0 + v1) * 0.5;
-                    v0 = mid - 2.0 * s;
-                    v1 = mid + 2.0 * s;
-                }
-                if (x >= v0 && x <= v1) {
-                    color = mix(color, float3(1.0), 0.14);
-                }
-                float border = max(
-                    (y >= 0.0 && y <= h && (abs(x - v0) <= 0.85 * s || abs(x - v1) <= 0.85 * s)) ? 1.0 : 0.0,
-                    (x >= v0 && x <= v1 && (y <= 1.0 * s || y >= h - 1.0 * s)) ? 1.0 : 0.0
-                );
-                color = mix(color, float3(1.0), border * 0.55);
-
-                float px = clamp(u.playheadSec / u.durationSec, 0.0, 1.0) * w;
-                float pCov = 1.0 - smoothstep(0.65 * s, 1.25 * s, abs(x - px));
+                float centerX = w * 0.5;
+                float pCov = 1.0 - smoothstep(0.75 * s, 1.35 * s, abs(x - centerX));
                 color = mix(color, colPlayhead, pCov);
-            }
-        } else {
-            float centerX = w * 0.5;
-            float pCov = 1.0 - smoothstep(0.75 * s, 1.35 * s, abs(x - centerX));
-            color = mix(color, colPlayhead, pCov);
 
-            // Top playhead pointer triangle
-            float headH = 6.0 * s;
-            if (y <= headH) {
-                float halfW = ((headH - y) / headH) * 5.0 * s;
-                float tCov = 1.0 - smoothstep(halfW - 0.5, halfW + 0.6, abs(x - centerX));
-                color = mix(color, colPlayhead, tCov);
+                // Top playhead pointer triangle
+                float headH = 6.0 * s;
+                if (y <= headH) {
+                    float halfW = ((headH - y) / headH) * 5.0 * s;
+                    float tCov = 1.0 - smoothstep(halfW - 0.5, halfW + 0.6, abs(x - centerX));
+                    color = mix(color, colPlayhead, tCov);
+                }
             }
+
+            return float4(color, 1.0);
         }
-
-        return float4(color, 1.0);
-    }
-    """
+        """
 
     private init() {
         guard let dev = MTLCreateSystemDefaultDevice(),
-              let queue = dev.makeCommandQueue()
+            let queue = dev.makeCommandQueue()
         else {
             device = nil
             commandQueue = nil
@@ -748,7 +748,8 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
     func start(with link: CADisplayLink, isPlaying: Bool, isOverview: Bool) {
         stop()
 
-        link.preferredFrameRateRange = isOverview
+        link.preferredFrameRateRange =
+            isOverview
             ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 30)
             : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.isPaused = !isPlaying
@@ -803,7 +804,8 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
                 }
             }
         }
-        thread.name = isOverview
+        thread.name =
+            isOverview
             ? "com.alluja.rekord-ripper.metal-overview"
             : "com.alluja.rekord-ripper.metal-detail"
         thread.qualityOfService = .userInteractive
@@ -857,7 +859,8 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
         let (playing, overview) = state.withLockUnchecked { ($0.isPlaying, $0.isOverview) }
         let link = ctrl.withLockUnchecked { $0.displayLink }
         if let link {
-            link.preferredFrameRateRange = overview
+            link.preferredFrameRateRange =
+                overview
                 ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 30)
                 : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             link.isPaused = !playing
@@ -894,8 +897,8 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
 
         let snap = state.withLock { $0 }
         guard snap.drawableWidth > 0, snap.drawableHeight > 0,
-              let pipeline = WaveformMetalPipeline.shared.pipelineState,
-              let queue = WaveformMetalPipeline.shared.commandQueue
+            let pipeline = WaveformMetalPipeline.shared.pipelineState,
+            let queue = WaveformMetalPipeline.shared.commandQueue
         else { return }
 
         let targetSize = CGSize(width: snap.drawableWidth, height: snap.drawableHeight)
@@ -907,7 +910,7 @@ private final class MetalWaveformRenderDriver: NSObject, @unchecked Sendable {
         }
 
         guard let drawable = metalLayer.nextDrawable(),
-              let cmd = queue.makeCommandBuffer()
+            let cmd = queue.makeCommandBuffer()
         else { return }
 
         let playhead = snap.audioDeck?.threadSafePlayheadSec(at: targetTimestamp) ?? 0
@@ -1041,7 +1044,7 @@ final class MetalWaveformNSView: NSView, CALayerDelegate {
         layerContentsPlacement = .center
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func makeBackingLayer() -> CALayer {
         metalLayer
@@ -1077,7 +1080,8 @@ final class MetalWaveformNSView: NSView, CALayerDelegate {
                 }
             }
             syncDrawableSize()
-            let link = self.displayLink(target: driver, selector: #selector(MetalWaveformRenderDriver.onDisplayLink(_:)))
+            let link = self.displayLink(
+                target: driver, selector: #selector(MetalWaveformRenderDriver.onDisplayLink(_:)))
             driver.start(with: link, isPlaying: isPlaying, isOverview: isOverview)
             needsDisplay = true
         }
@@ -1252,7 +1256,9 @@ final class MetalWaveformNSView: NSView, CALayerDelegate {
                     let cur = audioDeck?.threadSafePlayheadSec() ?? 0
                     audioDeck?.beginScrub(at: cur)
                 }
-                if event.phase == .began || event.phase == .changed || (event.phase == [] && event.momentumPhase == []) {
+                if event.phase == .began || event.phase == .changed
+                    || (event.phase.isEmpty && event.momentumPhase.isEmpty)
+                {
                     if abs(dx) > 0.05 {
                         let cur = audioDeck?.threadSafePlayheadSec() ?? 0
                         let next = max(0, min(cur - dx / max(pointsPerSec, 1.0), max(durationSec, 0)))
@@ -1349,11 +1355,12 @@ final class MetalWaveformNSView: NSView, CALayerDelegate {
         var bar: UInt32 = 0
         for b in beats {
             if b.beatNumber == 1 { bar += 1 }
-            gpu.append(BeatGPU(
-                timeSec: Float(b.timeSec),
-                beatNumber: UInt32(b.beatNumber),
-                barNumber: bar
-            ))
+            gpu.append(
+                BeatGPU(
+                    timeSec: Float(b.timeSec),
+                    beatNumber: UInt32(b.beatNumber),
+                    barNumber: bar
+                ))
         }
         let buf = device.makeBuffer(
             bytes: gpu,

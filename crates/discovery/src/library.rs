@@ -187,12 +187,10 @@ fn collection(
         .prepare("PRAGMA table_info(djmdContent)")
         .ok()
         .and_then(|mut s| {
-            s.query_map([], |r| r.get::<_, String>(1))
-                .ok()
-                .map(|rows| {
-                    rows.filter_map(Result::ok)
-                        .any(|c| c.eq_ignore_ascii_case("Subtitle"))
-                })
+            s.query_map([], |r| r.get::<_, String>(1)).ok().map(|rows| {
+                rows.filter_map(Result::ok)
+                    .any(|c| c.eq_ignore_ascii_case("Subtitle"))
+            })
         })
         .unwrap_or(false);
     let subtitle_col = if has_subtitle { "c.Subtitle" } else { "NULL" };
@@ -220,10 +218,8 @@ fn collection(
             std::collections::hash_map::Entry::Vacant(e) => {
                 let raw_title = row.get::<_, Option<String>>(4)?.unwrap_or_default();
                 let subtitle = row.get::<_, Option<String>>(9)?;
-                let title = rekord_ripper::library::combine_title_and_mix(
-                    &raw_title,
-                    subtitle.as_deref(),
-                );
+                let title =
+                    rekord_ripper::library::combine_title_and_mix(&raw_title, subtitle.as_deref());
                 e.insert(Record {
                     path: PathBuf::from(row.get::<_, String>(1)?),
                     original: PathBuf::from(row.get::<_, String>(8)?),
@@ -267,9 +263,7 @@ pub fn all_local_tracks() -> Result<Vec<crate::catalog::Local>> {
     all_local_tracks_from_conn(&db.conn, cloud_root.as_deref())
 }
 
-use crate::platform::{
-    is_native_local_path, is_unresolvable_path_error, normalize_native_path,
-};
+use crate::platform::{is_native_local_path, is_unresolvable_path_error, normalize_native_path};
 
 fn resolve_db_local_path(
     folder_path: &str,
@@ -330,12 +324,10 @@ pub(crate) fn all_local_tracks_from_conn(
         .prepare("PRAGMA table_info(djmdContent)")
         .ok()
         .and_then(|mut s| {
-            s.query_map([], |r| r.get::<_, String>(1))
-                .ok()
-                .map(|rows| {
-                    rows.filter_map(Result::ok)
-                        .any(|c| c.eq_ignore_ascii_case("Subtitle"))
-                })
+            s.query_map([], |r| r.get::<_, String>(1)).ok().map(|rows| {
+                rows.filter_map(Result::ok)
+                    .any(|c| c.eq_ignore_ascii_case("Subtitle"))
+            })
         })
         .unwrap_or(false);
     let subtitle_col = if has_subtitle { "c.Subtitle" } else { "NULL" };
@@ -361,8 +353,7 @@ pub(crate) fn all_local_tracks_from_conn(
         };
         let raw_title = row.get::<_, Option<String>>(3)?.unwrap_or_default();
         let subtitle = row.get::<_, Option<String>>(7)?;
-        let title =
-            rekord_ripper::library::combine_title_and_mix(&raw_title, subtitle.as_deref());
+        let title = rekord_ripper::library::combine_title_and_mix(&raw_title, subtitle.as_deref());
         out.push(crate::catalog::Local {
             path,
             title,
@@ -458,7 +449,8 @@ fn classify_with_prefix(
             Some(p) => file_id(p)?,
             None => None,
         };
-        let mut candidates: Vec<(Option<(u64, u64)>, bool, &Path)> = vec![
+        type FileCandidate<'a> = (Option<(u64, u64)>, bool, &'a Path);
+        let mut candidates: Vec<FileCandidate<'_>> = vec![
             (current, true, r.path.as_path()),
             (original, false, r.original.as_path()),
         ];
@@ -802,10 +794,7 @@ mod tests {
             ("unrelated".into(), "Random".into()),
         ]
         .into();
-        db.execute(
-            "INSERT INTO djmdPlaylist VALUES ('unrelated',0,'',0)",
-            [],
-        )?;
+        db.execute("INSERT INTO djmdPlaylist VALUES ('unrelated',0,'',0)", [])?;
         db.execute(
             "INSERT INTO djmdSongPlaylist VALUES ('ext-series','other',0),('ext-target','target',0),('ext-other','unrelated',0)",
             [],

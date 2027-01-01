@@ -69,19 +69,21 @@ final class SessionModel {
         get {
             guard scope == .discovery else { return librarySelection }
             guard discovery.group == "Filed", !discovery.selectedKeys.isEmpty else { return [] }
-            return Set(discovery.visibleRows.compactMap {
-                discovery.selectedKeys.contains($0.key) ? $0.trackID : nil
-            })
+            return Set(
+                discovery.visibleRows.compactMap {
+                    discovery.selectedKeys.contains($0.key) ? $0.trackID : nil
+                })
         }
         set {
             guard newValue != selection else { return }
             if scope == .discovery {
                 guard discovery.group == "Filed" else { return }
                 var remaining = newValue
-                discovery.selectedKeys = Set(discovery.visibleRows.compactMap { row in
-                    guard let id = row.trackID, remaining.remove(id) != nil else { return nil }
-                    return row.key
-                })
+                discovery.selectedKeys = Set(
+                    discovery.visibleRows.compactMap { row in
+                        guard let id = row.trackID, remaining.remove(id) != nil else { return nil }
+                        return row.key
+                    })
             } else {
                 librarySelection = newValue
             }
@@ -262,7 +264,8 @@ final class SessionModel {
         Self.adoptPreferences(from: "com.github.imthesquid.rekord-ripper", into: defaults)
         defaultFilters = defaults.dictionary(forKey: "collectionDefaultFilters") as? [String: String] ?? [:]
         if let data = defaults.data(forKey: "tableSortOrders"),
-           let decoded = try? JSONDecoder().decode([String: [SavedSort]].self, from: data) {
+            let decoded = try? JSONDecoder().decode([String: [SavedSort]].self, from: data)
+        {
             savedSorts = decoded
         }
         setAutoAdvance(defaults.object(forKey: "autoAdvance") as? Bool ?? true)
@@ -433,7 +436,9 @@ final class SessionModel {
         assign(\.bypassRekordboxCheck, s.bypassRekordboxCheck)
         if !couldWriteBefore && deckCanWrite && hasPendingDeckSaves {
             Task { await self.flushAllPendingDeckAutosaves() }
-        } else if !deckCanWrite && !deck.trackId.isEmpty && (deckGridEditSeq != deckGridSavedSeq || deckCuesEditSeq != deckCuesSavedSeq) {
+        } else if !deckCanWrite && !deck.trackId.isEmpty
+            && (deckGridEditSeq != deckGridSavedSeq || deckCuesEditSeq != deckCuesSavedSeq)
+        {
             deckSaveStatus = .pendingRekordbox
         }
         assign(\.copyReplace, s.copyReplace)
@@ -688,7 +693,9 @@ final class SessionModel {
             return activePlaylistID != nil ? [SavedSort(column: "position", order: .forward)] : []
         }
         set {
-            if newValue.isEmpty || (activePlaylistID != nil && newValue == [SavedSort(column: "position", order: .forward)]) {
+            if newValue.isEmpty
+                || (activePlaylistID != nil && newValue == [SavedSort(column: "position", order: .forward)])
+            {
                 savedSorts.removeValue(forKey: sortScopeKey)
             } else {
                 savedSorts[sortScopeKey] = newValue
@@ -712,7 +719,8 @@ final class SessionModel {
     }
 
     var busy: Bool {
-        shop.busy || analyze.busy || coverStatus.busy || !downloads.isEmpty || entries.contains(where: \.inFlight) || discovery.state?.cart_busy == true
+        shop.busy || analyze.busy || coverStatus.busy || !downloads.isEmpty || entries.contains(where: \.inFlight)
+            || discovery.state?.cart_busy == true
     }
 
     // MARK: PhaseIt & Beat Grid Deck
@@ -906,7 +914,8 @@ final class SessionModel {
             let pos = audioDeck.interpolatedPlayheadSec()
             deckPositions[tid] = (playhead: pos, cue: audioDeck.cueSec)
         }
-        let hasHistory = !deckUndoStack.isEmpty || !deckRedoStack.isEmpty
+        let hasHistory =
+            !deckUndoStack.isEmpty || !deckRedoStack.isEmpty
             || deckGridEditSeq > 0 || deckCuesEditSeq > 0 || deckHasPhaseItResult
         let pending = deckGridEditSeq != deckGridSavedSeq || deckCuesEditSeq != deckCuesSavedSeq
         if hasHistory {
@@ -937,8 +946,8 @@ final class SessionModel {
 
     private func restoreDeckPositionIfReady(for snap: DeckSnapshot) {
         guard deckPositionRestoredGeneration != snap.generation,
-              !snap.audioPath.isEmpty,
-              audioDeck.loadedPath == snap.audioPath
+            !snap.audioPath.isEmpty,
+            audioDeck.loadedPath == snap.audioPath
         else { return }
         deckPositionRestoredGeneration = snap.generation
         if let saved = deckPositions[snap.trackId] {
@@ -949,10 +958,10 @@ final class SessionModel {
 
     private func maybeResumeDeckPlayback(for snap: DeckSnapshot) {
         guard deckAutoPlayOnLoad,
-              deckShown,
-              snap.trackId == deckRequestedTrackId,
-              !snap.audioPath.isEmpty,
-              audioDeck.loadedPath == snap.audioPath
+            deckShown,
+            snap.trackId == deckRequestedTrackId,
+            !snap.audioPath.isEmpty,
+            audioDeck.loadedPath == snap.audioPath
         else { return }
         deckAutoPlayOnLoad = false
         audioDeck.play()
@@ -1015,11 +1024,11 @@ final class SessionModel {
         let targetTrackId = deck.trackId
         let encoder = JSONEncoder()
         guard let beatsData = try? encoder.encode(deckWorkingBeats),
-              let beatsJson = String(data: beatsData, encoding: .utf8),
-              let anchorsData = try? encoder.encode(deckWorkingAnchors),
-              let anchorsJson = String(data: anchorsData, encoding: .utf8),
-              let opData = try? JSONSerialization.data(withJSONObject: op),
-              let opJson = String(data: opData, encoding: .utf8)
+            let beatsJson = String(data: beatsData, encoding: .utf8),
+            let anchorsData = try? encoder.encode(deckWorkingAnchors),
+            let anchorsJson = String(data: anchorsData, encoding: .utf8),
+            let opData = try? JSONSerialization.data(withJSONObject: op),
+            let opJson = String(data: opData, encoding: .utf8)
         else { return }
 
         struct EditOut: Decodable {
@@ -1030,9 +1039,9 @@ final class SessionModel {
         Task {
             let result = await core.run { $0.deck_apply_edit(beatsJson, anchorsJson, opJson).toString() }
             guard deck.trackId == targetTrackId,
-                  !result.isEmpty,
-                  let data = result.data(using: .utf8),
-                  let parsed = try? JSONDecoder().decode(EditOut.self, from: data)
+                !result.isEmpty,
+                let data = result.data(using: .utf8),
+                let parsed = try? JSONDecoder().decode(EditOut.self, from: data)
             else { return }
             pushDeckUndo()
             deckWorkingBeats = parsed.beats
@@ -1118,7 +1127,7 @@ final class SessionModel {
     func deleteMemoryCueNearPlayhead() {
         let curMs = Int64((audioDeck.interpolatedPlayheadSec() * 1000.0).rounded())
         guard let nearest = memoryCues.min(by: { abs($0.inMsec - curMs) < abs($1.inMsec - curMs) }),
-              abs(nearest.inMsec - curMs) <= 250
+            abs(nearest.inMsec - curMs) <= 250
         else { return }
         deleteCue(nearest)
     }
@@ -1156,7 +1165,7 @@ final class SessionModel {
         let targetSec: Double
         if beats.count < 2 {
             let trackBpm = track(deck.trackId)?.bpm.map { Double($0) / 100.0 }
-            let bpm = (trackBpm != nil && trackBpm! >= 30.0 && trackBpm! <= 300.0) ? trackBpm! : 120.0
+            let bpm = trackBpm.flatMap { (30.0...300.0).contains($0) ? $0 : nil } ?? 120.0
             targetSec = max(0, min(maxSec, curSec + Double(delta) * (60.0 / bpm)))
         } else {
             let n = beats.count
@@ -1357,8 +1366,8 @@ final class SessionModel {
 
             var failed = false
             if let beats = payload.beats,
-               let data = try? JSONEncoder().encode(beats),
-               let beatsJson = String(data: data, encoding: .utf8)
+                let data = try? JSONEncoder().encode(beats),
+                let beatsJson = String(data: data, encoding: .utf8)
             {
                 let ok = await core.run { $0.deck_save_grid(trackId, beatsJson, -1) }
                 if ok {
@@ -1368,9 +1377,9 @@ final class SessionModel {
                 }
             }
             if !failed,
-               let cues = payload.cues,
-               let data = try? JSONEncoder().encode(cues),
-               let cuesJson = String(data: data, encoding: .utf8)
+                let cues = payload.cues,
+                let data = try? JSONEncoder().encode(cues),
+                let cuesJson = String(data: data, encoding: .utf8)
             {
                 let ok = await core.run { $0.deck_save_cues(trackId, cuesJson) }
                 if ok {
@@ -1438,7 +1447,7 @@ final class SessionModel {
 
     func applyCoverSelections(_ selections: [CoverSelectionInput]) {
         guard let data = try? JSONEncoder().encode(selections),
-              let json = String(data: data, encoding: .utf8)
+            let json = String(data: data, encoding: .utf8)
         else { return }
         coverReviewPresented = false
         guard let core else { return }
@@ -1505,7 +1514,8 @@ final class SessionModel {
     private static func adoptPreferences(from old: String, into defaults: UserDefaults) {
         let keys = ["autoAdvance", "replaceCues", "lockAfterCopy"]
         guard keys.allSatisfy({ defaults.object(forKey: $0) == nil }),
-              let previous = UserDefaults(suiteName: old) else { return }
+            let previous = UserDefaults(suiteName: old)
+        else { return }
         for key in keys {
             if let value = previous.object(forKey: key) { defaults.set(value, forKey: key) }
         }
@@ -1622,8 +1632,9 @@ final class SessionModel {
     func importLocalFiles(_ urls: [URL], into playlistID: String? = nil) {
         let paths = urls.filter(\.isFileURL).map(\.path)
         guard !paths.isEmpty,
-              let data = try? JSONEncoder().encode(paths),
-              let json = String(data: data, encoding: .utf8) else { return }
+            let data = try? JSONEncoder().encode(paths),
+            let json = String(data: data, encoding: .utf8)
+        else { return }
         let targetPlaylist = playlistID ?? editablePlaylist?.id ?? ""
         ask(.importRows)
         send { $0.import_local_files(json, targetPlaylist) }
@@ -1722,7 +1733,8 @@ final class SessionModel {
             settingError = refused.isEmpty ? nil : (key, refused)
             if refused.isEmpty
                 && (key.hasPrefix("soulseek.") || key.hasPrefix("bandcamp.") || key.hasPrefix("soundcloud."))
-                && discovery.state?.configured == true {
+                && discovery.state?.configured == true
+            {
                 discovery.send("refresh_all_offers", [:])
             }
             kick()
@@ -1811,7 +1823,8 @@ final class SessionModel {
         guard canReorder, let playlist = editablePlaylist?.id else { return }
         let order = visibleTracks.map(\.id)
         guard let first = order.firstIndex(where: selection.contains),
-              let last = order.lastIndex(where: selection.contains) else { return }
+            let last = order.lastIndex(where: selection.contains)
+        else { return }
         let rest = order.filter { !selection.contains($0) }
         let before: Track.ID?
         switch direction {

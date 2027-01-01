@@ -108,9 +108,9 @@ pub(crate) fn propose_with_sc_auth(req: &Request, sc_cookies: bool) -> (Pick, &'
     let Some(c) = options.first() else {
         return (Pick::default(), "review");
     };
-    let state = if req.sc_free_download() && c.source == "SC Free DL" {
-        "pick"
-    } else if req.artist_link().is_some() && (c.url.is_some() || c.source == "Direct audio") {
+    let state = if (req.sc_free_download() && c.source == "SC Free DL")
+        || (req.artist_link().is_some() && (c.url.is_some() || c.source == "Direct audio"))
+    {
         "pick"
     } else if let Some(hit) = req.offer.as_ref().and_then(|o| o.hits.first())
         && (hit.backend == "bandcamp"
@@ -407,11 +407,9 @@ pub fn entries_with_review(db: &Inbox) -> Result<(Vec<Entry>, usize)> {
                     }
                 }
             }
-            Some((_, _, state, _)) if state == "skip" => (
-                propose(&req).0,
-                state,
-                "Manual only".into(),
-            ),
+            Some((_, _, state, _)) if state == "skip" => {
+                (propose(&req).0, state, "Manual only".into())
+            }
             Some(_) => (
                 propose(&req).0,
                 "review".into(),
@@ -485,7 +483,7 @@ pub fn finish(db: &Inbox, id: i64, state: &str, note: &str) -> Result<()> {
 }
 
 pub fn release_covered(db: &Inbox, owner_id: i64, note: &str) -> Result<usize> {
-    Ok(crate::inbox::retry_busy(|| {
+    crate::inbox::retry_busy(|| {
         db.0.execute(
             "UPDATE batch
              SET state='review',
@@ -496,13 +494,12 @@ pub fn release_covered(db: &Inbox, owner_id: i64, note: &str) -> Result<usize> {
                AND CAST(json_extract(pick, '$.covered_by') AS INTEGER)=?1",
             params![owner_id, note],
         )
-    })?)
+    })
 }
 
 fn owner_active_album(db: &Inbox, owner_id: i64) -> Result<bool> {
-    let row: Option<(String, String)> = db
-        .0
-        .query_row(
+    let row: Option<(String, String)> =
+        db.0.query_row(
             "SELECT state, pick FROM batch WHERE id=?1",
             [owner_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -522,7 +519,10 @@ fn owner_active_album(db: &Inbox, owner_id: i64) -> Result<bool> {
 }
 
 fn is_various_artist(norm_artist: &str) -> bool {
-    matches!(norm_artist, "variousartists" | "various" | "va" | "compilation")
+    matches!(
+        norm_artist,
+        "variousartists" | "various" | "va" | "compilation"
+    )
 }
 
 fn artist_matches_request(candidate: &str, req: &Request) -> bool {
@@ -626,11 +626,7 @@ fn strip_album_track_prefix(stem: &str) -> &str {
     s
 }
 
-fn track_title_matches_request(
-    album_artist: &str,
-    track_title: &str,
-    req: &Request,
-) -> bool {
+fn track_title_matches_request(album_artist: &str, track_title: &str, req: &Request) -> bool {
     let req_title = queue::title(&req.title());
     let req_credited = req
         .credited_track()
@@ -708,9 +704,8 @@ pub fn album_covers(owner: &Entry, other: &Entry, prices: &Prices) -> bool {
                 && offer.hits.iter().any(|h| {
                     h.backend == "bandcamp"
                         && !h.mismatch(other_seconds)
-                        && bandcamp::canonical(&h.url).is_some_and(|u| {
-                            u == album_url || track_set.contains(u.as_str())
-                        })
+                        && bandcamp::canonical(&h.url)
+                            .is_some_and(|u| u == album_url || track_set.contains(u.as_str()))
                 })
             {
                 return true;
@@ -765,13 +760,12 @@ pub fn album_covers(owner: &Entry, other: &Entry, prices: &Prices) -> bool {
             .as_ref()
             .map(|m| m.artist.as_str())
             .unwrap_or_default();
-        let fallback_artist = if !folder_artist.is_empty()
-            && !is_various_artist(&queue::norm(folder_artist))
-        {
-            folder_artist
-        } else {
-            owner_artist
-        };
+        let fallback_artist =
+            if !folder_artist.is_empty() && !is_various_artist(&queue::norm(folder_artist)) {
+                folder_artist
+            } else {
+                owner_artist
+            };
 
         if other_count > 0 {
             let other_title = queue::norm(&other.req.title());
@@ -865,11 +859,7 @@ fn album_display_name(owner: &Entry, prices: &Prices) -> String {
 /// Mark all other Wanted tracks/albums in `batch` covered by any newly approved
 /// album in `owners` as `state = "covered"` so they neither ask for approval
 /// again nor cause double-approval conflicts while the album downloads.
-pub fn cover_album_siblings(
-    db: &Inbox,
-    owners: &[Entry],
-    prices: &Prices,
-) -> Result<usize> {
+pub fn cover_album_siblings(db: &Inbox, owners: &[Entry], prices: &Prices) -> Result<usize> {
     let album_owners: Vec<&Entry> = owners.iter().filter(|e| e.pick.is_album()).collect();
     if album_owners.is_empty() {
         return Ok(0);
@@ -1303,6 +1293,31 @@ pub fn lookup(url: &str, req: &Request) -> Result<Release> {
         }
     }
     Ok(info)
+}
+
+#[cfg(test)]
+pub(crate) fn switch_release(e: &mut Entry, db: &Inbox, prices: &Prices) -> Result<()> {
+    if let Some(track) = e.pick.track.clone() {
+        return e.change(db, Pick::new(track));
+    }
+    let link = e
+        .pick
+        .bc()
+        .filter(|v| v.contains("/track/"))
+        .context("Select a Bandcamp track first")?;
+    let url = prices
+        .get(&link)
+        .context("Looking up the release · try again shortly")?
+        .album
+        .as_ref()
+        .context("No containing release found · check in browser")?;
+    let mut p = Pick::new(Choice::page(
+        "BC album",
+        &format!("Containing album for {}", e.req.label()),
+        url,
+    ));
+    p.track = e.pick.choice.clone();
+    e.change(db, p)
 }
 
 #[cfg(test)]
@@ -1912,7 +1927,10 @@ mod tests {
         let rows = entries(&db)?;
         let mut t1 = rows
             .iter()
-            .find(|e| e.req.item.url.ends_with("/flatline") && e.req.meta.as_ref().unwrap().artist == "Frost Children")
+            .find(|e| {
+                e.req.item.url.ends_with("/flatline")
+                    && e.req.meta.as_ref().unwrap().artist == "Frost Children"
+            })
             .unwrap()
             .clone();
         let t2 = rows
@@ -2023,7 +2041,11 @@ mod tests {
             "covered"
         );
         assert_eq!(
-            re_covered.iter().find(|e| e.id() == alb.id()).unwrap().state,
+            re_covered
+                .iter()
+                .find(|e| e.id() == alb.id())
+                .unwrap()
+                .state,
             "covered"
         );
         Ok(())
@@ -2072,9 +2094,18 @@ mod tests {
                 "https://label.bandcamp.com/track/track-three".into(),
             ],
             singles: vec![
-                ("Track One".into(), "https://label.bandcamp.com/track/track-one".into()),
-                ("Track Two".into(), "https://label.bandcamp.com/track/track-two".into()),
-                ("Track Three".into(), "https://label.bandcamp.com/track/track-three".into()),
+                (
+                    "Track One".into(),
+                    "https://label.bandcamp.com/track/track-one".into(),
+                ),
+                (
+                    "Track Two".into(),
+                    "https://label.bandcamp.com/track/track-two".into(),
+                ),
+                (
+                    "Track Three".into(),
+                    "https://label.bandcamp.com/track/track-three".into(),
+                ),
             ],
             currency: "USD".into(),
             cents: Some(700),
@@ -2123,42 +2154,38 @@ mod tests {
         let covered_count = plan.approve(&db, false)?;
         assert_eq!(covered_count, 2);
         let after = entries(&db)?;
-        assert_eq!(after.iter().find(|e| e.id() == t1.id()).unwrap().state, "browser");
-        assert_eq!(after.iter().find(|e| e.id() == t2.id()).unwrap().state, "covered");
-        assert_eq!(after.iter().find(|e| e.id() == alb.id()).unwrap().state, "covered");
-        assert_eq!(after.iter().find(|e| e.id() == t3.id()).unwrap().state, "skip");
+        assert_eq!(
+            after.iter().find(|e| e.id() == t1.id()).unwrap().state,
+            "browser"
+        );
+        assert_eq!(
+            after.iter().find(|e| e.id() == t2.id()).unwrap().state,
+            "covered"
+        );
+        assert_eq!(
+            after.iter().find(|e| e.id() == alb.id()).unwrap().state,
+            "covered"
+        );
+        assert_eq!(
+            after.iter().find(|e| e.id() == t3.id()).unwrap().state,
+            "skip"
+        );
 
         // Resetting Bandcamp approvals releases the covered items.
         assert_eq!(reset_bandcamp(&db, false, None)?, 1);
         let reset = entries(&db)?;
-        assert_eq!(reset.iter().find(|e| e.id() == t2.id()).unwrap().state, "review");
-        assert_eq!(reset.iter().find(|e| e.id() == alb.id()).unwrap().state, "review");
-        assert_eq!(reset.iter().find(|e| e.id() == t3.id()).unwrap().state, "skip");
+        assert_eq!(
+            reset.iter().find(|e| e.id() == t2.id()).unwrap().state,
+            "review"
+        );
+        assert_eq!(
+            reset.iter().find(|e| e.id() == alb.id()).unwrap().state,
+            "review"
+        );
+        assert_eq!(
+            reset.iter().find(|e| e.id() == t3.id()).unwrap().state,
+            "skip"
+        );
         Ok(())
     }
-}
-
-#[cfg(test)]
-pub(crate) fn switch_release(e: &mut Entry, db: &Inbox, prices: &Prices) -> Result<()> {
-    if let Some(track) = e.pick.track.clone() {
-        return e.change(db, Pick::new(track));
-    }
-    let link = e
-        .pick
-        .bc()
-        .filter(|v| v.contains("/track/"))
-        .context("Select a Bandcamp track first")?;
-    let url = prices
-        .get(&link)
-        .context("Looking up the release · try again shortly")?
-        .album
-        .as_ref()
-        .context("No containing release found · check in browser")?;
-    let mut p = Pick::new(Choice::page(
-        "BC album",
-        &format!("Containing album for {}", e.req.label()),
-        url,
-    ));
-    p.track = e.pick.choice.clone();
-    e.change(db, p)
 }

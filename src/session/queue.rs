@@ -349,9 +349,8 @@ impl Session {
             .collect();
 
         if needing.is_empty() {
-            self.status.info(
-                "All queued downloads already have rekordbox rows — run Check Downloads.",
-            );
+            self.status
+                .info("All queued downloads already have rekordbox rows — run Check Downloads.");
             return;
         }
 
@@ -549,7 +548,8 @@ impl Session {
 
     /// Gates 2 and 3 are behind us: write the rows.
     pub fn apply_import_batch(&mut self) -> bool {
-        let Some(Batch::ImportRows(batch)) = self.confirmations.take(ConfirmKind::ImportRows) else {
+        let Some(Batch::ImportRows(batch)) = self.confirmations.take(ConfirmKind::ImportRows)
+        else {
             return false;
         };
 
@@ -586,8 +586,7 @@ impl Session {
                 Err(e) => {
                     failed.push(e.to_string());
                     if let Some(eid) = entry_id {
-                        self.queue
-                            .set_work(eid, EntryWork::Failed(e.to_string()));
+                        self.queue.set_work(eid, EntryWork::Failed(e.to_string()));
                     }
                 }
             }
@@ -595,8 +594,9 @@ impl Session {
 
         if is_standalone {
             if let Err(e) = self.reload_rows() {
-                self.status
-                    .warn(format!("Imported {done} track(s), but library reload failed: {e:#}"));
+                self.status.warn(format!(
+                    "Imported {done} track(s), but library reload failed: {e:#}"
+                ));
                 return true;
             }
             let added_to_playlist = if let Some(pid) = batch.playlist_id.as_deref()
@@ -664,11 +664,7 @@ impl Session {
 
     /// Scan `search_dirs` for missing tracks (either the given `track_ids`, or
     /// all missing local tracks in the library when `track_ids` is empty).
-    pub fn auto_relocate(
-        &mut self,
-        track_ids: Vec<String>,
-        search_dirs: Vec<std::path::PathBuf>,
-    ) {
+    pub fn auto_relocate(&mut self, track_ids: Vec<String>, search_dirs: Vec<std::path::PathBuf>) {
         if search_dirs.is_empty() {
             self.status.warn("Choose at least one folder to search.");
             return;
@@ -719,7 +715,8 @@ impl Session {
                 self.status
                     .info("Selected track(s) are already present on disk.");
             } else {
-                self.status.info("No missing local tracks found in library.");
+                self.status
+                    .info("No missing local tracks found in library.");
             }
             return;
         }
@@ -888,17 +885,13 @@ impl Session {
                 continue;
             };
             let Ok(src) = crate::analysis::load_track(&self.db, &entry.src_content_id) else {
-                self.queue.set_work(
-                    entry.id,
-                    EntryWork::Failed("source track not found".into()),
-                );
+                self.queue
+                    .set_work(entry.id, EntryWork::Failed("source track not found".into()));
                 continue;
             };
             if src.uuid != entry.src_uuid {
-                self.queue.set_work(
-                    entry.id,
-                    EntryWork::Failed("source track changed".into()),
-                );
+                self.queue
+                    .set_work(entry.id, EntryWork::Failed("source track changed".into()));
                 continue;
             }
             // A row this tool just inserted has a NULL BPM, so only duration
@@ -1091,8 +1084,7 @@ impl Session {
             }
         }
         self.reload_queue();
-        self.status
-            .info(format!("Re-queued #{}.", entry.id));
+        self.status.info(format!("Re-queued #{}.", entry.id));
     }
 
     /// Drop one entry. Deliberately one at a time: `remove` is a hard delete
@@ -1144,7 +1136,8 @@ impl Session {
         };
         if src.uuid != entry.src_uuid {
             self.status.err("Source track changed.");
-            self.status.act(NoticeAction::ForgetEntry { entry_id: entry.id });
+            self.status
+                .act(NoticeAction::ForgetEntry { entry_id: entry.id });
             return;
         }
         let opts = CopyOpts {
@@ -1166,7 +1159,8 @@ impl Session {
 
     /// Write the forced plan.
     pub fn apply_force_batch(&mut self) -> bool {
-        let Some(Batch::ForceApply(batch)) = self.confirmations.take(ConfirmKind::ForceApply) else {
+        let Some(Batch::ForceApply(batch)) = self.confirmations.take(ConfirmKind::ForceApply)
+        else {
             return false;
         };
         // The row the plan was built against may have been replaced since the
@@ -1179,8 +1173,7 @@ impl Session {
                 .flatten()
         });
         if still.as_deref() != Some(batch.dst_content_id.as_str()) {
-            self.status
-                .err("Rekordbox row changed; rebuild plan.");
+            self.status.err("Rekordbox row changed; rebuild plan.");
             self.status.act(NoticeAction::ForceEntry {
                 entry_id: batch.entry_id,
             });
@@ -1207,10 +1200,8 @@ impl Session {
                 }
                 self.queue.clear_work(batch.entry_id);
                 self.reload_queue();
-                self.status.warn(format!(
-                    "Applied #{} (unverified).",
-                    batch.entry_id
-                ));
+                self.status
+                    .warn(format!("Applied #{} (unverified).", batch.entry_id));
             }
             Err(e) => {
                 self.unresolved_errors = true;

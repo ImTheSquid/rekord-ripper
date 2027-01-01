@@ -138,7 +138,12 @@ pub fn tree(db: &MasterDb) -> Result<Vec<PlaylistNode>> {
     // Depth-first from the top, so a frontend can indent as it goes. A node
     // whose parent is missing, or part of a cycle, is never reached.
     let mut out = Vec::with_capacity(nodes.len());
-    fn walk<'a>(nodes: &'a [PlaylistNode], parent: Option<&str>, depth: usize, out: &mut Vec<&'a PlaylistNode>) {
+    fn walk<'a>(
+        nodes: &'a [PlaylistNode],
+        parent: Option<&str>,
+        depth: usize,
+        out: &mut Vec<&'a PlaylistNode>,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -159,7 +164,12 @@ pub fn members(db: &MasterDb, id: &str) -> Result<Vec<String>> {
     let mut i = 0;
     while i < lists.len() {
         let parent = lists[i].clone();
-        lists.extend(nodes.iter().filter(|n| n.parent.as_deref() == Some(parent.as_str())).map(|n| n.id.clone()));
+        lists.extend(
+            nodes
+                .iter()
+                .filter(|n| n.parent.as_deref() == Some(parent.as_str()))
+                .map(|n| n.id.clone()),
+        );
         i += 1;
     }
 
@@ -211,7 +221,11 @@ pub fn resolve(db: &MasterDb, spec: &str) -> Result<PlaylistNode> {
                     } else {
                         ""
                     };
-                    format!("  {}  {}{kind}", n.id, names.get(&n.id).map_or("", String::as_str))
+                    format!(
+                        "  {}  {}{kind}",
+                        n.id,
+                        names.get(&n.id).map_or("", String::as_str)
+                    )
                 })
                 .collect();
             anyhow::bail!(
@@ -258,7 +272,11 @@ mod tests {
     #[test]
     fn the_tree_puts_parents_first_in_rekordbox_order() {
         let ids: Vec<String> = tree(&db()).unwrap().into_iter().map(|n| n.id).collect();
-        assert_eq!(ids, ["t", "f", "a", "b", "s"], "deleted and orphaned nodes are left out");
+        assert_eq!(
+            ids,
+            ["t", "f", "a", "b", "s"],
+            "deleted and orphaned nodes are left out"
+        );
     }
 
     #[test]
@@ -276,7 +294,11 @@ mod tests {
     #[test]
     fn a_playlist_lists_its_tracks_in_order() {
         assert_eq!(members(&db(), "a").unwrap(), ["t1", "t2"]);
-        assert_eq!(members(&db(), "b").unwrap(), ["t1", "t3"], "deleted entries are skipped");
+        assert_eq!(
+            members(&db(), "b").unwrap(),
+            ["t1", "t3"],
+            "deleted entries are skipped"
+        );
     }
 
     #[test]
@@ -285,7 +307,10 @@ mod tests {
         assert_eq!(resolve(&db, "a").unwrap().id, "a");
         assert_eq!(resolve(&db, "gigs/warmup").unwrap().id, "a");
         assert_eq!(resolve(&db, "PEAK").unwrap().id, "b");
-        assert!(resolve(&db, "Gone").is_err(), "deleted playlists are not found");
+        assert!(
+            resolve(&db, "Gone").is_err(),
+            "deleted playlists are not found"
+        );
         assert!(resolve(&db, "nothing").is_err());
     }
 
@@ -293,11 +318,21 @@ mod tests {
     fn resolve_lists_every_candidate_when_a_name_is_shared() {
         let db = db();
         db.conn
-            .execute("INSERT INTO djmdPlaylist VALUES ('w', 5, 'Warmup', 0, 'root', '', 0)", [])
+            .execute(
+                "INSERT INTO djmdPlaylist VALUES ('w', 5, 'Warmup', 0, 'root', '', 0)",
+                [],
+            )
             .unwrap();
         let err = resolve(&db, "warmup").unwrap_err().to_string();
-        assert!(err.contains("Gigs/Warmup") && err.contains("  w  Warmup"), "{err}");
-        assert_eq!(resolve(&db, "gigs/warmup").unwrap().id, "a", "a full path still resolves");
+        assert!(
+            err.contains("Gigs/Warmup") && err.contains("  w  Warmup"),
+            "{err}"
+        );
+        assert_eq!(
+            resolve(&db, "gigs/warmup").unwrap().id,
+            "a",
+            "a full path still resolves"
+        );
     }
 
     #[test]

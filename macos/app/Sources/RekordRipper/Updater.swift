@@ -12,7 +12,8 @@ final class UpdaterController {
     var automaticallyChecksForUpdates: Bool {
         didSet {
             guard let updater = controller?.updater,
-                  updater.automaticallyChecksForUpdates != automaticallyChecksForUpdates else { return }
+                updater.automaticallyChecksForUpdates != automaticallyChecksForUpdates
+            else { return }
             updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
         }
     }
@@ -24,7 +25,8 @@ final class UpdaterController {
     }
 
     init() {
-        let isBundledApp = Bundle.main.bundleURL.pathExtension == "app"
+        let isBundledApp =
+            Bundle.main.bundleURL.pathExtension == "app"
             && Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
         guard isBundledApp else {
             self.controller = nil

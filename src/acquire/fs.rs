@@ -13,8 +13,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::error::{BackendError, Result};
-pub use crate::platform::{sanitize_dir_name, sanitize_file_name};
 use crate::platform::{escape_windows_reserved, sanitize_component};
+pub use crate::platform::{sanitize_dir_name, sanitize_file_name};
 
 /// `Artist - Title.ext`, sanitised, with a length cap that leaves room for the
 /// de-duplication suffix.
@@ -251,12 +251,12 @@ mod tests {
             sanitize_dir_name("Zoey808 - WHOISZOEY?").as_deref(),
             Some("Zoey808 - WHOISZOEY_")
         );
-        assert_eq!(
-            sanitize_dir_name("Album. .").as_deref(),
-            Some("Album")
-        );
+        assert_eq!(sanitize_dir_name("Album. .").as_deref(), Some("Album"));
         assert_eq!(sanitize_dir_name("CON").as_deref(), Some("CON_"));
-        assert_eq!(sanitize_dir_name("nul.extra").as_deref(), Some("nul_.extra"));
+        assert_eq!(
+            sanitize_dir_name("nul.extra").as_deref(),
+            Some("nul_.extra")
+        );
         assert_eq!(sanitize_dir_name("..."), None);
 
         assert_eq!(
@@ -271,10 +271,7 @@ mod tests {
             sanitize_file_name("01 - Wait....flac").as_deref(),
             Some("01 - Wait....flac")
         );
-        assert_eq!(
-            sanitize_file_name("CON.flac").as_deref(),
-            Some("CON_.flac")
-        );
+        assert_eq!(sanitize_file_name("CON.flac").as_deref(), Some("CON_.flac"));
         assert_eq!(
             sanitize_file_name("CON.extra.flac").as_deref(),
             Some("CON_.extra.flac")

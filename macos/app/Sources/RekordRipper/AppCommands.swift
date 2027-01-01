@@ -99,14 +99,20 @@ struct AppCommands: Commands {
             }
             .disabled(!model.canReorder)
             Divider()
-            Toggle("Replace Existing Cues", isOn: Binding(
-                get: { model.copyReplace }, set: { model.setCopyOptions(replace: $0, lock: model.copyLock) }))
-            Toggle("Lock After Copying", isOn: Binding(
-                get: { model.copyLock }, set: { model.setCopyOptions(replace: model.copyReplace, lock: $0) }))
+            Toggle(
+                "Replace Existing Cues",
+                isOn: Binding(
+                    get: { model.copyReplace }, set: { model.setCopyOptions(replace: $0, lock: model.copyLock) }))
+            Toggle(
+                "Lock After Copying",
+                isOn: Binding(
+                    get: { model.copyLock }, set: { model.setCopyOptions(replace: model.copyReplace, lock: $0) }))
             Divider()
-            Toggle("Allow Writes While Rekordbox Is Running", isOn: Binding(
-                get: { model.bypassRekordboxCheck },
-                set: { $0 ? confirmBypassRekordboxCheck(model) : model.setBypassRekordboxCheck(false) }))
+            Toggle(
+                "Allow Writes While Rekordbox Is Running",
+                isOn: Binding(
+                    get: { model.bypassRekordboxCheck },
+                    set: { $0 ? confirmBypassRekordboxCheck(model) : model.setBypassRekordboxCheck(false) }))
         }
 
         CommandGroup(replacing: .help) {
@@ -120,18 +126,18 @@ struct AppCommands: Commands {
         let alert = NSAlert()
         alert.messageText = "Search Syntax"
         alert.informativeText = """
-        burial untrue            both words
-        "burial untrue"          exact phrase
-        burial -remix            exclude term
-        burial OR zomby          either term
-        p:"jack night"           playlist or folder
-        is:stream  is:missing    source or file status
-        is:lossless  type:flac   format
-        has:cues  is:locked      cues or lock status
-        bpm:120-130  len:>6m     BPM or duration
+            burial untrue            both words
+            "burial untrue"          exact phrase
+            burial -remix            exclude term
+            burial OR zomby          either term
+            p:"jack night"           playlist or folder
+            is:stream  is:missing    source or file status
+            is:lossless  type:flac   format
+            has:cues  is:locked      cues or lock status
+            bpm:120-130  len:>6m     BPM or duration
 
-        Terms match substrings. Numbers alone match a track ID.
-        """
+            Terms match substrings. Numbers alone match a track ID.
+            """
         alert.runModal()
     }
 }
@@ -172,7 +178,8 @@ func promptRelocateTrack(_ model: SessionModel, track: Track) {
 @MainActor
 func promptAutoRelocate(_ model: SessionModel, ids: [Track.ID]) {
     let panel = NSOpenPanel()
-    panel.title = ids.isEmpty
+    panel.title =
+        ids.isEmpty
         ? "Choose Folder to Auto Relocate Missing Files"
         : "Choose Folder to Auto Relocate \(ids.count) Track(s)"
     panel.canChooseFiles = false
@@ -262,7 +269,8 @@ func confirmDeleteTracks(_ model: SessionModel, _ ids: Set<Track.ID>) {
     let tracks = model.visibleTracks.filter { ids.contains($0.id) }
     guard let first = tracks.first else { return }
     let alert = NSAlert()
-    alert.messageText = tracks.count == 1
+    alert.messageText =
+        tracks.count == 1
         ? "Delete “\(first.displayTitle)” from the library?"
         : "Delete \(tracks.count) tracks from the library?"
     alert.informativeText = "Removes selected tracks from rekordbox and its playlists. Shared audio files are kept."

@@ -64,7 +64,10 @@ fn main() -> anyhow::Result<()> {
         }
         ticks += 1;
 
-        if matches!(app.session.shop, ShopState::Results { .. } | ShopState::Failed(_)) {
+        if matches!(
+            app.session.shop,
+            ShopState::Results { .. } | ShopState::Failed(_)
+        ) {
             break;
         }
         if began.elapsed() > Duration::from_secs(90) {
@@ -108,7 +111,10 @@ fn main() -> anyhow::Result<()> {
                 term.draw(|f| render::draw(f, &mut app))?;
                 app.pump_worker();
                 worst = worst.max(t0.elapsed());
-                if matches!(app.session.fetch, FetchState::Done { .. } | FetchState::Failed(_)) {
+                if matches!(
+                    app.session.fetch,
+                    FetchState::Done { .. } | FetchState::Failed(_)
+                ) {
                     break;
                 }
                 if t.elapsed() > Duration::from_secs(240) {
@@ -155,8 +161,15 @@ fn main() -> anyhow::Result<()> {
             reopened && app.screen == Screen::Shop,
             "s must come back to the shop screen"
         );
-        assert_eq!(app.session.shop.len(), before, "results must not be discarded");
-        assert!(!app.session.shop_busy(), "reopening must not start a new search");
+        assert_eq!(
+            app.session.shop.len(),
+            before,
+            "results must not be discarded"
+        );
+        assert!(
+            !app.session.shop_busy(),
+            "reopening must not start a new search"
+        );
     }
 
     // The reported dead key: browsing offers must not drag the track cursor with

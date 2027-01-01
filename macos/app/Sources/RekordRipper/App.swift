@@ -108,10 +108,12 @@ struct MainView: View {
                 }
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
             }
-            .searchable(text: Binding(
-                get: { model.scope == .discovery ? model.discovery.query : model.query },
-                set: { if model.scope == .discovery { model.discovery.query = $0 } else { model.query = $0 } }
-            ), placement: .toolbar, prompt: "Search")
+            .searchable(
+                text: Binding(
+                    get: { model.scope == .discovery ? model.discovery.query : model.query },
+                    set: { if model.scope == .discovery { model.discovery.query = $0 } else { model.query = $0 } }
+                ), placement: .toolbar, prompt: "Search"
+            )
             .searchSuggestions {
                 if model.scope != .discovery {
                     ForEach(SearchHint.completing(model.query), id: \.self) { hint in
@@ -128,11 +130,16 @@ struct MainView: View {
                             Button {
                                 promptDefaultFilter(model, code: code, title: title)
                             } label: {
-                                Label("Default Filter", systemImage: model.defaultFilter.isEmpty
-                                      ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                                Label(
+                                    "Default Filter",
+                                    systemImage: model.defaultFilter.isEmpty
+                                        ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+                                )
                             }
-                            .help(model.defaultFilter.isEmpty ? "Set Default Filter"
-                                  : "Default filter: \(model.defaultFilter)")
+                            .help(
+                                model.defaultFilter.isEmpty
+                                    ? "Set Default Filter"
+                                    : "Default filter: \(model.defaultFilter)")
                         }
                     }
                     ToolbarItem {
@@ -214,7 +221,9 @@ struct WindowActions: ToolbarContent {
             ActivityButton()
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { model.inspectorShown.toggle() } label: {
+            Button {
+                model.inspectorShown.toggle()
+            } label: {
                 Label("Inspector", systemImage: "sidebar.trailing")
             }
             .help("Toggle Inspector")
@@ -239,7 +248,8 @@ struct SearchHint: Hashable {
         guard !bare.isEmpty else { return [] }
         let head = String(query.dropLast(word.count))
         let sign = word.hasPrefix("-") ? "-" : ""
-        return terms
+        return
+            terms
             .filter { $0.hasPrefix(bare.lowercased()) && $0 != bare.lowercased() }
             .map { SearchHint(term: sign + $0, query: head + sign + $0 + ($0.hasSuffix(":") ? "" : " ")) }
     }
@@ -277,8 +287,10 @@ struct SidebarView: View {
                         .tag(Scope.collection(c.code))
                 }
                 Label("Discovery", systemImage: "binoculars")
-                    .badge(model.discovery.state?.configured == true
-                           ? Text(model.discovery.wantedCount.formatted()) : nil)
+                    .badge(
+                        model.discovery.state?.configured == true
+                            ? Text(model.discovery.wantedCount.formatted()) : nil
+                    )
                     .tag(Scope.discovery)
             }
             Section {
@@ -288,9 +300,13 @@ struct SidebarView: View {
                 // sidebar adds at the trailing edge on hover.
                 HStack(spacing: 6) {
                     Text("Playlists")
-                    Button { promptNewPlaylist(model, in: nil) } label: { Image(systemName: "plus") }
-                        .buttonStyle(.borderless)
-                        .help("New Playlist")
+                    Button {
+                        promptNewPlaylist(model, in: nil)
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("New Playlist")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -393,7 +409,9 @@ private struct PlaylistRow: View {
             row
                 .dropDestination(for: TrackDrop.self) { items, _ in
                     model.dropOnPlaylist(items, node.id)
-                } isTargeted: { targeted = $0 }
+                } isTargeted: {
+                    targeted = $0
+                }
                 .background(targeted ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 4))
         } else {
             row
@@ -407,9 +425,10 @@ struct RekordboxBanner: View {
     var body: some View {
         HStack {
             Image(systemName: "exclamationmark.triangle.fill")
-            Text(model.bypassRekordboxCheck
-                ? "Rekordbox is running (safety check bypassed). Writes may corrupt master.db."
-                : "Rekordbox is running. Quit it to make changes.")
+            Text(
+                model.bypassRekordboxCheck
+                    ? "Rekordbox is running (safety check bypassed). Writes may corrupt master.db."
+                    : "Rekordbox is running. Quit it to make changes.")
             Spacer()
         }
         .font(.callout)
@@ -461,7 +480,7 @@ private struct WindowMinSize: NSViewRepresentable {
             super.init(frame: .zero)
         }
 
-        required init?(coder: NSCoder) { fatalError() }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
         override var intrinsicContentSize: NSSize {
             NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
@@ -496,24 +515,26 @@ private struct WindowMinSize: NSViewRepresentable {
             guard #available(macOS 26.0, *), let window else { return }
             removeObservers()
             let nc = NotificationCenter.default
-            observers.append(nc.addObserver(
-                forName: NSSplitView.didResizeSubviewsNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.scheduleTitlebarRepair()
-                }
-            })
-            observers.append(nc.addObserver(
-                forName: NSWindow.didBecomeKeyNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.scheduleTitlebarRepair()
-                }
-            })
+            observers.append(
+                nc.addObserver(
+                    forName: NSSplitView.didResizeSubviewsNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.scheduleTitlebarRepair()
+                    }
+                })
+            observers.append(
+                nc.addObserver(
+                    forName: NSWindow.didBecomeKeyNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.scheduleTitlebarRepair()
+                    }
+                })
             scheduleTitlebarRepair()
         }
 
@@ -553,10 +574,10 @@ private struct WindowMinSize: NSViewRepresentable {
 
         private static func repairTitlebarSplitRegistrations(in window: NSWindow) {
             guard let root = window.contentView?.superview,
-                  let tbc = findTitlebarContainer(in: root),
-                  let sc = safeValue(tbc, forKey: "_windowSectionController") as? NSObject,
-                  let controllers = safeValue(sc, forKey: "contentControllers") as? [NSObject],
-                  controllers.count >= 3
+                let tbc = findTitlebarContainer(in: root),
+                let sc = safeValue(tbc, forKey: "_windowSectionController") as? NSObject,
+                let controllers = safeValue(sc, forKey: "contentControllers") as? [NSObject],
+                controllers.count >= 3
             else { return }
 
             let setSplitAdapter = Selector(("setSplitViewItemTrackingAdapter:"))
@@ -566,19 +587,20 @@ private struct WindowMinSize: NSViewRepresentable {
             let updateSection = Selector(("updateSectionStateIfNeeded"))
             let updateState = Selector(("updateStateIfNeeded"))
 
-            let pending = (safeValue(sc, forKey: "_pendingSplitViewItemRegistrationQueue") as? NSSet)?
+            let pending =
+                (safeValue(sc, forKey: "_pendingSplitViewItemRegistrationQueue") as? NSSet)?
                 .allObjects as? [NSView] ?? []
 
             var changed = false
             if !pending.isEmpty {
                 for cc in controllers {
                     guard safeValue(cc, forKey: "splitViewItemTrackingAdapter") == nil,
-                          cc.responds(to: setSplitAdapter),
-                          let leadItem = safeValue(cc, forKey: "leadingItem") as? NSObject,
-                          let trailItem = safeValue(cc, forKey: "trailingItem") as? NSObject,
-                          let lead = safeValue(leadItem, forKey: "_visualPartitionPosition") as? CGFloat,
-                          let trail = safeValue(trailItem, forKey: "_visualPartitionPosition") as? CGFloat,
-                          trail - lead > 1
+                        cc.responds(to: setSplitAdapter),
+                        let leadItem = safeValue(cc, forKey: "leadingItem") as? NSObject,
+                        let trailItem = safeValue(cc, forKey: "trailingItem") as? NSObject,
+                        let lead = safeValue(leadItem, forKey: "_visualPartitionPosition") as? CGFloat,
+                        let trail = safeValue(trailItem, forKey: "_visualPartitionPosition") as? CGFloat,
+                        trail - lead > 1
                     else { continue }
 
                     if let match = pending.first(where: { view in
@@ -601,9 +623,9 @@ private struct WindowMinSize: NSViewRepresentable {
             // extended titlebar background pocket across detail + inspector.
             let detailController = controllers[1]
             if let trailingWidth = safeValue(detailController, forKey: "trailingNeighborInspectorWidth") as? CGFloat,
-               trailingWidth > 0,
-               safeValue(detailController, forKey: "scrollViewTrackingAdapter") != nil,
-               detailController.responds(to: setScrollAdapter)
+                trailingWidth > 0,
+                safeValue(detailController, forKey: "scrollViewTrackingAdapter") != nil,
+                detailController.responds(to: setScrollAdapter)
             {
                 detailController.setValue(nil, forKey: "scrollViewTrackingAdapter")
                 changed = true

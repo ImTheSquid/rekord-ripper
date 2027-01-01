@@ -54,16 +54,18 @@ struct Track: Identifiable, Hashable {
         let art = v.artwork_path().toString()
         artworkPath = art.isEmpty ? nil : art
         origin = Origin(rawValue: v.origin()) ?? .local
-        lossless = switch v.lossless() {
-        case 1: true
-        case 0: false
-        default: nil
-        }
-        present = switch v.present() {
-        case 1: true
-        case 0: false
-        default: nil
-        }
+        lossless =
+            switch v.lossless() {
+            case 1: true
+            case 0: false
+            default: nil
+            }
+        present =
+            switch v.present() {
+            case 1: true
+            case 0: false
+            default: nil
+            }
     }
 
     var displayTitle: String { title.isEmpty ? "(untitled)" : title }
@@ -113,7 +115,7 @@ extension StatusMessage.Level {
 /// The step a notice or queue entry points at.
 enum Step: UInt8 {
     case none, openBuyPage, research, fillBasket, nextBasketBatch, importDownloads, checkDownloads, force,
-         forget, review, allowWrites, undo
+        forget, review, allowWrites, undo
 
     /// A button title, or nil where the app has nothing to offer: it never
     /// searches an empty selection, so an empty basket cannot come up.
@@ -336,15 +338,15 @@ struct CueMark: Equatable {
     static func rekordboxColor(kind: Int64, isLoop: Bool = false) -> Color {
         if isLoop { return Color(red: 1.0, green: 0.58, blue: 0.12) }
         switch kind {
-        case 1: return Color(red: 235 / 255, green: 75 / 255, blue: 113 / 255)  // A #EB4B71
-        case 2: return Color(red: 98 / 255, green: 170 / 255, blue: 215 / 255)  // B #62AAD7
-        case 3: return Color(red: 140 / 255, green: 191 / 255, blue: 82 / 255)  // C #8CBF52
+        case 1: return Color(red: 235 / 255, green: 75 / 255, blue: 113 / 255) // A #EB4B71
+        case 2: return Color(red: 98 / 255, green: 170 / 255, blue: 215 / 255) // B #62AAD7
+        case 3: return Color(red: 140 / 255, green: 191 / 255, blue: 82 / 255) // C #8CBF52
         case 5: return Color(red: 162 / 255, green: 116 / 255, blue: 247 / 255) // D #A274F7
         case 6: return Color(red: 104 / 255, green: 207 / 255, blue: 120 / 255) // E #68CF78
-        case 7: return Color(red: 209 / 255, green: 107 / 255, blue: 50 / 255)  // F #D16B32
-        case 8: return Color(red: 58 / 255, green: 89 / 255, blue: 246 / 255)   // G #3A59F6
-        case 9: return Color(red: 192 / 255, green: 176 / 255, blue: 57 / 255)  // H #C0B039
-        default: return Color(red: 1.0, green: 0.24, blue: 0.20)                // Memory cue red
+        case 7: return Color(red: 209 / 255, green: 107 / 255, blue: 50 / 255) // F #D16B32
+        case 8: return Color(red: 58 / 255, green: 89 / 255, blue: 246 / 255) // G #3A59F6
+        case 9: return Color(red: 192 / 255, green: 176 / 255, blue: 57 / 255) // H #C0B039
+        default: return Color(red: 1.0, green: 0.24, blue: 0.20) // Memory cue red
         }
     }
 
@@ -463,11 +465,12 @@ struct Offer: Identifiable, Hashable {
         ownership = v.ownership().toString()
         url = v.url().toString()
         note = v.note().toString()
-        lossless = switch v.lossless() {
-        case 1: true
-        case 0: false
-        default: nil
-        }
+        lossless =
+            switch v.lossless() {
+            case 1: true
+            case 0: false
+            default: nil
+            }
         requiresPurchase = v.requires_purchase()
         fetchable = v.fetchable()
         fetch = Fetch(rawValue: v.fetch()) ?? .none
@@ -812,18 +815,21 @@ struct DeckSnapshot: Equatable {
         overviewRGB = Array(v.overview_rgb())
         let existingStr = v.existing_beats_json().toString()
         if let data = existingStr.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([DecodedBeat].self, from: data) {
+            let decoded = try? JSONDecoder().decode([DecodedBeat].self, from: data)
+        {
             existingBeats = decoded
         }
         let cuesStr = v.existing_cues_json().toString()
         if let data = cuesStr.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([EditableCue].self, from: data) {
+            let decoded = try? JSONDecoder().decode([EditableCue].self, from: data)
+        {
             existingCues = decoded
         }
         let stagedStr = v.staged_grid_json().toString()
         if !stagedStr.isEmpty,
-           let data = stagedStr.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode(DecodedGridPayload.self, from: data) {
+            let data = stagedStr.data(using: .utf8),
+            let decoded = try? JSONDecoder().decode(DecodedGridPayload.self, from: data)
+        {
             stagedGrid = decoded
         }
         loading = v.loading()

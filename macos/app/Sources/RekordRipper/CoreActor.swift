@@ -139,11 +139,12 @@ actor CoreActor {
             visible = hit
             return hit
         }
-        let v: [Int] = switch scope {
-        case .discovery: []
-        case let .collection(code): core.collection_visible(code, query, defaultFilter).map(Int.init)
-        case let .playlist(id): core.playlist_visible(id, query).map(Int.init)
-        }
+        let v: [Int] =
+            switch scope {
+            case .discovery: []
+            case let .collection(code): core.collection_visible(code, query, defaultFilter).map(Int.init)
+            case let .playlist(id): core.playlist_visible(id, query).map(Int.init)
+            }
         visibleCache[vkey] = v
         visibleKey = vkey
         visible = v
@@ -173,7 +174,8 @@ actor CoreActor {
             s.collections = core.collections().map { collection in
                 let code = collection.code()
                 let filter = req.defaultFilters[String(code)] ?? ""
-                let count = req.query.isEmpty && filter.isEmpty
+                let count =
+                    req.query.isEmpty && filter.isEmpty
                     ? collection.count() : core.collection_visible_count(code, req.query, filter)
                 return CollectionCount(collection, count: count)
             }
@@ -198,7 +200,8 @@ actor CoreActor {
 
         let coverStatusStr = core.cover_status_json().toString()
         if let data = coverStatusStr.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode(CoverStatus.self, from: data) {
+            let decoded = try? JSONDecoder().decode(CoverStatus.self, from: data)
+        {
             s.coverStatus = decoded
         }
         let crevCovers = core.cover_review_revision()
@@ -208,7 +211,8 @@ actor CoreActor {
             if reviewStr.isEmpty {
                 s.coverReview = .some(nil)
             } else if let data = reviewStr.data(using: .utf8),
-                      let decoded = try? JSONDecoder().decode(CoverReviewPayload.self, from: data) {
+                let decoded = try? JSONDecoder().decode(CoverReviewPayload.self, from: data)
+            {
                 s.coverReview = .some(decoded)
             } else {
                 s.coverReview = .some(nil)
@@ -216,21 +220,26 @@ actor CoreActor {
         }
 
         let filter: String
-        if case let .collection(code) = req.scope { filter = req.defaultFilters[String(code)] ?? "" }
-        else { filter = "" }
-        let vkey = VisibleKey(revision: rev, playlists: prev, scope: req.scope,
-                              query: req.query, defaultFilter: filter)
+        if case let .collection(code) = req.scope {
+            filter = req.defaultFilters[String(code)] ?? ""
+        } else {
+            filter = ""
+        }
+        let vkey = VisibleKey(
+            revision: rev, playlists: prev, scope: req.scope,
+            query: req.query, defaultFilter: filter)
         if vkey != visibleKey {
             visibleKey = vkey
             let v: [Int]
             if let hit = visibleCache[vkey] {
                 v = hit
             } else {
-                v = switch req.scope {
-                case .discovery: []
-                case let .collection(code): core.collection_visible(code, req.query, filter).map(Int.init)
-                case let .playlist(id): core.playlist_visible(id, req.query).map(Int.init)
-                }
+                v =
+                    switch req.scope {
+                    case .discovery: []
+                    case let .collection(code): core.collection_visible(code, req.query, filter).map(Int.init)
+                    case let .playlist(id): core.playlist_visible(id, req.query).map(Int.init)
+                    }
                 visibleCache[vkey] = v
             }
             if v != visible || s.tracks != nil {
@@ -306,7 +315,8 @@ actor CoreActor {
             reviews[code] = (lines, plans)
             analyzeReviews = []
         }
-        return Confirmation(kind: kind, title: c.title.toString(), accept: c.accept.toString(), lines: lines,
-                            plans: plans, analyzeReviews: analyzeReviews)
+        return Confirmation(
+            kind: kind, title: c.title.toString(), accept: c.accept.toString(), lines: lines,
+            plans: plans, analyzeReviews: analyzeReviews)
     }
 }

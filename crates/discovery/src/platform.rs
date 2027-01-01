@@ -435,6 +435,12 @@ fn win_file_info(
     }
 }
 
+/// Map anyhow error for convenience in tests or helpers if needed.
+#[allow(dead_code)]
+fn _keep_anyhow() -> Result<()> {
+    Err(anyhow!("unused"))
+}
+
 /// Cross-platform test helper commands (`true`, `sleep`, and failing stderr script).
 #[cfg(test)]
 pub(crate) mod test_cmd {
@@ -488,12 +494,6 @@ pub(crate) mod test_cmd {
             c
         }
     }
-}
-
-/// Map anyhow error for convenience in tests or helpers if needed.
-#[allow(dead_code)]
-fn _keep_anyhow() -> Result<()> {
-    Err(anyhow!("unused"))
 }
 
 #[cfg(all(test, windows))]

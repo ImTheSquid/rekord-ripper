@@ -59,11 +59,9 @@ fn build_single_inspector(
     sender: LocalSender<AppMessage>,
 ) -> View {
     let row = &track.row;
-    let insp = state
-        .inspection
-        .as_ref()
-        .filter(|i| i.track_id == row.id);
-    let in_deck = state.deck_shown && state.deck.loaded_track_id.as_deref() == Some(row.id.as_str());
+    let insp = state.inspection.as_ref().filter(|i| i.track_id == row.id);
+    let in_deck =
+        state.deck_shown && state.deck.loaded_track_id.as_deref() == Some(row.id.as_str());
     let active_marks: Vec<CueMark> = if in_deck {
         state.deck.active_cue_marks()
     } else {
@@ -189,7 +187,8 @@ fn build_single_inspector(
 
     // 3. Cue List Section
     if !active_marks.is_empty() {
-        let mut cue_rows: Vec<View> = vec![section_header(format!("Cues ({})", active_marks.len()))];
+        let mut cue_rows: Vec<View> =
+            vec![section_header(format!("Cues ({})", active_marks.len()))];
         for c in &active_marks {
             let col = cue_color(c.kind);
             let badge = hot_cue_slot_letter(c.kind).unwrap_or("MEM");
@@ -299,7 +298,8 @@ fn build_single_inspector(
                                 .horizontal_alignment(HorizontalAlignment::Stretch)
                                 .grid_column(0)
                                 .on_click(move || {
-                                    let _ = s_deck.send(AppMessage::OpenTrackInDeck(tid_deck.clone()));
+                                    let _ =
+                                        s_deck.send(AppMessage::OpenTrackInDeck(tid_deck.clone()));
                                 }),
                             Button::new()
                                 .content("Analyze…")
@@ -340,11 +340,7 @@ fn build_single_inspector(
                 .children((
                     section_header("Cover Art"),
                     Grid::new()
-                        .columns([
-                            GridLength::Star(1.0),
-                            GridLength::Auto,
-                            GridLength::Auto,
-                        ])
+                        .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
                         .column_spacing(6.0)
                         .children((
                             Button::new()
@@ -361,7 +357,8 @@ fn build_single_inspector(
                                 .is_enabled(has_art)
                                 .grid_column(1)
                                 .on_click(move || {
-                                    let _ = s_copy.send(AppMessage::CopyCoverArtSource(tid.clone()));
+                                    let _ =
+                                        s_copy.send(AppMessage::CopyCoverArtSource(tid.clone()));
                                 }),
                             Button::new()
                                 .content("Paste")
@@ -781,77 +778,82 @@ fn build_multi_inspector(
                 .orientation(Orientation::Vertical)
                 .spacing(12.0)
                 .children((
-            TextBlock::new()
-                .text(format!("{} Tracks Selected", tracks.len()))
-                .font_size(16.0),
-            StackPanel::new()
-                .orientation(Orientation::Vertical)
-                .spacing(6.0)
-                .children((
-                    Button::new()
-                        .content("Find Better Copies")
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .on_click(move || {
-                            let _ = s_shop.send(AppMessage::ShopSelected);
-                        }),
-                    Button::new()
-                        .content("Analyze Beat Grids (PhaseIt Auto)…")
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .on_click(move || {
-                            let _ = s_an_auto.send(AppMessage::AnalyzeSelected(Some(DecodeMode::Auto)));
-                        }),
+                    TextBlock::new()
+                        .text(format!("{} Tracks Selected", tracks.len()))
+                        .font_size(16.0),
                     StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(6.0)
-                        .children((
-                            Button::new().content("Constant").on_click(move || {
-                                let _ = s_an_const
-                                    .send(AppMessage::AnalyzeSelected(Some(DecodeMode::Constant)));
-                            }),
-                            Button::new().content("Elastic").on_click(move || {
-                                let _ = s_an_el
-                                    .send(AppMessage::AnalyzeSelected(Some(DecodeMode::Elastic)));
-                            }),
-                        )),
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
+                        .orientation(Orientation::Vertical)
                         .spacing(6.0)
                         .children((
                             Button::new()
-                                .content("Lock All")
-                                .is_enabled(any_unlocked)
+                                .content("Find Better Copies")
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
                                 .on_click(move || {
-                                    let _ = s_lock.send(AppMessage::SetSelectedLocked(true));
+                                    let _ = s_shop.send(AppMessage::ShopSelected);
                                 }),
                             Button::new()
-                                .content("Unlock All")
-                                .is_enabled(any_locked)
+                                .content("Analyze Beat Grids (PhaseIt Auto)…")
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
                                 .on_click(move || {
-                                    let _ = s_unlock.send(AppMessage::SetSelectedLocked(false));
+                                    let _ = s_an_auto
+                                        .send(AppMessage::AnalyzeSelected(Some(DecodeMode::Auto)));
+                                }),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    Button::new().content("Constant").on_click(move || {
+                                        let _ = s_an_const.send(AppMessage::AnalyzeSelected(Some(
+                                            DecodeMode::Constant,
+                                        )));
+                                    }),
+                                    Button::new().content("Elastic").on_click(move || {
+                                        let _ = s_an_el.send(AppMessage::AnalyzeSelected(Some(
+                                            DecodeMode::Elastic,
+                                        )));
+                                    }),
+                                )),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    Button::new()
+                                        .content("Lock All")
+                                        .is_enabled(any_unlocked)
+                                        .on_click(move || {
+                                            let _ =
+                                                s_lock.send(AppMessage::SetSelectedLocked(true));
+                                        }),
+                                    Button::new()
+                                        .content("Unlock All")
+                                        .is_enabled(any_locked)
+                                        .on_click(move || {
+                                            let _ =
+                                                s_unlock.send(AppMessage::SetSelectedLocked(false));
+                                        }),
+                                )),
+                            Button::new()
+                                .content("Fetch Cover Art…")
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .on_click(move || {
+                                    let _ = s_cov.send(AppMessage::FetchCoversSelected {
+                                        include_existing: false,
+                                    });
+                                }),
+                            Button::new()
+                                .content("Delete Selected Tracks…")
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .is_enabled(state.deck_can_write())
+                                .on_click(move || {
+                                    let _ = s_del.send(AppMessage::PromptDeleteSelectedTracks);
                                 }),
                         )),
-                    Button::new()
-                        .content("Fetch Cover Art…")
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .on_click(move || {
-                            let _ = s_cov.send(AppMessage::FetchCoversSelected {
-                                include_existing: false,
-                            });
-                        }),
-                    Button::new()
-                        .content("Delete Selected Tracks…")
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .is_enabled(state.deck_can_write())
-                        .on_click(move || {
-                            let _ = s_del.send(AppMessage::PromptDeleteSelectedTracks);
-                        }),
+                    section_header("Selection"),
+                    StackPanel::new()
+                        .orientation(Orientation::Vertical)
+                        .spacing(3.0)
+                        .children(preview_names),
                 )),
-            section_header("Selection"),
-            StackPanel::new()
-                .orientation(Orientation::Vertical)
-                .spacing(3.0)
-                .children(preview_names),
-        )),
         )
         .into()
 }
@@ -879,9 +881,7 @@ pub fn build_cue_strip(marks: &[CueMark], length_ms: i64) -> View {
                     GridLength::Pixel(2.5),
                     GridLength::Star(right_star),
                 ])
-                .children((Border::new()
-                    .background(Brush::Solid(col))
-                    .grid_column(1),))
+                .children((Border::new().background(Brush::Solid(col)).grid_column(1),))
                 .into(),
         );
     }

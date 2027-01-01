@@ -65,7 +65,14 @@ pub struct DeckState {
 
 impl Session {
     pub fn configured_phaseit_mode(&self) -> DecodeMode {
-        match self.cfg.phaseit.default_mode.trim().to_ascii_lowercase().as_str() {
+        match self
+            .cfg
+            .phaseit
+            .default_mode
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "constant" => DecodeMode::Constant,
             "elastic" => DecodeMode::Elastic,
             _ => DecodeMode::Auto,
@@ -143,7 +150,8 @@ impl Session {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| derive_anlz_path(&uuid));
         let target_anlz_abs = self.db.resolve_analysis_path(&target_anlz_rel);
-        let db_folder_path = folder_path.unwrap_or_else(|| audio_path.to_string_lossy().into_owned());
+        let db_folder_path =
+            folder_path.unwrap_or_else(|| audio_path.to_string_lossy().into_owned());
 
         Some((
             BatchTrackSpec {
@@ -484,7 +492,8 @@ impl Session {
                 .map(|(_, e)| e.as_str())
                 .unwrap_or("no tracks succeeded");
             self.analyze = AnalyzeState::Failed(reason.to_string());
-            self.status.err(format!("PhaseIt analysis failed: {reason}"));
+            self.status
+                .err(format!("PhaseIt analysis failed: {reason}"));
             return;
         }
 
@@ -637,7 +646,8 @@ impl Session {
                 true
             }
             Err(e) => {
-                self.status.err(format!("Failed to update analysis lock: {e}"));
+                self.status
+                    .err(format!("Failed to update analysis lock: {e}"));
                 false
             }
         }

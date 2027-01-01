@@ -20,22 +20,27 @@ struct SettingsView: View {
             SettingsPage(groups: ["Search"])
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
                 .tag(SettingsTab.search)
-            SettingsPage(groups: ["Bandcamp", "SoundCloud", "Soulseek"],
-                         footer: "Saved to credentials.toml (mode 0600). Secrets are write-only.")
-                .tabItem { Label("Sources", systemImage: "network") }
-                .tag(SettingsTab.sources)
-            SettingsPage(groups: ["Fingerprint Gate"],
-                         footer: "Thresholds for matching downloads to existing tracks.")
-                .tabItem { Label("Matching", systemImage: "waveform") }
-                .tag(SettingsTab.matching)
+            SettingsPage(
+                groups: ["Bandcamp", "SoundCloud", "Soulseek"],
+                footer: "Saved to credentials.toml (mode 0600). Secrets are write-only."
+            )
+            .tabItem { Label("Sources", systemImage: "network") }
+            .tag(SettingsTab.sources)
+            SettingsPage(
+                groups: ["Fingerprint Gate"],
+                footer: "Thresholds for matching downloads to existing tracks."
+            )
+            .tabItem { Label("Matching", systemImage: "waveform") }
+            .tag(SettingsTab.matching)
             Group {
                 if let discovery = model.discovery.state {
                     DiscoverySettings(model: model.discovery, settings: discovery.settings)
                 } else if model.discovery.error.isEmpty {
                     ProgressView("Opening Discovery")
                 } else {
-                    ContentUnavailableView("Discovery Unavailable", systemImage: "exclamationmark.triangle",
-                                           description: Text(model.discovery.error))
+                    ContentUnavailableView(
+                        "Discovery Unavailable", systemImage: "exclamationmark.triangle",
+                        description: Text(model.discovery.error))
                 }
             }
             .tabItem { Label("Discovery", systemImage: "binoculars") }
@@ -53,14 +58,20 @@ private struct GeneralSettings: View {
         @Bindable var updater = updater
         Form {
             Section("Copying Analysis") {
-                Toggle("Replace existing cues", isOn: Binding(
-                    get: { model.copyReplace }, set: { model.setCopyOptions(replace: $0, lock: model.copyLock) }))
-                Toggle("Lock analysis after copying", isOn: Binding(
-                    get: { model.copyLock }, set: { model.setCopyOptions(replace: model.copyReplace, lock: $0) }))
+                Toggle(
+                    "Replace existing cues",
+                    isOn: Binding(
+                        get: { model.copyReplace }, set: { model.setCopyOptions(replace: $0, lock: model.copyLock) }))
+                Toggle(
+                    "Lock analysis after copying",
+                    isOn: Binding(
+                        get: { model.copyLock }, set: { model.setCopyOptions(replace: model.copyReplace, lock: $0) }))
             }
             Section {
-                Toggle("Auto-import and check downloads", isOn: Binding(
-                    get: { model.autoAdvance }, set: { model.setAutoAdvance($0) }))
+                Toggle(
+                    "Auto-import and check downloads",
+                    isOn: Binding(
+                        get: { model.autoAdvance }, set: { model.setAutoAdvance($0) }))
                 ForEach(model.settings.filter { $0.group == "Downloads" }) { SettingRow(setting: $0) }
             } header: {
                 Text("Downloads")
@@ -112,8 +123,10 @@ private struct AnalysisSettings: View {
             } header: {
                 Text("PhaseIt Beat-Grid Engine")
             } footer: {
-                Text("This Mac has \(info.availableCores) CPU cores. Setting CPU cores to 0 uses \(info.defaultCores) cores automatically.")
-                    .foregroundStyle(.secondary)
+                Text(
+                    "This Mac has \(info.availableCores) CPU cores. Setting CPU cores to 0 uses \(info.defaultCores) cores automatically."
+                )
+                .foregroundStyle(.secondary)
             }
 
             Section("Model Weights") {
@@ -176,9 +189,11 @@ private struct DiscoverySettings: View {
             Section {
                 TextField("Likes profile", text: nonNil(\.soundcloud), prompt: Text("@handle"))
                     .focused($focusedField, equals: "profile")
-                TextField("Playlist URL", text: nonNil(\.soundcloud_playlist),
-                          prompt: Text("https://soundcloud.com/artist/sets/playlist"))
-                    .focused($focusedField, equals: "playlistURL")
+                TextField(
+                    "Playlist URL", text: nonNil(\.soundcloud_playlist),
+                    prompt: Text("https://soundcloud.com/artist/sets/playlist")
+                )
+                .focused($focusedField, equals: "playlistURL")
             } header: {
                 Text("SoundCloud")
             } footer: {
@@ -205,8 +220,10 @@ private struct DiscoverySettings: View {
             } header: {
                 Text("Rekordbox")
             } footer: {
-                Text("Optional regular playlist or numbered series prefix, such as All or DJ/All. Rolls over to … 2 at 1,000 tracks.")
-                    .foregroundStyle(.secondary)
+                Text(
+                    "Optional regular playlist or numbered series prefix, such as All or DJ/All. Rolls over to … 2 at 1,000 tracks."
+                )
+                .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -266,12 +283,14 @@ private struct DiscoverySettings: View {
 
     private func save() {
         guard let state = model.state, !state.live else { return }
-        if lastSubmission == nil, state.configured, Self.normalized(settings) == Self.normalized(state.settings) { return }
+        if lastSubmission == nil, state.configured, Self.normalized(settings) == Self.normalized(state.settings) {
+            return
+        }
         let values = [
             "profile": settings.soundcloud ?? "", "soundcloud_playlist": settings.soundcloud_playlist ?? "",
             "link_inbox": settings.link_inbox ?? "",
             "singles": settings.singles, "albums": settings.albums, "downloads": settings.downloads,
-            "playlist": settings.playlist_prefix ?? ""
+            "playlist": settings.playlist_prefix ?? "",
         ]
         guard values != lastSubmission || !state.settings_error.isEmpty || !model.error.isEmpty else { return }
         lastSubmission = values
@@ -328,10 +347,14 @@ private struct SettingRow: View {
             Toggle(setting.label, isOn: Binding(get: { setting.value == "true" }, set: set))
         case .integer:
             SettingField(setting: setting) {
-                Stepper("", value: Binding(get: { Double(setting.value) ?? setting.range.lowerBound },
-                                           set: { model.setSetting(setting.id, String(Int($0))) }),
-                        in: setting.range)
-                    .labelsHidden()
+                Stepper(
+                    "",
+                    value: Binding(
+                        get: { Double(setting.value) ?? setting.range.lowerBound },
+                        set: { model.setSetting(setting.id, String(Int($0))) }),
+                    in: setting.range
+                )
+                .labelsHidden()
             }
         case .path:
             SettingField(setting: setting) {
@@ -340,8 +363,12 @@ private struct SettingRow: View {
         case .number, .text, .list:
             SettingField(setting: setting) { EmptyView() }
         case .choice:
-            Picker(setting.label, selection: Binding(get: { setting.value },
-                                                     set: { model.setSetting(setting.id, $0) })) {
+            Picker(
+                setting.label,
+                selection: Binding(
+                    get: { setting.value },
+                    set: { model.setSetting(setting.id, $0) })
+            ) {
                 ForEach(setting.choices, id: \.value) { Text($0.label).tag($0.value) }
                 // A value written into the file by hand, such as a profile.
                 if !setting.choices.contains(where: { $0.value == setting.value }) {
@@ -410,8 +437,9 @@ private struct CredentialRow: View {
 
     @ViewBuilder private var field: some View {
         if credential.secret {
-            SecureField(credential.label, text: $draft,
-                        prompt: Text(credential.set ? "Saved" : "Not set"))
+            SecureField(
+                credential.label, text: $draft,
+                prompt: Text(credential.set ? "Saved" : "Not set"))
         } else {
             TextField(credential.label, text: $draft, prompt: Text("Not set"))
         }
@@ -435,7 +463,8 @@ private func confirmImporting() -> Bool {
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Import downloads into rekordbox?"
-    alert.informativeText = "Adds downloads to master.db after a backup while rekordbox is closed. Each import requires confirmation."
+    alert.informativeText =
+        "Adds downloads to master.db after a backup while rekordbox is closed. Each import requires confirmation."
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Turn On")
     return alert.runModal() == .alertSecondButtonReturn

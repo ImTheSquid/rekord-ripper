@@ -171,10 +171,7 @@ pub fn fetch(
         );
         if !f.format.is_lossless() {
             // Be plain about it rather than letting a downgrade look like a win.
-            println!(
-                "     {}",
-                "note: lossy transcode".yellow()
-            );
+            println!("     {}", "note: lossy transcode".yellow());
         }
     }
 

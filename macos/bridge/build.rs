@@ -21,11 +21,27 @@ fn main() {
     let ffi = sources.join("RekordRipperFFI");
     let glue = sources.join("RekordRipperBridge");
     fs::create_dir_all(&glue).unwrap();
-    copy(&out.join("SwiftBridgeCore.h"), &ffi.join("SwiftBridgeCore.h"), "");
-    copy(&out.join(crate_name).join(format!("{crate_name}.h")), &ffi.join("Bridge.h"), "");
+    copy(
+        &out.join("SwiftBridgeCore.h"),
+        &ffi.join("SwiftBridgeCore.h"),
+        "",
+    );
+    copy(
+        &out.join(crate_name).join(format!("{crate_name}.h")),
+        &ffi.join("Bridge.h"),
+        "",
+    );
     let import = "import RekordRipperFFI\n\n";
-    copy(&out.join("SwiftBridgeCore.swift"), &glue.join("SwiftBridgeCore.swift"), import);
-    copy(&out.join(crate_name).join(format!("{crate_name}.swift")), &glue.join("Bridge.swift"), import);
+    copy(
+        &out.join("SwiftBridgeCore.swift"),
+        &glue.join("SwiftBridgeCore.swift"),
+        import,
+    );
+    copy(
+        &out.join(crate_name).join(format!("{crate_name}.swift")),
+        &glue.join("Bridge.swift"),
+        import,
+    );
 }
 
 /// Writes only on change, so SwiftPM does not rebuild after every cargo build.

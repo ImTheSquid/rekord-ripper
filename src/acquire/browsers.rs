@@ -98,16 +98,76 @@ struct WinBrowser {
 
 #[cfg(any(target_os = "windows", test))]
 const WIN_BROWSERS: &[WinBrowser] = &[
-    WinBrowser { name: "chrome", label: "Chrome", profile: "Google/Chrome/User Data", roaming: false, fork: false },
-    WinBrowser { name: "edge", label: "Edge", profile: "Microsoft/Edge/User Data", roaming: false, fork: false },
-    WinBrowser { name: "firefox", label: "Firefox", profile: "Mozilla/Firefox/Profiles", roaming: true, fork: false },
-    WinBrowser { name: "brave", label: "Brave", profile: "BraveSoftware/Brave-Browser/User Data", roaming: false, fork: false },
-    WinBrowser { name: "chromium", label: "Chromium", profile: "Chromium/User Data", roaming: false, fork: false },
-    WinBrowser { name: "opera", label: "Opera", profile: "Opera Software", roaming: true, fork: false },
-    WinBrowser { name: "vivaldi", label: "Vivaldi", profile: "Vivaldi/User Data", roaming: false, fork: false },
-    WinBrowser { name: "whale", label: "Whale", profile: "Naver/Naver Whale/User Data", roaming: false, fork: false },
-    WinBrowser { name: "firefox", label: "Zen", profile: "zen/Profiles", roaming: true, fork: true },
-    WinBrowser { name: "firefox", label: "LibreWolf", profile: "librewolf/Profiles", roaming: true, fork: true },
+    WinBrowser {
+        name: "chrome",
+        label: "Chrome",
+        profile: "Google/Chrome/User Data",
+        roaming: false,
+        fork: false,
+    },
+    WinBrowser {
+        name: "edge",
+        label: "Edge",
+        profile: "Microsoft/Edge/User Data",
+        roaming: false,
+        fork: false,
+    },
+    WinBrowser {
+        name: "firefox",
+        label: "Firefox",
+        profile: "Mozilla/Firefox/Profiles",
+        roaming: true,
+        fork: false,
+    },
+    WinBrowser {
+        name: "brave",
+        label: "Brave",
+        profile: "BraveSoftware/Brave-Browser/User Data",
+        roaming: false,
+        fork: false,
+    },
+    WinBrowser {
+        name: "chromium",
+        label: "Chromium",
+        profile: "Chromium/User Data",
+        roaming: false,
+        fork: false,
+    },
+    WinBrowser {
+        name: "opera",
+        label: "Opera",
+        profile: "Opera Software",
+        roaming: true,
+        fork: false,
+    },
+    WinBrowser {
+        name: "vivaldi",
+        label: "Vivaldi",
+        profile: "Vivaldi/User Data",
+        roaming: false,
+        fork: false,
+    },
+    WinBrowser {
+        name: "whale",
+        label: "Whale",
+        profile: "Naver/Naver Whale/User Data",
+        roaming: false,
+        fork: false,
+    },
+    WinBrowser {
+        name: "firefox",
+        label: "Zen",
+        profile: "zen/Profiles",
+        roaming: true,
+        fork: true,
+    },
+    WinBrowser {
+        name: "firefox",
+        label: "LibreWolf",
+        profile: "librewolf/Profiles",
+        roaming: true,
+        fork: true,
+    },
 ];
 
 #[cfg(any(target_os = "windows", test))]

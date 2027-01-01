@@ -184,7 +184,11 @@ fn same_folder(a: &Path, b: &Path) -> bool {
         a.to_string_lossy()
             .replace('/', "\\")
             .trim_end_matches('\\')
-            .eq_ignore_ascii_case(b.to_string_lossy().replace('/', "\\").trim_end_matches('\\'))
+            .eq_ignore_ascii_case(
+                b.to_string_lossy()
+                    .replace('/', "\\")
+                    .trim_end_matches('\\'),
+            )
     }
     #[cfg(not(windows))]
     {
@@ -325,9 +329,8 @@ pub fn scan(db: &mut Inbox, home: &Path) -> Result<LinkedFiles> {
         crate::queue::remember(db)?;
         tx.execute("INSERT INTO settings VALUES('match_memory_v1','1')", [])?;
     }
-    let pinned_manual: HashSet<String> = db
-        .0
-        .prepare(
+    let pinned_manual: HashSet<String> =
+        db.0.prepare(
             "SELECT manual_path FROM details WHERE manual_path IS NOT NULL AND manual_path <> ''",
         )?
         .query_map([], |r| r.get::<_, String>(0))?

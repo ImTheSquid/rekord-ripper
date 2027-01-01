@@ -106,10 +106,10 @@ impl Settings {
 
 // macOS can expose a temporary home under /var and resolve it to /private/var.
 fn display_path(home: &Path, path: &Path) -> String {
-    let relative = path
-        .strip_prefix(home)
-        .ok()
-        .or_else(|| path.strip_prefix(crate::platform::canonicalize_clean(home).ok()?).ok());
+    let relative = path.strip_prefix(home).ok().or_else(|| {
+        path.strip_prefix(crate::platform::canonicalize_clean(home).ok()?)
+            .ok()
+    });
     match relative {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
@@ -175,8 +175,7 @@ pub(crate) fn link_inbox(input: &str, home: &Path) -> Result<Option<PathBuf>> {
 }
 
 pub(crate) fn playlist_url(input: &str) -> Result<String> {
-    const HELP: &str =
-        "Enter a playlist URL like https://soundcloud.com/artist/sets/playlist";
+    const HELP: &str = "Enter a playlist URL like https://soundcloud.com/artist/sets/playlist";
     let url = url::Url::parse(input).map_err(|_| anyhow::anyhow!(HELP))?;
     let path = url.path().trim_end_matches('/');
     let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();

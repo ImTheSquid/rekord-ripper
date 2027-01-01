@@ -173,39 +173,38 @@ pub fn build_cover_review_dialog(
                         .spacing(4.0)
                         .children((
                             {
-                                let img_view: View =
-                                    if let Some(img) = artwork.get_or_load(&cand.url, 224, || {}) {
-                                        Image::new()
-                                            .width(112.0)
-                                            .height(112.0)
-                                            .source_data(img)
-                                            .stretch(Stretch::UniformToFill)
-                                            .into()
-                                    } else {
-                                        let loading = artwork.is_loading(&cand.url, 224);
-                                        Border::new()
-                                            .width(112.0)
-                                            .height(112.0)
-                                            .corner_radius(4.0)
-                                            .background(Brush::Solid(BG_ELEVATED))
-                                            .border_brush(Brush::Solid(BORDER_SUBTLE))
-                                            .border_thickness(Thickness::uniform(1.0))
-                                            .content(
-                                                TextBlock::new()
-                                                    .text(if loading {
-                                                        "Loading…"
-                                                    } else {
-                                                        "No preview"
-                                                    })
-                                                    .font_size(10.5)
-                                                    .foreground(Brush::Solid(TEXT_MUTED))
-                                                    .horizontal_alignment(
-                                                        HorizontalAlignment::Center,
-                                                    )
-                                                    .vertical_alignment(VerticalAlignment::Center),
-                                            )
-                                            .into()
-                                    };
+                                let img_view: View = if let Some(img) =
+                                    artwork.get_or_load(&cand.url, 224, || {})
+                                {
+                                    Image::new()
+                                        .width(112.0)
+                                        .height(112.0)
+                                        .source_data(img)
+                                        .stretch(Stretch::UniformToFill)
+                                        .into()
+                                } else {
+                                    let loading = artwork.is_loading(&cand.url, 224);
+                                    Border::new()
+                                        .width(112.0)
+                                        .height(112.0)
+                                        .corner_radius(4.0)
+                                        .background(Brush::Solid(BG_ELEVATED))
+                                        .border_brush(Brush::Solid(BORDER_SUBTLE))
+                                        .border_thickness(Thickness::uniform(1.0))
+                                        .content(
+                                            TextBlock::new()
+                                                .text(if loading {
+                                                    "Loading…"
+                                                } else {
+                                                    "No preview"
+                                                })
+                                                .font_size(10.5)
+                                                .foreground(Brush::Solid(TEXT_MUTED))
+                                                .horizontal_alignment(HorizontalAlignment::Center)
+                                                .vertical_alignment(VerticalAlignment::Center),
+                                        )
+                                        .into()
+                                };
                                 img_view
                             },
                             TextBlock::new()

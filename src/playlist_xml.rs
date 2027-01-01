@@ -30,7 +30,9 @@ pub fn path(app_dir: &Path) -> PathBuf {
 
 /// rekordbox's hex form of a decimal `djmdPlaylist.ID`.
 fn hex(id: &str) -> Result<String> {
-    let n: u64 = id.parse().map_err(|_| anyhow!("playlist ID {id:?} is not a number"))?;
+    let n: u64 = id
+        .parse()
+        .map_err(|_| anyhow!("playlist ID {id:?} is not a number"))?;
     Ok(format!("{n:X}"))
 }
 
@@ -60,10 +62,15 @@ pub fn edit(text: &str, change: &Change, now_ms: i64) -> Result<Option<String>> 
         }
         Change::Touch { id } => {
             let marker = format!("<NODE Id=\"{}\" ", hex(id)?);
-            let Some(line) = lines.iter_mut().find(|l| l.trim_start().starts_with(&marker)) else {
+            let Some(line) = lines
+                .iter_mut()
+                .find(|l| l.trim_start().starts_with(&marker))
+            else {
                 return Ok(None);
             };
-            let start = line.find("Timestamp=\"").ok_or_else(|| anyhow!("{FILE}: node {id} has no Timestamp"))?
+            let start = line
+                .find("Timestamp=\"")
+                .ok_or_else(|| anyhow!("{FILE}: node {id} has no Timestamp"))?
                 + "Timestamp=\"".len();
             let end = start
                 + line[start..]
@@ -73,7 +80,10 @@ pub fn edit(text: &str, change: &Change, now_ms: i64) -> Result<Option<String>> 
         }
         Change::Reparent { id, parent } => {
             let marker = format!("<NODE Id=\"{}\" ", hex(id)?);
-            let Some(line) = lines.iter_mut().find(|l| l.trim_start().starts_with(&marker)) else {
+            let Some(line) = lines
+                .iter_mut()
+                .find(|l| l.trim_start().starts_with(&marker))
+            else {
                 return Ok(None);
             };
             let new_parent = match parent {
@@ -105,7 +115,8 @@ pub fn edit(text: &str, change: &Change, now_ms: i64) -> Result<Option<String>> 
 /// rename. False when there was nothing to change.
 pub fn apply(app_dir: &Path, change: &Change, now_ms: i64) -> Result<bool> {
     let path = path(app_dir);
-    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let Some(new) = edit(&text, change, now_ms)? else {
         return Ok(false);
     };
@@ -139,19 +150,45 @@ mod tests {
              Lib_Type=\"0\" CheckType=\"0\"/>\r\n  </PLAYLISTS>",
         );
         assert_eq!(out, want, "only the new line is added, CRLF kept");
-        let top = edit(XML, &Change::Add { id: "1".into(), parent: None }, 5).unwrap().unwrap();
+        let top = edit(
+            XML,
+            &Change::Add {
+                id: "1".into(),
+                parent: None,
+            },
+            5,
+        )
+        .unwrap()
+        .unwrap();
         assert!(top.contains("<NODE Id=\"1\" ParentId=\"0\" Attribute=\"0\" Timestamp=\"5\""));
     }
 
     #[test]
     fn touching_changes_only_that_nodes_timestamp() {
-        let out = edit(XML, &Change::Touch { id: "200000".into() }, 99).unwrap().unwrap();
-        assert_eq!(out, XML.replace("Attribute=\"1\" Timestamp=\"1\"", "Attribute=\"1\" Timestamp=\"99\""));
+        let out = edit(
+            XML,
+            &Change::Touch {
+                id: "200000".into(),
+            },
+            99,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            out,
+            XML.replace(
+                "Attribute=\"1\" Timestamp=\"1\"",
+                "Attribute=\"1\" Timestamp=\"99\""
+            )
+        );
     }
 
     #[test]
     fn a_playlist_without_a_node_is_left_alone() {
-        assert_eq!(edit(XML, &Change::Touch { id: "12".into() }, 99).unwrap(), None);
+        assert_eq!(
+            edit(XML, &Change::Touch { id: "12".into() }, 99).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -159,10 +196,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rr-xml-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(path(&dir), XML).unwrap();
-        assert!(apply(&dir, &Change::Touch { id: "3146047861".into() }, 7).unwrap());
+        assert!(
+            apply(
+                &dir,
+                &Change::Touch {
+                    id: "3146047861".into()
+                },
+                7
+            )
+            .unwrap()
+        );
         let text = std::fs::read_to_string(path(&dir)).unwrap();
-        assert!(text.contains("Id=\"BB84E175\" ParentId=\"30D40\" Attribute=\"0\" Timestamp=\"7\""));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+        assert!(
+            text.contains("Id=\"BB84E175\" ParentId=\"30D40\" Attribute=\"0\" Timestamp=\"7\"")
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

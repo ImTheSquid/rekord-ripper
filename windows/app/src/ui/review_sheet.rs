@@ -84,7 +84,11 @@ pub fn build_review_dialog(
                                     .foreground(Brush::Solid(TEXT_MUTED))
                                     .grid_column(0),
                                 TextBlock::new()
-                                    .text(if c.before.is_empty() { "—" } else { &c.before })
+                                    .text(if c.before.is_empty() {
+                                        "—"
+                                    } else {
+                                        &c.before
+                                    })
                                     .font_size(12.0)
                                     .grid_column(1),
                                 TextBlock::new()
@@ -148,12 +152,7 @@ pub fn build_review_dialog(
                 }
                 body_items.push(review_card(rows));
             }
-            if let Some(pos) = confirm
-                .view
-                .lines
-                .iter()
-                .position(|(_, s)| s == "Skipped:")
-            {
+            if let Some(pos) = confirm.view.lines.iter().position(|(_, s)| s == "Skipped:") {
                 body_items.push(section_header("Skipped"));
                 for (_, s) in &confirm.view.lines[pos + 1..] {
                     body_items.push(
@@ -291,11 +290,13 @@ pub fn build_review_dialog(
             "Later"
         })
         .close_button_text("Cancel")
-        .default_button(if matches!(kind, ConfirmKind::ClearQueue | ConfirmKind::ForceApply) {
-            ContentDialogButton::Close
-        } else {
-            ContentDialogButton::Primary
-        })
+        .default_button(
+            if matches!(kind, ConfirmKind::ClearQueue | ConfirmKind::ForceApply) {
+                ContentDialogButton::Close
+            } else {
+                ContentDialogButton::Primary
+            },
+        )
         .content(
             ScrollViewer::new()
                 .width(492.0)

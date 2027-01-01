@@ -93,8 +93,7 @@ impl Request {
             .or_else(|| self.offer.as_ref()?.url.as_deref())
     }
     pub fn sc_free_download(&self) -> bool {
-        crate::shop::direct_sc(self)
-            && self.meta.as_ref().is_some_and(|m| m.sc_free_download)
+        crate::shop::direct_sc(self) && self.meta.as_ref().is_some_and(|m| m.sc_free_download)
     }
     pub fn loading_metadata(&self) -> bool {
         self.custom.is_none()
@@ -119,10 +118,8 @@ impl Request {
                 };
             }
             if is_unstructured_url(&self.item.url) {
-                let (title, artist) = rekord_ripper::audio::parse_unstructured_metadata(
-                    artist.as_deref(),
-                    &m.title,
-                );
+                let (title, artist) =
+                    rekord_ripper::audio::parse_unstructured_metadata(artist.as_deref(), &m.title);
                 return crate::filing::Fallback { title, artist };
             }
             return crate::filing::Fallback {
@@ -380,10 +377,7 @@ pub(crate) fn split_credit(s: &str) -> Option<(String, String)> {
 /// track segment inside a 3-part filename like `"Artist - Album - 01 Title"`.
 pub(crate) fn strip_track_number(s: &str) -> Option<&str> {
     let trimmed = s.trim_start();
-    let digits_end = trimmed
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let digits_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
     if !(1..=3).contains(&digits_end) {
         return None;
     }
@@ -455,22 +449,18 @@ fn is_bounce_token(tok: &str) -> bool {
             | "44100"
             | "48k"
             | "48000"
-    ) || (lower.starts_with('v')
-        && lower.len() == 2
-        && lower.as_bytes()[1].is_ascii_digit())
+    ) || (lower.starts_with('v') && lower.len() == 2 && lower.as_bytes()[1].is_ascii_digit())
 }
 
 fn strip_master_suffix(s: &str) -> String {
     let mut cur = s.trim();
     loop {
-        let trimmed = cur.trim_end_matches(|c: char| matches!(c, ' ' | '_' | '-' | '.' | ')' | ']'));
-        let Some((head, tail)) =
-            trimmed.rsplit_once(|c: char| matches!(c, ' ' | '_' | '-' | '.' | '(' | '['))
-        else {
+        let trimmed = cur.trim_end_matches([' ', '_', '-', '.', ')', ']']);
+        let Some((head, tail)) = trimmed.rsplit_once([' ', '_', '-', '.', '(', '[']) else {
             break;
         };
         if !head.trim().is_empty() && is_bounce_token(tail) {
-            cur = head.trim_end_matches(|c: char| matches!(c, ' ' | '_' | '-' | '.' | '(' | '['));
+            cur = head.trim_end_matches([' ', '_', '-', '.', '(', '[']);
         } else {
             break;
         }
@@ -487,7 +477,7 @@ fn clean_bounce_stem(stem: &str) -> Option<String> {
     let mut stripped_meta = false;
 
     loop {
-        let trimmed = cur.trim_end_matches(|c: char| matches!(c, ' ' | '_' | '-' | '.'));
+        let trimmed = cur.trim_end_matches([' ', '_', '-', '.']);
         // Strip trailing parenthesized/bracketed BPM or bounce tags, e.g. `(170)` or `[320k]`.
         if let Some((open, _close)) = [('(', ')'), ('[', ']')]
             .into_iter()
@@ -506,7 +496,7 @@ fn clean_bounce_stem(stem: &str) -> Option<String> {
                 .is_some_and(|n| (50..=300).contains(&n));
             let bounce_inner = !inner.is_empty()
                 && inner
-                    .split(|c: char| matches!(c, ' ' | '_' | '-' | '.'))
+                    .split([' ', '_', '-', '.'])
                     .filter(|t| !t.is_empty())
                     .all(is_bounce_token);
             if !head.is_empty() && (bpm_inner || bounce_inner) {
@@ -516,7 +506,7 @@ fn clean_bounce_stem(stem: &str) -> Option<String> {
             }
         }
         // Strip trailing separated bounce/encoding token or `<bpm>bpm` or `_<bpm>`.
-        if let Some(sep_idx) = trimmed.rfind(|c: char| matches!(c, ' ' | '_' | '-' | '.')) {
+        if let Some(sep_idx) = trimmed.rfind([' ', '_', '-', '.']) {
             let sep = trimmed.as_bytes()[sep_idx] as char;
             let head = &trimmed[..sep_idx];
             let tail = &trimmed[sep_idx + 1..];
@@ -527,7 +517,10 @@ fn clean_bounce_stem(stem: &str) -> Option<String> {
                     .and_then(|d| d.trim().parse::<u16>().ok())
                     .is_some_and(|n| (50..=300).contains(&n));
                 let sep_bpm = (sep == '_' || stripped_meta)
-                    && tail.parse::<u16>().ok().is_some_and(|n| (50..=300).contains(&n));
+                    && tail
+                        .parse::<u16>()
+                        .ok()
+                        .is_some_and(|n| (50..=300).contains(&n));
                 if is_bounce_token(tail) || explicit_bpm || sep_bpm {
                     cur = head;
                     stripped_meta = true;
@@ -547,9 +540,15 @@ fn clean_bounce_stem(stem: &str) -> Option<String> {
             let digits = &body[digit_start..];
             let prefix = &body[..digit_start];
             if (2..=3).contains(&digits.len())
-                && digits.parse::<u16>().ok().is_some_and(|n| (50..=300).contains(&n))
+                && digits
+                    .parse::<u16>()
+                    .ok()
+                    .is_some_and(|n| (50..=300).contains(&n))
                 && prefix.len() >= 4
-                && prefix.chars().last().is_some_and(|c| c.is_ascii_alphabetic())
+                && prefix
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
             {
                 cur = prefix;
                 stripped_meta = true;
@@ -647,7 +646,9 @@ impl Key {
         } else {
             None
         };
-        let bounce_title = (!f.title.is_empty()).then(|| clean_bounce_stem(&f.title)).flatten();
+        let bounce_title = (!f.title.is_empty())
+            .then(|| clean_bounce_stem(&f.title))
+            .flatten();
         let bounce_stem = if f.title.is_empty() || t == stem {
             clean_bounce_stem(&filename)
         } else {
@@ -666,8 +667,7 @@ impl Key {
                     .then(|| split_credit(&filename))
                     .flatten()
             }),
-            credit_clean: split_credit_clean(&f.title)
-                .or_else(|| split_credit_clean(&filename)),
+            credit_clean: split_credit_clean(&f.title).or_else(|| split_credit_clean(&filename)),
             tempo_title,
             bounce_title,
             bounce_stem,
@@ -751,7 +751,7 @@ impl Query {
         }
         if let Some(base) = &self.base
             && base.len() >= 5
-            && candidates.iter().any(|c| *c == base.as_str())
+            && candidates.contains(&base.as_str())
         {
             return true;
         }
@@ -800,7 +800,9 @@ impl Query {
                     self.slug.as_str(),
                 ]
                 .iter()
-                .any(|a| !a.is_empty() && (candidate == *a || (a.len() >= 5 && candidate.contains(a))))
+                .any(|a| {
+                    !a.is_empty() && (candidate == *a || (a.len() >= 5 && candidate.contains(a)))
+                })
         };
         let artist = artist_eq(&k.artist);
         let duration = self.seconds > 0 && k.seconds > 0;
@@ -1215,8 +1217,7 @@ fn resolve(db: &Inbox, persist: bool) -> Result<Vec<Row>> {
                     .and_then(|f| decisions.get(f.file.path.to_str()?).copied())
             })
             .unwrap_or_else(|| {
-                row.duration() > MAX_SECONDS
-                    && !row.local.as_ref().is_some_and(|f| f.file.filed)
+                row.duration() > MAX_SECONDS && !row.local.as_ref().is_some_and(|f| f.file.filed)
             });
         if excluded {
             row.group = Group::Excluded;
@@ -1248,20 +1249,11 @@ fn tokens(s: &str) -> Vec<String> {
 
 fn path_dedup_key(path: &std::path::Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) {
-        s.to_lowercase()
-    } else {
-        s
-    }
+    if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
 #[cfg(test)]
-pub fn search_local(
-    db: &Inbox,
-    id: i64,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<LocalMatch>> {
+pub fn search_local(db: &Inbox, id: i64, query: &str, limit: usize) -> Result<Vec<LocalMatch>> {
     search_local_with_library(db, id, query, limit, &[])
 }
 
@@ -1273,18 +1265,11 @@ pub(crate) fn search_local_with_library(
     library_locals: &[Local],
 ) -> Result<Vec<LocalMatch>> {
     let mut files = catalog::inventory(db)?;
-    let mut seen_paths: HashSet<String> = files
-        .iter()
-        .map(|e| path_dedup_key(&e.file.path))
-        .collect();
-    let mut seen_tracks: HashSet<String> = files
-        .iter()
-        .filter_map(|e| e.file.track.clone())
-        .collect();
-    let q_terms: Vec<String> = query
-        .split_whitespace()
-        .map(|s| s.to_lowercase())
-        .collect();
+    let mut seen_paths: HashSet<String> =
+        files.iter().map(|e| path_dedup_key(&e.file.path)).collect();
+    let mut seen_tracks: HashSet<String> =
+        files.iter().filter_map(|e| e.file.track.clone()).collect();
+    let q_terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
     for local in library_locals {
         if local
             .track
@@ -1343,10 +1328,7 @@ pub(crate) fn search_local_with_library(
         })
         .unwrap_or_default();
     let req_seconds = row.as_ref().map(Row::duration).unwrap_or_default();
-    let q_terms: Vec<String> = query
-        .split_whitespace()
-        .map(|s| s.to_lowercase())
-        .collect();
+    let q_terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
 
     let mut ranked = Vec::new();
     for entry in files {
@@ -1432,7 +1414,11 @@ pub(crate) fn search_local_with_library(
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.3.path.cmp(&b.3.path))
     });
-    Ok(ranked.into_iter().take(limit).map(|(_, _, _, m)| m).collect())
+    Ok(ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, _, m)| m)
+        .collect())
 }
 
 #[cfg(test)]
@@ -1762,9 +1748,8 @@ mod tests {
         let cleared = snapshot(&db)?.remove(0);
         assert_eq!(cleared.group, Group::Need);
         assert!(cleared.local.is_none());
-        let saved_rows: i64 = db
-            .0
-            .query_row("SELECT count(*) FROM batch WHERE id=?1", [id], |r| r.get(0))?;
+        let saved_rows: i64 =
+            db.0.query_row("SELECT count(*) FROM batch WHERE id=?1", [id], |r| r.get(0))?;
         assert_eq!(saved_rows, 0);
         Ok(())
     }
@@ -1788,7 +1773,8 @@ mod tests {
             ..Default::default()
         };
 
-        let hits = search_local_with_library(&db, id, "extended", 10, &[lib_track.clone()])?;
+        let hits =
+            search_local_with_library(&db, id, "extended", 10, std::slice::from_ref(&lib_track))?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Illegal Girl Anthem (Extended Mix)");
         assert!(hits[0].filed);

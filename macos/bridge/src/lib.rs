@@ -514,7 +514,11 @@ impl DiscoveryCore {
     }
 
     fn command_json(&self, input: &str) -> String {
-        self.0.command(input).err().map(|e| format!("{e:#}")).unwrap_or_default()
+        self.0
+            .command(input)
+            .err()
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default()
     }
 
     fn stop(&self) {
@@ -702,7 +706,9 @@ impl CoreSession {
     }
 
     fn take_library_gate(&self) -> AppLibraryGate {
-        AppLibraryGate { _guard: rekord_ripper_discovery::library_gate() }
+        AppLibraryGate {
+            _guard: rekord_ripper_discovery::library_gate(),
+        }
     }
 
     fn poll(&mut self) {
@@ -1080,12 +1086,17 @@ impl CoreSession {
         let Some(c) = collection_code(code) else {
             return Vec::new();
         };
-        indices(self.0.scoped_visible_filtered(&Scope::Collection(c), query, default_filter))
+        indices(
+            self.0
+                .scoped_visible_filtered(&Scope::Collection(c), query, default_filter),
+        )
     }
 
     fn collection_visible_count(&self, code: u8, query: &str, default_filter: &str) -> u32 {
         collection_code(code).map_or(0, |collection| {
-            self.0.scoped_visible_filtered(&Scope::Collection(collection), query, default_filter).len() as u32
+            self.0
+                .scoped_visible_filtered(&Scope::Collection(collection), query, default_filter)
+                .len() as u32
         })
     }
 
@@ -1114,7 +1125,9 @@ impl CoreSession {
                 "Tracks deleted. Trashed {moved} file(s), {failed} failed: {first_failure}"
             ));
         } else if moved > 0 {
-            self.0.status.ok(format!("Moved {moved} audio file(s) to Trash."));
+            self.0
+                .status
+                .ok(format!("Moved {moved} audio file(s) to Trash."));
         }
     }
 
@@ -1123,17 +1136,24 @@ impl CoreSession {
     }
 
     fn add_to_playlist(&mut self, playlist: &str, track_ids: &str, before: &str) -> bool {
-        self.0
-            .add_to_playlist(playlist, ids(track_ids).collect(), non_empty(before).map(str::to_string))
+        self.0.add_to_playlist(
+            playlist,
+            ids(track_ids).collect(),
+            non_empty(before).map(str::to_string),
+        )
     }
 
     fn remove_from_playlist(&mut self, playlist: &str, track_ids: &str) -> bool {
-        self.0.remove_from_playlist(playlist, ids(track_ids).collect())
+        self.0
+            .remove_from_playlist(playlist, ids(track_ids).collect())
     }
 
     fn move_in_playlist(&mut self, playlist: &str, track_ids: &str, before: &str) -> bool {
-        self.0
-            .move_in_playlist(playlist, ids(track_ids).collect(), non_empty(before).map(str::to_string))
+        self.0.move_in_playlist(
+            playlist,
+            ids(track_ids).collect(),
+            non_empty(before).map(str::to_string),
+        )
     }
 
     fn create_playlist(&mut self, name: &str, parent: &str) -> String {
@@ -1159,10 +1179,15 @@ impl CoreSession {
     }
 
     fn undo_notice(&mut self, id: u64) -> bool {
-        let token = self.0.status.since(0).find(|n| n.id == id).and_then(|n| match n.action {
-            Some(NoticeAction::UndoPlaylistEdit { token }) => Some(token),
-            _ => None,
-        });
+        let token = self
+            .0
+            .status
+            .since(0)
+            .find(|n| n.id == id)
+            .and_then(|n| match n.action {
+                Some(NoticeAction::UndoPlaylistEdit { token }) => Some(token),
+                _ => None,
+            });
         token.is_some_and(|t| self.0.undo_playlist_edit(t))
     }
 

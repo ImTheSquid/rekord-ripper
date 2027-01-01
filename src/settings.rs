@@ -78,7 +78,10 @@ pub const TOOLS: &str = "Tools";
 
 fn phaseit_modes() -> Vec<(String, String)> {
     vec![
-        ("auto".into(), "Auto (Constant / Piecewise / Elastic)".into()),
+        (
+            "auto".into(),
+            "Auto (Constant / Piecewise / Elastic)".into(),
+        ),
         ("constant".into(), "Constant BPM".into()),
         ("elastic".into(), "Elastic (RTS Kalman PLL)".into()),
     ]
@@ -323,9 +326,7 @@ pub fn credential_state(creds: &Credentials, c: &Credential) -> CredentialState 
         Ok(None) => (false, false, String::new()),
         Ok(Some((_, CredentialSource::Config))) => (true, false, "Saved.".to_string()),
         Ok(Some((_, CredentialSource::Env(var)))) => (true, true, format!("Overridden by {var}.")),
-        Ok(Some((_, CredentialSource::File(key)))) => {
-            (true, true, format!("Overridden by {key}."))
-        }
+        Ok(Some((_, CredentialSource::File(key)))) => (true, true, format!("Overridden by {key}.")),
         Err(e) => (false, true, format!("{e:#}")),
     };
     CredentialState {

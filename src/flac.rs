@@ -691,7 +691,8 @@ fn encode_vorbis_comment(vendor: &str, comments: &[String]) -> Result<Block> {
     let vendor_len =
         u32::try_from(vendor.len()).map_err(|_| anyhow!("vorbis vendor string too long"))?;
     let count = u32::try_from(comments.len()).map_err(|_| anyhow!("too many vorbis comments"))?;
-    let mut data = Vec::with_capacity(8 + vendor.len() + comments.iter().map(|c| 4 + c.len()).sum::<usize>());
+    let mut data =
+        Vec::with_capacity(8 + vendor.len() + comments.iter().map(|c| 4 + c.len()).sum::<usize>());
     data.extend_from_slice(&vendor_len.to_le_bytes());
     data.extend_from_slice(vendor.as_bytes());
     data.extend_from_slice(&count.to_le_bytes());
@@ -970,7 +971,14 @@ mod tests {
         let before_md5 = pcm_md5(&p);
 
         set_tags(&p, &[("album", "Keep Me"), ("artist", "Old Artist")]).unwrap();
-        set_tags(&p, &[("artist", "playboi carti"), ("title", "overly (dudda bootleg)")]).unwrap();
+        set_tags(
+            &p,
+            &[
+                ("artist", "playboi carti"),
+                ("title", "overly (dudda bootleg)"),
+            ],
+        )
+        .unwrap();
 
         let meta = read(&p).unwrap();
         assert!(meta.has_seek_points());

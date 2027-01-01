@@ -349,17 +349,17 @@ impl Verdict {
                 RejectReason::Score { best, max } => format!(
                     "different recording (score {best:.2}, max {max:.2}; coverage {coverage:.2})"
                 ),
-                RejectReason::Coverage { got, min } => format!(
-                    "insufficient overlap (coverage {got:.2}, min {min:.2})"
-                ),
+                RejectReason::Coverage { got, min } => {
+                    format!("insufficient overlap (coverage {got:.2}, min {min:.2})")
+                }
                 RejectReason::TimeShift { shift_ms, .. } => format!(
                     "time-shifted by {shift_ms}ms (score {score:.2}, coverage {coverage:.2}; \
                      cues would be {:.2}s off)",
                     *shift_ms as f64 / 1000.0
                 ),
-                RejectReason::Speed { ratio, tol, from } => format!(
-                    "{from} ratio {ratio:.4} exceeds {tol:.4} (shift {shift_ms}ms)"
-                ),
+                RejectReason::Speed { ratio, tol, from } => {
+                    format!("{from} ratio {ratio:.4} exceeds {tol:.4} (shift {shift_ms}ms)")
+                }
                 RejectReason::TooShort { items } => {
                     format!("too short ({items} fingerprint items)")
                 }

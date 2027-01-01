@@ -11,8 +11,8 @@ use super::app::{
     App, ConfirmKind, Focus, InputMode, OfferFetch, PendingBatch, Screen, ShopFocus,
     ShopTrackState, StatusLevel,
 };
-use crate::session::diff::render_pair;
 use crate::library::TrackRow;
+use crate::session::diff::render_pair;
 
 /// Takes `&mut App` for one reason: the help popup's scroll offset can only be
 /// clamped here, where the popup's final height is known.
@@ -62,8 +62,16 @@ fn draw_top_bar(f: &mut Frame, area: Rect, app: &App) {
     let title = Span::styled("rekord-ripper TUI", Style::new().bold().cyan());
     let opts = format!(
         "  replace={}  lock={}",
-        if app.session.copy_opts.replace { "ON" } else { "off" },
-        if app.session.copy_opts.lock { "ON" } else { "off" },
+        if app.session.copy_opts.replace {
+            "ON"
+        } else {
+            "off"
+        },
+        if app.session.copy_opts.lock {
+            "ON"
+        } else {
+            "off"
+        },
     );
     let rb = if app.session.rb_running {
         Span::styled("  rekordbox: RUNNING ", Style::new().fg(Color::Red).bold())
@@ -709,7 +717,10 @@ fn draw_pending_screen(f: &mut Frame, app: &App) {
     .split(f.area());
 
     let mut spans = vec![Span::styled("pending", Style::new().bold().magenta())];
-    spans.push(Span::raw(format!("  {} queued", app.session.queue.entries.len())));
+    spans.push(Span::raw(format!(
+        "  {} queued",
+        app.session.queue.entries.len()
+    )));
     if app.session.queue.any_in_flight() {
         spans.push(Span::styled("  working…", Style::new().fg(Color::Cyan)));
     }
@@ -773,7 +784,10 @@ fn draw_pending_list(f: &mut Frame, area: Rect, app: &App) {
         .border_style(Style::new().fg(Color::Cyan))
         // Not "DOWNLOADS": these have already downloaded, and the block above
         // holds the ones that have not.
-        .title(format!(" AWAITING TRANSFER ({}) ", app.session.queue.entries.len()));
+        .title(format!(
+            " AWAITING TRANSFER ({}) ",
+            app.session.queue.entries.len()
+        ));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -1357,9 +1371,9 @@ fn detail_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             }
             lines.push(Line::from(Span::styled(
                 match queued {
-                    Some(id) => format!(
-                        "queued transfer #{id} — press 'p' or run `pending --apply`"
-                    ),
+                    Some(id) => {
+                        format!("queued transfer #{id} — press 'p' or run `pending --apply`")
+                    }
                     None => "no source track selected; no transfer queued".into(),
                 },
                 Style::new().fg(Color::DarkGray),

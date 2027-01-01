@@ -130,10 +130,9 @@ impl Scheduler {
             };
             if let Some(msg) = Job::tick(slot, db, home, false) {
                 if slot.is_none() {
-                    let state: Option<String> = db
-                        .0
-                        .query_row("SELECT state FROM batch WHERE id=?1", [id], |r| r.get(0))
-                        .ok();
+                    let state: Option<String> =
+                        db.0.query_row("SELECT state FROM batch WHERE id=?1", [id], |r| r.get(0))
+                            .ok();
                     if state.as_deref() == Some("saved") {
                         self.saved.insert(id);
                     } else if state.as_deref() == Some("failed") {
@@ -221,10 +220,15 @@ impl Scheduler {
         e.pick.covered_by = None;
         e.set(db, "queued", "")?;
         if e.pick.is_album() {
-            batch::cover_album_siblings(db, &[e.clone()], &current_prices)?;
+            batch::cover_album_siblings(db, std::slice::from_ref(e), &current_prices)?;
         }
         tx.commit()?;
-        Ok(if self.paused { "Queued (paused)" } else { "Queued" }.into())
+        Ok(if self.paused {
+            "Queued (paused)"
+        } else {
+            "Queued"
+        }
+        .into())
     }
     pub fn toggle_pause(&mut self, db: &Inbox) -> Result<String> {
         ensure!(!self.preview, "Preview · queue disabled");
@@ -236,10 +240,7 @@ impl Scheduler {
         )?;
         if pause {
             recover(db)?;
-            db.0.execute(
-                "UPDATE batch SET note='Paused' WHERE state='queued'",
-                [],
-            )?;
+            db.0.execute("UPDATE batch SET note='Paused' WHERE state='queued'", [])?;
         } else {
             db.0.execute("UPDATE batch SET note='' WHERE state='queued'", [])?;
         }

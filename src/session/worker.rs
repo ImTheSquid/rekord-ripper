@@ -142,10 +142,7 @@ pub enum Job {
         playlist_id: Option<String>,
     },
     /// Probe one local file chosen to relocate an existing track row.
-    ProbeRelocate {
-        content_id: String,
-        path: PathBuf,
-    },
+    ProbeRelocate { content_id: String, path: PathBuf },
     /// Scan folder(s) for missing tracks and probe every unique match.
     AutoRelocateScan {
         targets: Vec<crate::relocate::MissingTrackSpec>,
@@ -492,8 +489,8 @@ impl Worker {
                             let results = paths
                                 .into_iter()
                                 .map(|path| {
-                                    let res = crate::audio::probe(&path)
-                                        .map_err(|e| format!("{e:#}"));
+                                    let res =
+                                        crate::audio::probe(&path).map_err(|e| format!("{e:#}"));
                                     (path, res)
                                 })
                                 .collect();
@@ -578,7 +575,10 @@ impl Worker {
                                 search_limit,
                                 &up_tx,
                             );
-                            if up_tx.send(Update::CoverSearched(Box::new(payload))).is_err() {
+                            if up_tx
+                                .send(Update::CoverSearched(Box::new(payload)))
+                                .is_err()
+                            {
                                 return;
                             }
                         }
@@ -595,7 +595,10 @@ impl Worker {
                                 timeout_secs,
                                 &up_tx,
                             );
-                            if up_tx.send(Update::CoverDownloaded(Box::new(payload))).is_err() {
+                            if up_tx
+                                .send(Update::CoverDownloaded(Box::new(payload)))
+                                .is_err()
+                            {
                                 return;
                             }
                         }
@@ -620,9 +623,7 @@ impl Worker {
     /// Submit a PhaseIt or Deck-load job onto the dedicated `rr-phaseit` thread
     /// (spawned lazily on first use).
     pub fn submit_phaseit(&mut self, job: PhaseItJob) -> bool {
-        if self.phaseit_jobs.is_none()
-            && self.spawn_phaseit_thread().is_err()
-        {
+        if self.phaseit_jobs.is_none() && self.spawn_phaseit_thread().is_err() {
             return false;
         }
         let kind = job.kind();
@@ -777,8 +778,8 @@ impl Worker {
         if phaseit_disconnected {
             self.phaseit_jobs = None;
             self.phaseit_updates = None;
-            let lost = self.outstanding_of(JobKind::Analyze)
-                + self.outstanding_of(JobKind::DeckLoad);
+            let lost =
+                self.outstanding_of(JobKind::Analyze) + self.outstanding_of(JobKind::DeckLoad);
             for _ in 0..lost {
                 self.outstanding = self.outstanding.saturating_sub(1);
                 out.push(Update::Failed("the PhaseIt worker stopped".into()));
@@ -917,7 +918,11 @@ fn run_cover_search_job(
             });
         });
 
-        let min_score = if single_track { 0 } else { BATCH_MIN_COVER_SCORE };
+        let min_score = if single_track {
+            0
+        } else {
+            BATCH_MIN_COVER_SCORE
+        };
         for g in groups {
             let Some(cid) = g.src_id else { continue };
             let mut ranked: Vec<_> = g
@@ -932,7 +937,9 @@ fn run_cover_search_job(
             let mut cands = Vec::new();
             for r in ranked {
                 let backend = r.offer.backend().to_string();
-                let Some(url) = r.offer.artwork_url else { continue };
+                let Some(url) = r.offer.artwork_url else {
+                    continue;
+                };
                 if url.is_empty() || !seen_urls.insert(url.clone()) {
                     continue;
                 }
@@ -1086,8 +1093,8 @@ fn run_phaseit_worker(rx: Receiver<PhaseItJob>, up_tx: Sender<Update>) {
     while let Ok(job) = rx.recv() {
         match job {
             PhaseItJob::DownloadModel { model_path } => {
-                let res = ensure_with_updates(model_path.as_deref(), &up_tx)
-                    .map_err(|e| e.to_string());
+                let res =
+                    ensure_with_updates(model_path.as_deref(), &up_tx).map_err(|e| e.to_string());
                 if up_tx.send(Update::ModelDownloaded(res)).is_err() {
                     return;
                 }
@@ -1152,7 +1159,11 @@ fn run_phaseit_worker(rx: Receiver<PhaseItJob>, up_tx: Sender<Update>) {
                         .as_ref()
                         .is_some_and(|(p, t, _)| *p == mp && *t == intra);
                     if !reuse {
-                        cached = Some((mp.clone(), intra, PhaseItEngine::load_with_threads(&mp, false, intra)?));
+                        cached = Some((
+                            mp.clone(),
+                            intra,
+                            PhaseItEngine::load_with_threads(&mp, false, intra)?,
+                        ));
                     }
                     cached.as_mut().unwrap().2.analyze_file(&audio_path, mode)
                 });

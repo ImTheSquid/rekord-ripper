@@ -719,7 +719,9 @@ fn main() -> Result<()> {
             yes,
             undo,
         )?,
-        Cmd::Playlist { cmd } => run_playlist(db.as_mut().expect("playlist needs the db"), safety, cmd)?,
+        Cmd::Playlist { cmd } => {
+            run_playlist(db.as_mut().expect("playlist needs the db"), safety, cmd)?
+        }
         Cmd::Fp { a, b, secs } => {
             let cfg = Config::load(&config_path)?;
             run_fp(&a, &b, secs.unwrap_or(cfg.fingerprint.window_secs), &cfg)?
@@ -2335,12 +2337,13 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
     // A playlist that holds tracks; folders and smart lists are refused by
     // the edit itself, with the path in the message.
     let target = |db: &MasterDb, spec: &str| playlists::resolve(db, spec).map(|n| n.id);
-    let pick = |db: &MasterDb, query: &[String], within: Option<&[String]>| -> Result<Vec<String>> {
-        Ok(select::pick(db, &query::join_argv(query), within)?
-            .into_iter()
-            .map(|h| h.id)
-            .collect())
-    };
+    let pick =
+        |db: &MasterDb, query: &[String], within: Option<&[String]>| -> Result<Vec<String>> {
+            Ok(select::pick(db, &query::join_argv(query), within)?
+                .into_iter()
+                .map(|h| h.id)
+                .collect())
+        };
 
     let (edit, write) = match cmd {
         PlaylistCmd::Undo { write } => {
@@ -2360,7 +2363,9 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
             let id = target(db, &playlist)?;
             let tracks = pick(db, &query, None)?;
             let before = match at {
-                Some(n) => playlists::members(db, &id)?.get(n.saturating_sub(1)).cloned(),
+                Some(n) => playlists::members(db, &id)?
+                    .get(n.saturating_sub(1))
+                    .cloned(),
                 None => None,
             };
             (
@@ -2372,10 +2377,20 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
                 write,
             )
         }
-        PlaylistCmd::Remove { playlist, write, query } => {
+        PlaylistCmd::Remove {
+            playlist,
+            write,
+            query,
+        } => {
             let id = target(db, &playlist)?;
             let tracks = pick(db, &query, Some(&playlists::members(db, &id)?))?;
-            (Edit::Remove { playlist: id, tracks }, write)
+            (
+                Edit::Remove {
+                    playlist: id,
+                    tracks,
+                },
+                write,
+            )
         }
         PlaylistCmd::Move {
             playlist,
@@ -2385,7 +2400,10 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
         } => {
             let id = target(db, &playlist)?;
             let tracks = pick(db, &query, Some(&playlists::members(db, &id)?))?;
-            (edit::plan_move(db, &id, &tracks, Dest::Index(to.saturating_sub(1)))?, write)
+            (
+                edit::plan_move(db, &id, &tracks, Dest::Index(to.saturating_sub(1)))?,
+                write,
+            )
         }
         PlaylistCmd::Delete { playlist, write } => (
             Edit::Discard {
@@ -2394,7 +2412,11 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
             },
             write,
         ),
-        PlaylistCmd::Create { name, folder, write } => {
+        PlaylistCmd::Create {
+            name,
+            folder,
+            write,
+        } => {
             let parent = match folder {
                 Some(f) => Some(target(db, &f)?),
                 None => None,
@@ -2444,7 +2466,10 @@ fn run_playlist(db: &mut MasterDb, safety: SafetyOpts, cmd: PlaylistCmd) -> Resu
             Some((path, note)) => edit::mark_undone(&path, note)?,
             None => {
                 edit::write_note(&backup, &applied)?;
-                eprintln!("undo with {}.", "rekord-ripper playlist undo --apply".bold());
+                eprintln!(
+                    "undo with {}.",
+                    "rekord-ripper playlist undo --apply".bold()
+                );
             }
         }
         Ok(())
@@ -2469,10 +2494,10 @@ struct AnalyzeArgs {
 }
 
 fn run_analyze(db: Option<&mut MasterDb>, safety: SafetyOpts, args: AnalyzeArgs) -> Result<()> {
-    use std::time::Instant;
     use owo_colors::OwoColorize;
     use phaseit::model::{PhaseItEngine, ensure_model};
     use phaseit::writeback::{SelectOpts, apply_plans, plan_track, select_tracks};
+    use std::time::Instant;
 
     // Standalone audio-file mode (no master.db needed).
     if let Some(audio_path) = &args.file {
@@ -2501,21 +2526,14 @@ fn run_analyze(db: Option<&mut MasterDb>, safety: SafetyOpts, args: AnalyzeArgs)
             println!("{}", serde_json::to_string_pretty(&output)?);
         } else {
             let g = &output.grid;
-            println!(
-                "{} {}",
-                "phaseit".cyan().bold(),
-                audio_path.display()
-            );
+            println!("{} {}", "phaseit".cyan().bold(), audio_path.display());
             println!("  {:<12} {:.2} BPM", "BPM".dimmed(), g.median_bpm);
             println!("  {:<12} {}", "Regime".dimmed(), g.regime);
             println!("  {:<12} {}/4", "Meter".dimmed(), g.dominant_meter);
             println!("  {:<12} {}", "Beats".dimmed(), g.beats.len());
             if !g.anchors_sec.is_empty() {
-                let anchors: Vec<String> = g
-                    .anchors_sec
-                    .iter()
-                    .map(|a| format!("{a:.2}s"))
-                    .collect();
+                let anchors: Vec<String> =
+                    g.anchors_sec.iter().map(|a| format!("{a:.2}s")).collect();
                 println!("  {:<12} {}", "Anchors".dimmed(), anchors.join(", "));
             }
             println!(
@@ -2597,7 +2615,10 @@ fn run_analyze(db: Option<&mut MasterDb>, safety: SafetyOpts, args: AnalyzeArgs)
         match plan_track(db, &mut engine, track, args.mode, args.lock) {
             Ok(plan) => {
                 let dt = t0.elapsed().as_secs_f64();
-                eprintln!(" {:.2} BPM ({}, {}/4, {:.2}s)", plan.new_bpm, plan.regime, plan.dominant_meter, dt);
+                eprintln!(
+                    " {:.2} BPM ({}, {}/4, {:.2}s)",
+                    plan.new_bpm, plan.regime, plan.dominant_meter, dt
+                );
                 plans.push(plan);
             }
             Err(e) => {

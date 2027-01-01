@@ -157,7 +157,9 @@ fn download_model<F: FnMut(u64, Option<u64>)>(dst: &Path, on_progress: &mut F) -
     let mut last_pct = 999u64;
 
     loop {
-        let n = reader.read(&mut buf).context("read model download stream")?;
+        let n = reader
+            .read(&mut buf)
+            .context("read model download stream")?;
         if n == 0 {
             break;
         }

@@ -518,10 +518,7 @@ mod tests {
         let selection = release(&s, listing)?.fetch.unwrap();
         let mut run = Run::open(home, &review, &selection, selection.album.clone().unwrap())?;
 
-        for (track_num, filename) in [
-            ("1/2", "track1.flac"),
-            ("2/2", "track2.flac"),
-        ] {
+        for (track_num, filename) in [("1/2", "track1.flac"), ("2/2", "track2.flac")] {
             let incoming = temp.path().join(filename);
             ensure!(
                 rekord_ripper::media_command("ffmpeg")

@@ -101,7 +101,8 @@ impl Session {
         let queued = self.queue_transfer_for(Some(src_id.to_string()), &[path.to_path_buf()]);
         match queued {
             Some(id) => {
-                self.status.ok(format!("Queued transfer #{id} for {title}."));
+                self.status
+                    .ok(format!("Queued transfer #{id} for {title}."));
                 self.after_queueing();
             }
             None => self
@@ -172,8 +173,18 @@ mod tests {
     #[test]
     fn importing_waits_for_rows_already_awaiting_a_yes() {
         // A second import would replace the confirmation being read.
-        let q = queue(vec![entry(1, State::AwaitingImport), entry(2, State::AwaitingImport)], &[2]);
-        assert_eq!(next_step(&q, true, true), Step::Check, "the imported one can still go");
+        let q = queue(
+            vec![
+                entry(1, State::AwaitingImport),
+                entry(2, State::AwaitingImport),
+            ],
+            &[2],
+        );
+        assert_eq!(
+            next_step(&q, true, true),
+            Step::Check,
+            "the imported one can still go"
+        );
         let q = queue(vec![entry(1, State::AwaitingImport)], &[]);
         assert_eq!(next_step(&q, true, true), Step::Idle);
     }
@@ -186,7 +197,13 @@ mod tests {
 
     #[test]
     fn nothing_starts_while_work_is_in_flight() {
-        let mut q = queue(vec![entry(1, State::AwaitingImport), entry(2, State::AwaitingImport)], &[2]);
+        let mut q = queue(
+            vec![
+                entry(1, State::AwaitingImport),
+                entry(2, State::AwaitingImport),
+            ],
+            &[2],
+        );
         q.set_work(
             1,
             EntryWork::Probing {
@@ -215,7 +232,11 @@ mod tests {
     #[test]
     fn settled_entries_are_left_alone() {
         let q = queue(
-            vec![entry(1, State::Applied), entry(2, State::Rejected), entry(3, State::Expired)],
+            vec![
+                entry(1, State::Applied),
+                entry(2, State::Rejected),
+                entry(3, State::Expired),
+            ],
             &[1, 2, 3],
         );
         assert_eq!(next_step(&q, true, false), Step::Idle);

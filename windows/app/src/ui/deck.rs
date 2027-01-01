@@ -8,9 +8,7 @@ use windows_reactor::*;
 
 use crate::artwork::ArtworkCache;
 use crate::messages::AppMessage;
-use crate::state::{
-    AppState, DeckCompareMode, DeckEditScope, display_title, slot_index_to_kind,
-};
+use crate::state::{AppState, DeckCompareMode, DeckEditScope, display_title, slot_index_to_kind};
 use crate::ui::{
     ACCENT_BLUE, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TONE_BAD, TONE_GOOD,
     TONE_PURPLE, TONE_WARN, cue_color, pill,
@@ -52,7 +50,10 @@ pub fn build_deck(
     };
 
     let mut meta_pills: Vec<View> = Vec::new();
-    if let Some(artist) = track.map(|t| t.row.artist.as_str()).filter(|a| !a.is_empty()) {
+    if let Some(artist) = track
+        .map(|t| t.row.artist.as_str())
+        .filter(|a| !a.is_empty())
+    {
         meta_pills.push(
             TextBlock::new()
                 .text(artist)
@@ -80,7 +81,10 @@ pub fn build_deck(
     let anchor_cnt = deck.active_anchors().len();
     if anchor_cnt > 0 {
         meta_pills.push(pill(
-            format!("{anchor_cnt} anchor{}", if anchor_cnt == 1 { "" } else { "s" }),
+            format!(
+                "{anchor_cnt} anchor{}",
+                if anchor_cnt == 1 { "" } else { "s" }
+            ),
             TONE_PURPLE,
         ));
     }
@@ -108,34 +112,33 @@ pub fn build_deck(
                 .children(meta_pills),
         );
 
-    let track_info = Grid::new()
-        .columns([GridLength::Auto, GridLength::Star(1.0)])
-        .column_spacing(8.0)
-        .vertical_alignment(VerticalAlignment::Center)
-        .children((
-            Border::new()
-                .vertical_alignment(VerticalAlignment::Center)
-                .grid_column(0)
-                .content(art_view),
-            Grid::new()
-                .rows([GridLength::Pixel(19.0), GridLength::Pixel(20.0)])
-                .vertical_alignment(VerticalAlignment::Center)
-                .children((
-                    TextBlock::new()
-                        .text(
-                            track
-                                .map(|t| display_title(&t.row))
-                                .unwrap_or("Select or double-click a track to inspect its beat grid"),
-                        )
-                        .font_size(13.0)
-                        .max_lines(1)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .text_trimming(TextTrimming::CharacterEllipsis)
-                        .grid_row(0),
-                    meta_row.grid_row(1),
-                ))
-                .grid_column(1),
-        ));
+    let track_info =
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::Star(1.0)])
+            .column_spacing(8.0)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children((
+                Border::new()
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(0)
+                    .content(art_view),
+                Grid::new()
+                    .rows([GridLength::Pixel(19.0), GridLength::Pixel(20.0)])
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .children((
+                        TextBlock::new()
+                            .text(track.map(|t| display_title(&t.row)).unwrap_or(
+                                "Select or double-click a track to inspect its beat grid",
+                            ))
+                            .font_size(13.0)
+                            .max_lines(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_trimming(TextTrimming::CharacterEllipsis)
+                            .grid_row(0),
+                        meta_row.grid_row(1),
+                    ))
+                    .grid_column(1),
+            ));
 
     // Holdable Pioneer CDJ CUE button
     let s_cd = sender.clone();
@@ -200,7 +203,9 @@ pub fn build_deck(
                 .on_click(move || {
                     let _ = s_play.send(AppMessage::DeckTogglePlay);
                 })
-                .tooltip("Play / Pause (Space) · Beat Jump: ← / → (±1 beat), Shift+← / → (±8 beats)"),
+                .tooltip(
+                    "Play / Pause (Space) · Beat Jump: ← / → (±1 beat), Shift+← / → (±8 beats)",
+                ),
             cue_btn,
             ToggleButton::new()
                 .content("♩")
@@ -451,7 +456,10 @@ pub fn build_deck(
                 )
                 .into(),
         );
-    } else if let Some(err) = snap.and_then(|s| s.error.as_ref()).filter(|e| !e.is_empty()) {
+    } else if let Some(err) = snap
+        .and_then(|s| s.error.as_ref())
+        .filter(|e| !e.is_empty())
+    {
         wf_layers.push(
             Border::new()
                 .padding(Thickness::xy(8.0, 4.0))

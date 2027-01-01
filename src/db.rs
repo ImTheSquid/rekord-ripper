@@ -109,11 +109,18 @@ impl MasterDb {
     /// An `ID` from `generate` that no row of `table` uses, tombstones included.
     ///
     /// `table` is interpolated: callers pass their own constants.
-    pub(crate) fn unused_id(&self, table: &str, mut generate: impl FnMut() -> String) -> Result<String> {
+    pub(crate) fn unused_id(
+        &self,
+        table: &str,
+        mut generate: impl FnMut() -> String,
+    ) -> Result<String> {
         let sql = format!("SELECT 1 FROM {table} WHERE ID = ?1");
         for _ in 0..64 {
             let candidate = generate();
-            let taken = self.conn.query_row(&sql, params![candidate], |_| Ok(())).optional()?;
+            let taken = self
+                .conn
+                .query_row(&sql, params![candidate], |_| Ok(()))
+                .optional()?;
             if taken.is_none() {
                 return Ok(candidate);
             }

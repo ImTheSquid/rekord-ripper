@@ -205,8 +205,9 @@ impl SoundCloud {
             return Err(BackendError::CredentialsUnusable {
                 backend: BackendId::SoundCloud,
                 detail: detail.clone(),
-                how_to_fix: "export a Netscape cookies.txt file (document.cookie omits HttpOnly cookies)"
-                    .into(),
+                how_to_fix:
+                    "export a Netscape cookies.txt file (document.cookie omits HttpOnly cookies)"
+                        .into(),
             });
         }
         let mut cmd = proc::capture(&self.yt_dlp);
@@ -754,21 +755,16 @@ fn parse_download_metadata(stdout: &str) -> DownloadMetadata {
                 .filter(|s| !s.is_empty());
             // `track` is the bare title where soundcloud has it; `title` often
             // carries an "Artist - Title" credit or promo hashtags instead.
-            let (title, artist) = if let Some(track) = v["track"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                (Some(track.to_string()), raw_artist.map(str::to_string))
-            } else if let Some(raw_title) = v["title"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                crate::audio::parse_unstructured_metadata(raw_artist, raw_title)
-            } else {
-                (None, raw_artist.map(str::to_string))
-            };
+            let (title, artist) =
+                if let Some(track) = v["track"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    (Some(track.to_string()), raw_artist.map(str::to_string))
+                } else if let Some(raw_title) =
+                    v["title"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    crate::audio::parse_unstructured_metadata(raw_artist, raw_title)
+                } else {
+                    (None, raw_artist.map(str::to_string))
+                };
             return DownloadMetadata {
                 artist,
                 title,
@@ -987,10 +983,9 @@ mod tests {
         assert!(orig2);
         assert!(!f2.iter().any(|x| x.is_lossless()));
 
-        let (_, exhausted) = parse_formats(
-            r#"{"downloadable":true,"has_downloads_left":false,"formats":[]}"#,
-        )
-        .unwrap();
+        let (_, exhausted) =
+            parse_formats(r#"{"downloadable":true,"has_downloads_left":false,"formats":[]}"#)
+                .unwrap();
         assert!(!exhausted);
     }
 

@@ -78,7 +78,8 @@ struct CoverReviewSheet: View {
                 .foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
                 if review.singleTrack, let item = review.tracks.first {
-                    let fullTrack = "\(item.title.isEmpty ? "(untitled)" : item.title)\(item.artist.isEmpty ? "" : " — \(item.artist)")"
+                    let fullTrack =
+                        "\(item.title.isEmpty ? "(untitled)" : item.title)\(item.artist.isEmpty ? "" : " — \(item.artist)")"
                     Text("Choose Cover Art").font(.headline)
                     Text(fullTrack)
                         .foregroundStyle(.secondary)
@@ -186,7 +187,8 @@ struct CoverReviewSheet: View {
                 ContentUnavailableView(
                     "No Online Matches Found",
                     systemImage: "photo.badge.exclamationmark",
-                    description: Text("No cover art was returned by enabled backends. You can still choose an image file from disk.")
+                    description: Text(
+                        "No cover art was returned by enabled backends. You can still choose an image file from disk.")
                 )
                 .frame(maxWidth: .infinity, minHeight: 180)
             } else {
@@ -264,7 +266,9 @@ struct CoverReviewSheet: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help("\(cand.offerArtist.isEmpty ? "" : "\(cand.offerArtist) — ")\(cand.offerTitle.isEmpty ? "(untitled)" : cand.offerTitle) (\(cand.backend), \(cand.score)%)")
+                        .help(
+                            "\(cand.offerArtist.isEmpty ? "" : "\(cand.offerArtist) — ")\(cand.offerTitle.isEmpty ? "(untitled)" : cand.offerTitle) (\(cand.backend), \(cand.score)%)"
+                        )
                     }
                 }
             }
@@ -280,20 +284,23 @@ struct CoverReviewSheet: View {
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 10) {
-                    Toggle("", isOn: Binding(
-                        get: { isIncluded },
-                        set: { on in
-                            if on {
-                                if item.localSource != nil {
-                                    selections[item.contentId] = .local
-                                } else if !item.candidates.isEmpty {
-                                    selections[item.contentId] = .candidate(0)
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { isIncluded },
+                            set: { on in
+                                if on {
+                                    if item.localSource != nil {
+                                        selections[item.contentId] = .local
+                                    } else if !item.candidates.isEmpty {
+                                        selections[item.contentId] = .candidate(0)
+                                    }
+                                } else {
+                                    selections.removeValue(forKey: item.contentId)
                                 }
-                            } else {
-                                selections.removeValue(forKey: item.contentId)
                             }
-                        }
-                    ))
+                        )
+                    )
                     .labelsHidden()
                     .toggleStyle(.checkbox)
 
@@ -314,7 +321,9 @@ struct CoverReviewSheet: View {
                         }
                         .font(.caption)
                     }
-                    .help(item.artist.isEmpty ? (item.title.isEmpty ? "(untitled)" : item.title) : "\(item.title) — \(item.artist)")
+                    .help(
+                        item.artist.isEmpty
+                            ? (item.title.isEmpty ? "(untitled)" : item.title) : "\(item.title) — \(item.artist)")
 
                     Spacer(minLength: 8)
 
@@ -413,9 +422,11 @@ struct CoverReviewSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Text("Embedding cover art modifies audio files (master.db is backed up first). Delete modified tracks from USB sticks in rekordbox before re-exporting.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(
+                "Embedding cover art modifies audio files (master.db is backed up first). Delete modified tracks from USB sticks in rekordbox before re-exporting."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -498,11 +509,12 @@ struct CoverReviewSheet: View {
             case .local:
                 out.append(CoverSelectionInput(content_id: item.contentId, kind: "local", value: ""))
             case let .candidate(idx) where idx < item.candidates.count:
-                out.append(CoverSelectionInput(
-                    content_id: item.contentId,
-                    kind: "url",
-                    value: item.candidates[idx].url
-                ))
+                out.append(
+                    CoverSelectionInput(
+                        content_id: item.contentId,
+                        kind: "url",
+                        value: item.candidates[idx].url
+                    ))
             case let .file(path):
                 out.append(CoverSelectionInput(content_id: item.contentId, kind: "file", value: path))
             default:
@@ -525,7 +537,7 @@ private struct RemoteCoverThumb: View {
                     case let .success(image):
                         image
                             .resizable()
-                            .aspectRatio(contentMode: .fill)
+                            .scaledToFill()
                     case .failure:
                         placeholder("exclamationmark.triangle")
                     default:
@@ -560,7 +572,7 @@ private struct LocalImageThumb: View {
             if let nsImg = NSImage(contentsOfFile: path) {
                 Image(nsImage: nsImg)
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
+                    .scaledToFill()
             } else {
                 ZStack {
                     Color.secondary.opacity(0.12)

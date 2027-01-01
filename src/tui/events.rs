@@ -95,7 +95,9 @@ fn handle_help(app: &mut App, key: KeyEvent) {
 fn has_pending_work(app: &App) -> bool {
     // Any kind of job, not just searches: quitting mid-fingerprint throws away
     // minutes of decoding with nothing to show for it.
-    !app.dst.selected.is_empty() || app.session.unresolved_errors || !app.session.work_in_flight().is_empty()
+    !app.dst.selected.is_empty()
+        || app.session.unresolved_errors
+        || !app.session.work_in_flight().is_empty()
 }
 
 fn try_quit(app: &mut App) {
@@ -204,18 +206,29 @@ fn handle_normal(app: &mut App, key: KeyEvent) {
             app.session.copy_opts.replace = !app.session.copy_opts.replace;
             app.session.status.info(format!(
                 "replace = {}",
-                if app.session.copy_opts.replace { "ON" } else { "off" }
+                if app.session.copy_opts.replace {
+                    "ON"
+                } else {
+                    "off"
+                }
             ));
         }
         (KeyCode::Char('l'), _) => {
             app.session.copy_opts.lock = !app.session.copy_opts.lock;
             app.session.status.info(format!(
                 "lock = {}",
-                if app.session.copy_opts.lock { "ON" } else { "off" }
+                if app.session.copy_opts.lock {
+                    "ON"
+                } else {
+                    "off"
+                }
             ));
         }
         (KeyCode::Char('R'), _) => match app.reload_db() {
-            Ok(()) => app.session.status.ok(format!("Reloaded {} rows.", app.session.rows.len())),
+            Ok(()) => app
+                .session
+                .status
+                .ok(format!("Reloaded {} rows.", app.session.rows.len())),
             Err(e) => app.session.status.err(format!("reload failed: {e}")),
         },
         (KeyCode::Enter, _) => app.build_pending(),

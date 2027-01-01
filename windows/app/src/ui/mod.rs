@@ -31,9 +31,9 @@ pub const TONE_PURPLE: Color = Color::argb(255, 178, 126, 255);
 /// Exact Rekordbox 7 "Colorful" palette for Hot Cues A..H (djmdCue.Kind).
 pub fn cue_color(kind: i64) -> Color {
     match kind {
-        1 => Color::argb(255, 235, 75, 113), // A #EB4B71
-        2 => Color::argb(255, 98, 170, 215), // B #62AAD7
-        3 => Color::argb(255, 140, 191, 82), // C #8CBF52
+        1 => Color::argb(255, 235, 75, 113),  // A #EB4B71
+        2 => Color::argb(255, 98, 170, 215),  // B #62AAD7
+        3 => Color::argb(255, 140, 191, 82),  // C #8CBF52
         5 => Color::argb(255, 162, 116, 247), // D #A274F7
         6 => Color::argb(255, 104, 207, 120), // E #68CF78
         7 => Color::argb(255, 209, 107, 50),  // F #D16B32

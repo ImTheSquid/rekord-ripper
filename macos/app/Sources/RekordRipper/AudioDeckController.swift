@@ -67,7 +67,7 @@ private struct MetronomeState: Sendable {
 private final class MetronomeDuckerAudioUnit: AUAudioUnit, @unchecked Sendable {
     static let componentDescription = AudioComponentDescription(
         componentType: kAudioUnitType_Effect,
-        componentSubType: 0x6D64_756B,      // 'mduk'
+        componentSubType: 0x6D64_756B, // 'mduk'
         componentManufacturer: 0x726B_6472, // 'rkdr'
         componentFlags: 0,
         componentFlagsMask: 0
@@ -95,7 +95,9 @@ private final class MetronomeDuckerAudioUnit: AUAudioUnit, @unchecked Sendable {
         options: AudioComponentInstantiationOptions = []
     ) throws {
         try super.init(componentDescription: componentDescription, options: options)
-        let defaultFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        guard let defaultFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2) else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FormatNotSupported))
+        }
         _inputBus = try AUAudioUnitBus(format: defaultFormat)
         _outputBus = try AUAudioUnitBus(format: defaultFormat)
         _inputBusses = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [_inputBus])
@@ -247,7 +249,8 @@ private final class MetronomeDuckerAudioUnit: AUAudioUnit, @unchecked Sendable {
 
                         let depth = min(0.80, max(0.0, st.volume * (triggerDownbeat ? 0.72 : 0.62)))
                         if depth > 0.001 {
-                            let holdSec = triggerDownbeat
+                            let holdSec =
+                                triggerDownbeat
                                 ? MetronomeState.duckHoldDownbeatSec
                                 : MetronomeState.duckHoldBeatSec
                             st.duckTarget = 1.0 - depth
@@ -262,7 +265,9 @@ private final class MetronomeDuckerAudioUnit: AUAudioUnit, @unchecked Sendable {
                         let attack = min(1.0, elapsed / max(1.0, 0.0008 * sr))
                         let decay = exp(-6.2 * progress)
                         let transient = elapsed < (0.0018 * sr) ? 0.45 * sin(3.5 * st.clickPhase) : 0.0
-                        let tone = 0.62 * sin(st.clickPhase) + 0.28 * sin(2.0 * st.clickPhase) + 0.14 * sin(3.0 * st.clickPhase) + transient
+                        let tone =
+                            0.62 * sin(st.clickPhase) + 0.28 * sin(2.0 * st.clickPhase) + 0.14
+                            * sin(3.0 * st.clickPhase) + transient
                         let raw = Float(tone * attack * decay) * st.clickGain
                         clickSample = tanh(raw) * 0.96
                         st.clickPhase += 2.0 * Double.pi * st.clickFreq * dt
@@ -286,11 +291,11 @@ private final class MetronomeDuckerAudioUnit: AUAudioUnit, @unchecked Sendable {
 
                     let duck = st.duckGain
                     if let out0 {
-                        let dry0: Float = (inputIsSilent || in0 == nil) ? 0 : in0![i]
+                        let dry0: Float = if !inputIsSilent, let in0 { in0[i] } else { 0 }
                         out0[i] = softLimit(dry0 * duck + clickSample)
                     }
                     if let out1 {
-                        let dry1: Float = (inputIsSilent || in1 == nil) ? 0 : in1![i]
+                        let dry1: Float = if !inputIsSilent, let in1 { in1[i] } else { 0 }
                         out1[i] = softLimit(dry1 * duck + clickSample)
                     }
                 }
@@ -471,10 +476,10 @@ final class AudioDeckController {
         }
 
         if let nodeTime = playerNode.lastRenderTime,
-           nodeTime.isHostTimeValid,
-           nodeTime.hostTime != lastSeenRenderHostTime,
-           let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
-           playerTime.sampleTime >= 0
+            nodeTime.isHostTimeValid,
+            nodeTime.hostTime != lastSeenRenderHostTime,
+            let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+            playerTime.sampleTime >= 0
         {
             lastSeenRenderHostTime = nodeTime.hostTime
             let sampleSec = Double(scheduleStartFrame + playerTime.sampleTime) / fileSampleRate
@@ -546,7 +551,9 @@ final class AudioDeckController {
             $0.volume = vol
         }
 
-        let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: sr, channels: ch)!
+        guard let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: sr, channels: ch) else {
+            return
+        }
         _ = MetronomeDuckerAudioUnit.registerOnce
         let ducker = AVAudioUnitEffect(audioComponentDescription: MetronomeDuckerAudioUnit.componentDescription)
         if let duckerAU = ducker.auAudioUnit as? MetronomeDuckerAudioUnit {
@@ -572,7 +579,7 @@ final class AudioDeckController {
 
     /// Real-time CDJ/vinyl scrub synthesizer created in a `nonisolated` context
     /// (zero `@MainActor` assertions on CoreAudio's IO thread).
-    private nonisolated static func makeScrubNode(
+    nonisolated private static func makeScrubNode(
         format: AVAudioFormat,
         lock: OSAllocatedUnfairLock<ScrubState>
     ) -> AVAudioSourceNode {
@@ -580,7 +587,7 @@ final class AudioDeckController {
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let count = Int(frameCount)
             guard count > 0, !abl.isEmpty,
-                  let firstPtr = abl[0].mData?.assumingMemoryBound(to: Float.self)
+                let firstPtr = abl[0].mData?.assumingMemoryBound(to: Float.self)
             else { return noErr }
 
             lock.withLockUnchecked { st in
@@ -589,7 +596,7 @@ final class AudioDeckController {
                 let maxPos = Double(max(0, n - 2))
                 let targetPos = max(0.0, min(st.targetSec * st.pcmSampleRate, maxPos))
 
-                guard n >= 2, (st.isScrubbing || abs(st.vel) > 1.0 || abs(st.dcPrevOut) > 1e-4) else {
+                guard n >= 2, st.isScrubbing || abs(st.vel) > 1.0 || abs(st.dcPrevOut) > 1e-4 else {
                     for buf in abl {
                         if let ptr = buf.mData?.assumingMemoryBound(to: Float.self) {
                             for i in 0..<count { ptr[i] = 0 }
@@ -684,7 +691,7 @@ final class AudioDeckController {
 
     /// Created in a `nonisolated` context so Swift 6 never attaches a `@MainActor`
     /// runtime isolation assertion to CoreAudio's real-time IO render thread.
-    private nonisolated static func makeMetronomeNode(
+    nonisolated private static func makeMetronomeNode(
         format: AVAudioFormat,
         lock: OSAllocatedUnfairLock<MetronomeState>
     ) -> AVAudioSourceNode {
@@ -761,7 +768,9 @@ final class AudioDeckController {
                         let decay = exp(-6.2 * progress)
                         // Sharp percussive transient + 3-harmonic resonant click, soft-limited with tanh.
                         let transient = elapsed < (0.0018 * st.sampleRate) ? 0.45 * sin(3.5 * st.clickPhase) : 0.0
-                        let tone = 0.62 * sin(st.clickPhase) + 0.28 * sin(2.0 * st.clickPhase) + 0.14 * sin(3.0 * st.clickPhase) + transient
+                        let tone =
+                            0.62 * sin(st.clickPhase) + 0.28 * sin(2.0 * st.clickPhase) + 0.14
+                            * sin(3.0 * st.clickPhase) + transient
                         let raw = Float(tone * attack * decay) * st.clickGain
                         firstPtr[i] = tanh(raw) * 0.96
                         st.clickPhase += 2.0 * Double.pi * st.clickFreq * dt
@@ -780,7 +789,7 @@ final class AudioDeckController {
         }
     }
 
-    private nonisolated static func scheduleSegmentNonisolated(
+    nonisolated private static func scheduleSegmentNonisolated(
         player: AVAudioPlayerNode,
         file: AVAudioFile,
         startingFrame: AVAudioFramePosition,
@@ -1214,10 +1223,10 @@ final class AudioDeckController {
         playheadSec = sec
         // Anchor metronome directly to AVAudioPlayerNode's exact CoreAudio hostTime <-> sampleTime!
         if let nodeTime = playerNode.lastRenderTime,
-           nodeTime.isHostTimeValid,
-           let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
-           playerTime.sampleTime >= 0,
-           fileSampleRate > 0
+            nodeTime.isHostTimeValid,
+            let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+            playerTime.sampleTime >= 0,
+            fileSampleRate > 0
         {
             let sampleSec = Double(scheduleStartFrame + playerTime.sampleTime) / fileSampleRate
             let renderHostSec = AVAudioTime.seconds(forHostTime: nodeTime.hostTime)

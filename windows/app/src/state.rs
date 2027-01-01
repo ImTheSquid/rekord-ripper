@@ -188,7 +188,10 @@ impl DeckState {
                 self.grid_dirty = true;
                 self.sync_bpm_input();
             }
-        } else if !self.grid_dirty && !snap.existing_beats.is_empty() && self.working_beats.is_empty() {
+        } else if !self.grid_dirty
+            && !snap.existing_beats.is_empty()
+            && self.working_beats.is_empty()
+        {
             self.baseline_beats = snap.existing_beats.clone();
             self.baseline_anchors = derive_anchors(&snap.existing_beats);
             self.working_beats = snap.existing_beats.clone();
@@ -196,11 +199,20 @@ impl DeckState {
             self.sync_bpm_input();
         }
 
-        if !track_changed && !self.cues_dirty && !snap.existing_cues.is_empty() && self.working_cues.is_empty() {
+        if !track_changed
+            && !self.cues_dirty
+            && !snap.existing_cues.is_empty()
+            && self.working_cues.is_empty()
+        {
             self.working_cues = snap.existing_cues.clone();
         }
 
-        if !has_staged && !self.grid_dirty && !self.cues_dirty && !snap.loading && !snap.phaseit_busy {
+        if !has_staged
+            && !self.grid_dirty
+            && !self.cues_dirty
+            && !snap.loading
+            && !snap.phaseit_busy
+        {
             self.save_status.clear();
         }
         self.snapshot = Some(snap);
@@ -1011,7 +1023,11 @@ impl AppState {
         // Auto-present newly arrived confirmations if none is currently open.
         if let Some(req_kind) = snap.open_confirm_request {
             self.presented_confirm = Some(req_kind);
-        } else if let Some(new_c) = self.confirmations.iter().find(|c| !prev_kinds.contains(&c.kind)) {
+        } else if let Some(new_c) = self
+            .confirmations
+            .iter()
+            .find(|c| !prev_kinds.contains(&c.kind))
+        {
             crate::os_win::notify_if_inactive("Rekord Ripper — Review Ready", &new_c.view.title);
             if self.presented_confirm.is_none() {
                 self.presented_confirm = Some(new_c.kind);
@@ -1095,7 +1111,10 @@ impl AppState {
                     let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("");
                     let detail = row.get("detail").and_then(|v| v.as_str()).unwrap_or("");
                     let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                    let local_title = row.get("local_title").and_then(|v| v.as_str()).unwrap_or("");
+                    let local_title = row
+                        .get("local_title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     format!("{title} {local_title} {detail} {source}").to_lowercase()
                 })
                 .collect();

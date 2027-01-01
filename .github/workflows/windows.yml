@@ -103,16 +103,30 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
-      - name: Install ffmpeg for discovery audio tests
+      - name: Install ffmpeg and swiftlint
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install ffmpeg
+        run: brew install ffmpeg swiftlint
+
+      - name: Check Swift formatting and lint
+        run: |
+          swift format format -i -r -p macos/app/Sources/RekordRipper
+          git diff --exit-code -- macos/app/Sources/RekordRipper
+          swiftlint lint --strict
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+
+      - name: Check Rust formatting and clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path windows/app/Cargo.toml -- --check
+          cargo clippy -p rekord-ripper -p rekord-ripper-discovery --all-targets --locked -- -D warnings
 
       - name: Test rekord-ripper and discovery crates
         run: |

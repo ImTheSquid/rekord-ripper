@@ -82,12 +82,10 @@ pub fn combine_title_and_mix(title: &str, mix_name: Option<&str>) -> String {
     if title.is_empty() {
         return mix.to_owned();
     }
-    let clean_mix = mix.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']')).trim();
-    if !clean_mix.is_empty()
-        && title
-            .to_lowercase()
-            .contains(&clean_mix.to_lowercase())
-    {
+    let clean_mix = mix
+        .trim_matches(|c| matches!(c, '(' | ')' | '[' | ']'))
+        .trim();
+    if !clean_mix.is_empty() && title.to_lowercase().contains(&clean_mix.to_lowercase()) {
         return title.to_owned();
     }
     if mix.starts_with('(') || mix.starts_with('[') {
@@ -238,8 +236,12 @@ pub fn load_rows(db: &MasterDb) -> Result<Vec<TrackRow>> {
         let org_path = r.get::<_, Option<String>>("OrgFolderPath")?;
         let path = path.as_deref();
         let origin = crate::format::origin(row.file_type, path, r.get("ServiceID")?);
-        let present =
-            crate::presence::check_with_cloud(origin, path, org_path.as_deref(), cloud_root.as_deref());
+        let present = crate::presence::check_with_cloud(
+            origin,
+            path,
+            org_path.as_deref(),
+            cloud_root.as_deref(),
+        );
         row.tags = crate::format::track_tags(crate::format::TrackFacts {
             origin,
             file_type: row.file_type,

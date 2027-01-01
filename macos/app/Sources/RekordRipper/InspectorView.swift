@@ -32,7 +32,8 @@ struct TrackInspector: View {
             VStack(alignment: .leading, spacing: 18) {
                 TrackHeader(track: track)
                 if let lengthSecs = track.lengthSecs, lengthSecs > 0 {
-                    let activeMarks: [CueMark] = (model.deckShown && model.deck.trackId == track.id)
+                    let activeMarks: [CueMark] =
+                        (model.deckShown && model.deck.trackId == track.id)
                         ? model.deckCues
                         : (inspection?.cueMarks ?? [])
                     CueStrip(marks: activeMarks, lengthMs: lengthSecs * 1000)
@@ -149,7 +150,9 @@ struct CueStrip: View {
 
     var body: some View {
         Canvas { ctx, size in
-            ctx.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4), with: .color(.secondary.opacity(0.15)))
+            ctx.fill(
+                Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4),
+                with: .color(.secondary.opacity(0.15)))
             func x(_ ms: Int64) -> CGFloat { size.width * CGFloat(min(max(ms, 0), lengthMs)) / CGFloat(lengthMs) }
             for m in marks {
                 let colour = m.displayColor
@@ -276,11 +279,13 @@ struct BeatGridSection: View {
             .disabled(!canAnalyze || model.analyze.busy)
 
             if !canAnalyze {
-                Text(track.origin == .stream
-                    ? "Beat-grid analysis requires a local or cloud-synced audio file."
-                    : "Audio file is missing on disk.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(
+                    track.origin == .stream
+                        ? "Beat-grid analysis requires a local or cloud-synced audio file."
+                        : "Audio file is missing on disk."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
         }
     }
@@ -364,10 +369,11 @@ struct CoverArtSection: View {
             }
 
             if track.artworkPath != nil, !twinsWithoutArt.isEmpty {
-                Button(twinsWithoutArt.count == 1
-                    ? "Copy Art to Matching Track"
-                    : "Copy Art to \(twinsWithoutArt.count) Matching Tracks")
-                {
+                Button(
+                    twinsWithoutArt.count == 1
+                        ? "Copy Art to Matching Track"
+                        : "Copy Art to \(twinsWithoutArt.count) Matching Tracks"
+                ) {
                     model.copyCoverArt(from: track.id, to: twinsWithoutArt.map(\.id))
                 }
                 .controlSize(.small)
@@ -375,11 +381,13 @@ struct CoverArtSection: View {
             }
 
             if !canFetch {
-                Text(track.origin == .stream
-                    ? "Online cover fetch requires a local or cloud-synced audio file. You can still copy art from another track."
-                    : "Audio file is missing on disk.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(
+                    track.origin == .stream
+                        ? "Online cover fetch requires a local or cloud-synced audio file. You can still copy art from another track."
+                        : "Audio file is missing on disk."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
         }
     }
@@ -404,9 +412,9 @@ struct BetterCopiesSection: View {
                     ProgressView().controlSize(.small)
                 } else if state != nil || !offers.isEmpty {
                     Button("Search Again", systemImage: "arrow.clockwise") { model.research(track.id) }
-                    .labelStyle(.iconOnly)
-                    .controlSize(.small)
-                    .help("Search Again")
+                        .labelStyle(.iconOnly)
+                        .controlSize(.small)
+                        .help("Search Again")
                 }
             }
             if offers.isEmpty {
@@ -587,10 +595,12 @@ struct CopyAnalysisSection: View {
                 if !outgoing.isEmpty {
                     ForEach(outgoing) { s in
                         if let twin = model.track(s.id) {
-                            Toggle(isOn: Binding(
-                                get: { checked.contains(s.id) },
-                                set: { if $0 { checked.insert(s.id) } else { checked.remove(s.id) } }
-                            )) {
+                            Toggle(
+                                isOn: Binding(
+                                    get: { checked.contains(s.id) },
+                                    set: { if $0 { checked.insert(s.id) } else { checked.remove(s.id) } }
+                                )
+                            ) {
                                 TwinLabel(track: twin)
                             }
                         }
@@ -734,16 +744,19 @@ struct MultiInspector: View {
                                     Text(srcTrack.displayTitle)
                                         .font(.caption.weight(.medium))
                                         .lineLimit(1)
-                                    Text("Copies to \(tracks.count - 1) other \(tracks.count == 2 ? "track" : "tracks")")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                    Text(
+                                        "Copies to \(tracks.count - 1) other \(tracks.count == 2 ? "track" : "tracks")"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                                 }
                             }
                         }
-                        Button(tracks.count == 2
-                            ? "Copy Cover Art to Other Track"
-                            : "Copy Cover Art to \(tracks.count - 1) Other Tracks")
-                        {
+                        Button(
+                            tracks.count == 2
+                                ? "Copy Cover Art to Other Track"
+                                : "Copy Cover Art to \(tracks.count - 1) Other Tracks"
+                        ) {
                             if let artSource {
                                 model.copyCoverArt(from: artSource, to: tracks.map(\.id))
                             }

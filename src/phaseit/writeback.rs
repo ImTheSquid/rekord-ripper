@@ -116,7 +116,8 @@ impl DbTrackRow {
     fn resolve_audio_path(&self, cloud_roots: &[PathBuf]) -> Option<PathBuf> {
         let candidates = [self.folder_path.as_deref(), self.org_folder_path.as_deref()];
         for p in candidates.into_iter().flatten() {
-            if (p.starts_with('/') || p.contains(":\\") || p.contains(":/")) && Path::new(p).exists()
+            if (p.starts_with('/') || p.contains(":\\") || p.contains(":/"))
+                && Path::new(p).exists()
             {
                 return Some(PathBuf::from(p));
             }
@@ -171,7 +172,9 @@ pub fn select_tracks(db: &MasterDb, opts: &SelectOpts) -> Result<SelectionReport
         _ => None,
     };
     let playlists = match &parsed_query {
-        Some(q) if q.touches_playlists() => crate::playlists::blobs_by_track(db).unwrap_or_default(),
+        Some(q) if q.touches_playlists() => {
+            crate::playlists::blobs_by_track(db).unwrap_or_default()
+        }
         _ => HashMap::new(),
     };
 
@@ -322,8 +325,7 @@ pub fn plan_track(
 /// 4. Writes each updated `ANLZ0000.DAT` / `ANLZ0000.EXT` atomically via sibling
 ///    temp file + rename.
 pub fn apply_plans(db: &mut MasterDb, plans: &[TrackAnalysisPlan]) -> Result<PathBuf> {
-    apply_plans_with_backup(db, plans, true)?
-        .ok_or_else(|| anyhow!("expected backup path"))
+    apply_plans_with_backup(db, plans, true)?.ok_or_else(|| anyhow!("expected backup path"))
 }
 
 /// Apply beat-grid plans, optionally skipping `db.backup()` when the caller
@@ -361,7 +363,11 @@ pub fn apply_plans_with_backup(
     }
 
     // 2. Backup before any DB mutation when requested.
-    let backup_path = if take_backup { Some(db.backup()?) } else { None };
+    let backup_path = if take_backup {
+        Some(db.backup()?)
+    } else {
+        None
+    };
 
     // 3. Single atomic SQLite transaction for all tracks in the batch.
     let tx = db.conn.transaction()?;

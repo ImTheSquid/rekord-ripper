@@ -179,7 +179,11 @@ mod tests {
             &crate::session::collections::Scope::Playlist("pl-1".into()),
             "",
         );
-        assert_eq!(after.len(), 1, "ghost neighbor track must not appear in playlist");
+        assert_eq!(
+            after.len(),
+            1,
+            "ghost neighbor track must not appear in playlist"
+        );
         assert_eq!(session.rows[after[0]].id, "t1");
         assert_eq!(session.row_index_by_id.get("t2"), None);
         assert_eq!(session.row_index_by_id.get("t3"), Some(&1));

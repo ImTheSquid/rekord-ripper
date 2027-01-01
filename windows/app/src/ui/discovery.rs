@@ -6,17 +6,15 @@
 //!
 //! 1:1 parity with `macos/app/Sources/RekordRipper/DiscoveryView.swift`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use windows_reactor::*;
 
 use crate::messages::AppMessage;
-use crate::state::{
-    AppState, DiscoveryBatchSort, DiscoverySnapshot, DiscoverySort, DiscoveryTab,
-};
+use crate::state::{AppState, DiscoveryBatchSort, DiscoverySnapshot, DiscoverySort, DiscoveryTab};
 use crate::ui::{
     ACCENT_BLUE, BG_ELEVATED, BG_ROW_ALT, BG_SELECTION, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED,
     TONE_BAD, TONE_GOOD, TONE_WARN, callout, pill, section_header,
@@ -51,7 +49,12 @@ fn cart_ready_jobs(d: &DiscoverySnapshot) -> Vec<&serde_json::Value> {
 fn bandcamp_cart_configured(state: &AppState) -> bool {
     ["bandcamp.identity_cookie", "bandcamp.cart_client_id"]
         .iter()
-        .all(|k| state.credentials.iter().any(|(c, st)| c.key == *k && st.set))
+        .all(|k| {
+            state
+                .credentials
+                .iter()
+                .any(|(c, st)| c.key == *k && st.set)
+        })
 }
 
 fn jobs_state_map(d: &DiscoverySnapshot) -> HashMap<i64, String> {
@@ -108,10 +111,7 @@ pub fn visible_discovery_rows(state: &AppState) -> Vec<&serde_json::Value> {
         DiscoverySort::AwaitingSource => {
             filtered_rows.sort_by(|(ia, a), (ib, b)| {
                 let rank = |row: &serde_json::Value| -> u8 {
-                    let status = row
-                        .get("status")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
                     let job_state = row_id(row)
                         .and_then(|id| jobs_by_id.get(&id).map(String::as_str))
                         .unwrap_or("");
@@ -320,9 +320,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             ));
         }
         Some("toggle_pause") => {
-            let _ = s_act.send(AppMessage::DiscoveryCommand(
-                r#"{"action":"pause"}"#.into(),
-            ));
+            let _ = s_act.send(AppMessage::DiscoveryCommand(r#"{"action":"pause"}"#.into()));
         }
         Some("cart_review") => {
             let _ = s_act.send(AppMessage::DiscoveryOpenCartReview);
@@ -376,9 +374,8 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             Button::new()
                 .content("Review All…")
                 .on_click(move || {
-                    let _ = s_rev_all.send(AppMessage::DiscoveryReviewBatch(
-                        wanted_for_btn.clone(),
-                    ));
+                    let _ =
+                        s_rev_all.send(AppMessage::DiscoveryReviewBatch(wanted_for_btn.clone()));
                 })
                 .into(),
         );
@@ -397,12 +394,7 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 .into(),
         );
     }
-    header_right.push(
-        Button::new()
-            .content("Actions ▾")
-            .menu(actions_menu)
-            .into(),
-    );
+    header_right.push(Button::new().content("Actions ▾").menu(actions_menu).into());
     header_right.push(
         ToggleButton::new()
             .content(if d.live { "● Live" } else { "Preview" })
@@ -464,7 +456,11 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
             format!(
                 "Loading metadata for {} {}…",
                 loading_count,
-                if loading_count == 1 { "track" } else { "tracks" }
+                if loading_count == 1 {
+                    "track"
+                } else {
+                    "tracks"
+                }
             )
         };
         let sub = if d.syncing && loading_count > 0 {
@@ -573,8 +569,12 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
         top_items.push(
             Border::new()
                 .padding(Thickness::xy(12.0, 8.0))
-                .background(Brush::Solid(Color::argb(36, TONE_BAD.r, TONE_BAD.g, TONE_BAD.b)))
-                .border_brush(Brush::Solid(Color::argb(120, TONE_BAD.r, TONE_BAD.g, TONE_BAD.b)))
+                .background(Brush::Solid(Color::argb(
+                    36, TONE_BAD.r, TONE_BAD.g, TONE_BAD.b,
+                )))
+                .border_brush(Brush::Solid(Color::argb(
+                    120, TONE_BAD.r, TONE_BAD.g, TONE_BAD.b,
+                )))
                 .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
                 .content(
                     Grid::new()
@@ -690,7 +690,10 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 let row = &rows_rc[pos];
                 let group = row_group(row);
                 let status = row.get("status").and_then(|v| v.as_str()).unwrap_or(group);
-                let loading = row.get("loading").and_then(|v| v.as_bool()).unwrap_or(false);
+                let loading = row
+                    .get("loading")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let title = row
                     .get("title")
                     .and_then(|v| v.as_str())
@@ -719,20 +722,19 @@ pub fn build_discovery_view(state: &AppState, sender: LocalSender<AppMessage>) -
                 };
                 // Right-clicking any row in a multi-selection operates on the
                 // entire selected batch (1:1 parity with macOS Table context menu).
-                let target_rows: Vec<&serde_json::Value> = if selected_keys.len() > 1
-                    && selected_keys.contains(&key)
-                {
-                    rows_rc
-                        .iter()
-                        .filter(|r| {
-                            r.get("key")
-                                .and_then(|v| v.as_str())
-                                .is_some_and(|k| selected_keys.contains(k))
-                        })
-                        .collect()
-                } else {
-                    vec![row]
-                };
+                let target_rows: Vec<&serde_json::Value> =
+                    if selected_keys.len() > 1 && selected_keys.contains(&key) {
+                        rows_rc
+                            .iter()
+                            .filter(|r| {
+                                r.get("key")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|k| selected_keys.contains(k))
+                            })
+                            .collect()
+                    } else {
+                        vec![row]
+                    };
                 let ctx_menu = build_rows_context_menu(
                     &target_rows,
                     live,
@@ -1116,8 +1118,7 @@ fn build_rows_context_menu(
                     serde_json::json!({"action":"match","id":id,"path":cp}).to_string()
                 })
                 .collect();
-            let remove_keys: Vec<String> =
-                accept_pairs.iter().map(|(_, _, k)| k.clone()).collect();
+            let remove_keys: Vec<String> = accept_pairs.iter().map(|(_, _, k)| k.clone()).collect();
             let _ = sender.send(AppMessage::DiscoveryBatchCommands { cmds, remove_keys });
         }
         Some("dismiss_match") => {
@@ -1309,19 +1310,24 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
                 )
                 .into()
         } else {
-            let mut ordered: Vec<(usize, &serde_json::Value)> =
-                items.iter().enumerate().collect();
+            let mut ordered: Vec<(usize, &serde_json::Value)> = items.iter().enumerate().collect();
             match state.discovery_batch_sort {
                 DiscoveryBatchSort::Default => {}
                 DiscoveryBatchSort::AwaitingSource => {
                     ordered.sort_by(|(ia, a), (ib, b)| {
                         let tier = |item: &serde_json::Value| -> u8 {
-                            let approved =
-                                item.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let covered =
-                                item.get("covered").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let included =
-                                item.get("included").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let approved = item
+                                .get("approved")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let covered = item
+                                .get("covered")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let included = item
+                                .get("included")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
                             let has_sources = item
                                 .get("sources")
                                 .and_then(|v| v.as_array())
@@ -1344,12 +1350,18 @@ fn build_batch_review_workspace(state: &AppState, sender: LocalSender<AppMessage
                 DiscoveryBatchSort::Source => {
                     ordered.sort_by(|(ia, a), (ib, b)| {
                         let key = |item: &serde_json::Value| -> (u8, String, String) {
-                            let approved =
-                                item.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let covered =
-                                item.get("covered").and_then(|v| v.as_bool()).unwrap_or(false);
-                            let included =
-                                item.get("included").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let approved = item
+                                .get("approved")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let covered = item
+                                .get("covered")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            let included = item
+                                .get("included")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
                             let provider = item
                                 .get("provider")
                                 .and_then(|v| v.as_str())
@@ -1636,7 +1648,10 @@ fn build_batch_item_row(
     let provider = item.get("provider").and_then(|v| v.as_str());
     let offer = item.get("offer").and_then(|v| v.as_str());
     let price = item.get("price").and_then(|v| v.as_str()).unwrap_or("");
-    let covered = item.get("covered").and_then(|v| v.as_bool()).unwrap_or(false);
+    let covered = item
+        .get("covered")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let included = item
         .get("included")
         .and_then(|v| v.as_bool())
@@ -2421,12 +2436,11 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                                     .is_enabled(d.searching_soulseek_id.is_none())
                                     .padding(Thickness::xy(8.0, 2.0))
                                     .on_click(move || {
-                                        let _ = s_slsk.send(
-                                            AppMessage::DiscoveryOpenSoulseekSearch {
+                                        let _ =
+                                            s_slsk.send(AppMessage::DiscoveryOpenSoulseekSearch {
                                                 id,
                                                 title: t_slsk.clone(),
-                                            },
-                                        );
+                                            });
                                     }),
                                 Button::new()
                                     .content("Refresh")
@@ -2448,7 +2462,9 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                 if d.offers.is_empty() {
                     sections.push(
                         TextBlock::new()
-                            .text("No offers found yet — click Refresh or check Sources in Settings.")
+                            .text(
+                                "No offers found yet — click Refresh or check Sources in Settings.",
+                            )
                             .font_size(11.5)
                             .foreground(Brush::Solid(TEXT_MUTED))
                             .text_wrapping(TextWrapping::Wrap)
@@ -2657,7 +2673,10 @@ pub fn build_discovery_inspector(state: &AppState, sender: LocalSender<AppMessag
                         .into(),
                 );
             }
-            if matches!(jstate, "browser" | "opened" | "queued" | "running" | "failed") {
+            if matches!(
+                jstate,
+                "browser" | "opened" | "queued" | "running" | "failed"
+            ) {
                 let s_pick = sender.clone();
                 jbtns.push(
                     Button::new()

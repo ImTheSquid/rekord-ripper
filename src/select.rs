@@ -65,7 +65,10 @@ pub fn pick(db: &MasterDb, query: &str, within: Option<&[String]>) -> Result<Vec
     let by_id: std::collections::HashMap<&str, &crate::library::TrackRow> =
         rows.iter().map(|r| (r.id.as_str(), r)).collect();
     let pool: Vec<&crate::library::TrackRow> = match within {
-        Some(ids) => ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect(),
+        Some(ids) => ids
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()).copied())
+            .collect(),
         None => rows.iter().collect(),
     };
 
@@ -85,7 +88,11 @@ pub fn pick(db: &MasterDb, query: &str, within: Option<&[String]>) -> Result<Vec
     if parsed.is_empty() {
         bail!("{query:?} does not filter anything");
     }
-    let matched: Vec<Hit> = pool.into_iter().filter(|r| parsed.matches(r.fields())).map(hit).collect();
+    let matched: Vec<Hit> = pool
+        .into_iter()
+        .filter(|r| parsed.matches(r.fields()))
+        .map(hit)
+        .collect();
     if matched.is_empty() {
         bail!("{query:?} matched no tracks");
     }

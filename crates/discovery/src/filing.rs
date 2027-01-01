@@ -373,8 +373,7 @@ pub fn apply(home: &Path, files: &[Task]) -> Result<Vec<(PathBuf, String)>> {
                 return Ok(id);
             }
             let (title, artist) = resolve_tags(path, &info.tags, fallback);
-            let row =
-                import::plan_insert(&db, path, &info, title.as_deref(), artist.as_deref())?;
+            let row = import::plan_insert(&db, path, &info, title.as_deref(), artist.as_deref())?;
             import::check_schema(&db, &row)?;
             if backup.is_none() {
                 guard()?;
@@ -622,7 +621,8 @@ mod tests {
     }
 
     #[test]
-    fn exact_folder_name_errors_when_no_numbered_series_and_is_ignored_when_series_exists() -> Result<()> {
+    fn exact_folder_name_errors_when_no_numbered_series_and_is_ignored_when_series_exists()
+    -> Result<()> {
         let db = MasterDb {
             conn: rusqlite::Connection::open_in_memory()?,
             app_dir: PathBuf::new(),
@@ -633,9 +633,7 @@ mod tests {
                 ('f-only','JACK','root',1,'',1,0),
                 ('f-mix','Mix','root',1,'',2,0),
                 ('p-mix1','Mix 1','root',0,'',3,0);")?;
-        let err = series_for(&db, "JACK ")
-            .unwrap_err()
-            .to_string();
+        let err = series_for(&db, "JACK ").unwrap_err().to_string();
         assert!(err.contains("is a folder"), "{err}");
         let series = series_for(&db, "Mix ")?;
         assert_eq!(series.keys().copied().collect::<Vec<_>>(), [1]);

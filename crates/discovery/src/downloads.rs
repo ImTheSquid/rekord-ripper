@@ -189,7 +189,10 @@ impl Downloads {
     ) -> Result<(usize, String)> {
         let dir = home.join(&crate::config::get().downloads);
         if !dir.try_exists()? {
-            return Ok((0, format!("Browser downloads folder not found: {}", dir.display())));
+            return Ok((
+                0,
+                format!("Browser downloads folder not found: {}", dir.display()),
+            ));
         }
         let zip_count = fs::read_dir(&dir)?
             .flatten()
@@ -225,13 +228,9 @@ impl Downloads {
         if !dir.try_exists()? {
             return Ok((0, 0, 0));
         }
-        let imported = self.archives.check_with_options(
-            home,
-            db,
-            &dir,
-            immediate.then_some(0),
-            immediate,
-        )?;
+        let imported =
+            self.archives
+                .check_with_options(home, db, &dir, immediate.then_some(0), immediate)?;
         let mut paths = vec![];
         incoming(&dir, baseline, 0, &mut paths)?;
         let audio_count = paths.len();
@@ -295,10 +294,7 @@ impl Downloads {
         let mut approved_candidates: Vec<(i64, Query, Option<Query>)> = Vec::new();
         for row in queue::snapshot(db)?.into_iter().filter(|r| {
             r.group == Group::Need
-                && (r
-                    .hint
-                    .as_ref()
-                    .is_none_or(|h| h.reason == "Missing")
+                && (r.hint.as_ref().is_none_or(|h| h.reason == "Missing")
                     || r.request
                         .as_ref()
                         .is_some_and(|req| approved_browser.contains(&req.item.id)))
@@ -371,12 +367,18 @@ impl Downloads {
                         let v_album = if !v.album.is_empty() {
                             queue::norm(&v.album)
                         } else {
-                            parsed_alb.as_ref().map(|(_, _, a)| a.clone()).unwrap_or_default()
+                            parsed_alb
+                                .as_ref()
+                                .map(|(_, _, a)| a.clone())
+                                .unwrap_or_default()
                         };
                         let v_artist = if !v.artist.is_empty() {
                             queue::norm(&v.artist)
                         } else {
-                            parsed_alb.as_ref().map(|(a, _, _)| a.clone()).unwrap_or_default()
+                            parsed_alb
+                                .as_ref()
+                                .map(|(a, _, _)| a.clone())
+                                .unwrap_or_default()
                         };
                         let tag_match = !v_album.is_empty()
                             && v_album == norm_title
@@ -394,9 +396,9 @@ impl Downloads {
                     })
                     .collect();
                 if albums.len() == alb_count
-                    && albums.iter().all(|(k, _)| {
-                        k.0.parent() == (albums[0].0).0.parent() && !is_pending(&k.0)
-                    })
+                    && albums
+                        .iter()
+                        .all(|(k, _)| k.0.parent() == (albums[0].0).0.parent() && !is_pending(&k.0))
                 {
                     chosen.extend(albums.into_iter().map(|(k, _)| k.clone()));
                 }
@@ -767,8 +769,12 @@ mod tests {
         });
         db.save(&[link])?;
         let home = tempfile::tempdir()?;
-        let alb_dir = home.path().join("Downloads/Various Artists - Big Compilation");
-        let albums_out = home.path().join("Documents/albums/Various Artists - Big Compilation");
+        let alb_dir = home
+            .path()
+            .join("Downloads/Various Artists - Big Compilation");
+        let albums_out = home
+            .path()
+            .join("Documents/albums/Various Artists - Big Compilation");
         fs::create_dir_all(&alb_dir)?;
         fs::create_dir_all(home.path().join("Documents/albums"))?;
         fs::create_dir_all(home.path().join("Documents/dj"))?;
@@ -797,7 +803,11 @@ mod tests {
         assert_eq!(watch.check(home.path(), &db, &LinkedFiles::default())?, 2);
         assert!(!alb_dir.exists());
         assert!(albums_out.join("NVADRZ - he says, she says.wav").is_file());
-        assert!(albums_out.join("Other Artist - Sibling Track.wav").is_file());
+        assert!(
+            albums_out
+                .join("Other Artist - Sibling Track.wav")
+                .is_file()
+        );
         Ok(())
     }
 

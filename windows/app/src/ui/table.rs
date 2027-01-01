@@ -10,9 +10,7 @@ use windows_reactor::*;
 
 use crate::artwork::ArtworkCache;
 use crate::messages::AppMessage;
-use crate::state::{
-    AppState, MoveDir, bpm_text, display_title, length_text, source_label,
-};
+use crate::state::{AppState, MoveDir, bpm_text, display_title, length_text, source_label};
 use crate::ui::{
     BG_ELEVATED, BG_ROW_ALT, BG_SELECTION, BORDER_SUBTLE, TEXT_MUTED, TONE_GOOD, TONE_WARN,
 };
@@ -181,7 +179,8 @@ pub fn build_library_table(
             let is_locked = row.locked;
             let is_stream = row.origin == rekord_ripper::format::Origin::Stream;
             let is_missing = row.present == Some(false) && !is_stream;
-            let can_paste = copied_art.as_deref().is_some_and(|c| c != id_ctx.as_str()) && can_write;
+            let can_paste =
+                copied_art.as_deref().is_some_and(|c| c != id_ctx.as_str()) && can_write;
 
             let mut ctx_items = vec![
                 MenuItem::item("deck", "Open in Beat Grid Deck"),
@@ -190,7 +189,11 @@ pub fn build_library_table(
                 MenuItem::item("analyze", "Analyze Beat Grid (PhaseIt)…"),
                 MenuItem::item(
                     "toggle_lock",
-                    if is_locked { "Unlock Analysis" } else { "Lock Analysis" },
+                    if is_locked {
+                        "Unlock Analysis"
+                    } else {
+                        "Lock Analysis"
+                    },
                 ),
                 MenuItem::separator("r_sep1"),
                 MenuItem::item("fetch_cover", "Fetch Cover Art…"),
@@ -208,7 +211,10 @@ pub fn build_library_table(
             ];
             if is_missing {
                 ctx_items.push(MenuItem::item("relocate", "Relocate…"));
-                ctx_items.push(MenuItem::item("auto_relocate", "Auto Relocate Missing File…"));
+                ctx_items.push(MenuItem::item(
+                    "auto_relocate",
+                    "Auto Relocate Missing File…",
+                ));
             }
             if in_playlist {
                 ctx_items.push(MenuItem::separator("r_sep2"));

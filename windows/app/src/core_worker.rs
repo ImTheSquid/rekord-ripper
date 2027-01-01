@@ -57,19 +57,49 @@ pub enum CoreCommand {
     UpdatePollRequest(PollRequest),
     Reload,
     SetBypassRekordboxCheck(bool),
-    SetCopyOpts { replace: bool, lock: bool },
+    SetCopyOpts {
+        replace: bool,
+        lock: bool,
+    },
     SetAutoAdvance(bool),
 
     // Playlists & library mutations
-    CreatePlaylist { name: String, parent: Option<String> },
-    RenamePlaylist { id: String, name: String },
+    CreatePlaylist {
+        name: String,
+        parent: Option<String>,
+    },
+    RenamePlaylist {
+        id: String,
+        name: String,
+    },
     DeletePlaylist(String),
-    MovePlaylist { playlist: String, parent: Option<String>, before: Option<String> },
-    AddToPlaylist { playlist: String, tracks: Vec<String>, before: Option<String> },
-    RemoveFromPlaylist { playlist: String, tracks: Vec<String> },
-    MoveInPlaylist { playlist: String, tracks: Vec<String>, before: Option<String> },
-    DeleteTracks { tracks: Vec<(String, String)>, with_audio: bool },
-    BuildTransfer { src_id: String, dst_ids: Vec<String> },
+    MovePlaylist {
+        playlist: String,
+        parent: Option<String>,
+        before: Option<String>,
+    },
+    AddToPlaylist {
+        playlist: String,
+        tracks: Vec<String>,
+        before: Option<String>,
+    },
+    RemoveFromPlaylist {
+        playlist: String,
+        tracks: Vec<String>,
+    },
+    MoveInPlaylist {
+        playlist: String,
+        tracks: Vec<String>,
+        before: Option<String>,
+    },
+    DeleteTracks {
+        tracks: Vec<(String, String)>,
+        with_audio: bool,
+    },
+    BuildTransfer {
+        src_id: String,
+        dst_ids: Vec<String>,
+    },
 
     // Confirmations & Notices
     AcceptConfirm(ConfirmKind),
@@ -81,13 +111,32 @@ pub enum CoreCommand {
     ShopTrack(String),
     ShopBasket(HashSet<String>),
     ResearchTrack(String),
-    StartFetch { src_id: String, item_ref: ItemRef, fallback_src: String },
+    StartFetch {
+        src_id: String,
+        item_ref: ItemRef,
+        fallback_src: String,
+    },
     CancelFetch(ItemRef),
-    OpenOffer { src_id: String, item_ref: ItemRef },
-    QueueLocalFile { src_id: String, path: PathBuf },
-    ImportLocalFiles { paths: Vec<PathBuf>, playlist_id: Option<String> },
-    RelocateTrack { content_id: String, path: PathBuf },
-    AutoRelocate { track_ids: Vec<String>, search_dirs: Vec<PathBuf> },
+    OpenOffer {
+        src_id: String,
+        item_ref: ItemRef,
+    },
+    QueueLocalFile {
+        src_id: String,
+        path: PathBuf,
+    },
+    ImportLocalFiles {
+        paths: Vec<PathBuf>,
+        playlist_id: Option<String>,
+    },
+    RelocateTrack {
+        content_id: String,
+        path: PathBuf,
+    },
+    AutoRelocate {
+        track_ids: Vec<String>,
+        search_dirs: Vec<PathBuf>,
+    },
     StartImport,
     StartApply,
     RetryEntry(i64),
@@ -104,20 +153,45 @@ pub enum CoreCommand {
     },
     DownloadPhaseItModel,
     DeckLoad(String),
-    DeckAnalyze { track_id: String, mode: DecodeMode },
-    DeckSaveGrid { track_id: String, beats: Vec<BeatEntry>, lock_mode: Option<bool> },
-    DeckSaveCues { track_id: String, cues: Vec<EditableCue> },
-    SetTracksLocked { ids: Vec<String>, locked: bool },
+    DeckAnalyze {
+        track_id: String,
+        mode: DecodeMode,
+    },
+    DeckSaveGrid {
+        track_id: String,
+        beats: Vec<BeatEntry>,
+        lock_mode: Option<bool>,
+    },
+    DeckSaveCues {
+        track_id: String,
+        cues: Vec<EditableCue>,
+    },
+    SetTracksLocked {
+        ids: Vec<String>,
+        locked: bool,
+    },
 
     // Cover Art
-    StartCoverSearch { ids: Vec<String>, include_existing: bool },
+    StartCoverSearch {
+        ids: Vec<String>,
+        include_existing: bool,
+    },
     ApplyCoverSelections(String),
     CancelCoverReview,
-    CopyCoverArt { src_id: String, dst_ids: Vec<String> },
+    CopyCoverArt {
+        src_id: String,
+        dst_ids: Vec<String>,
+    },
 
     // Settings & Credentials
-    SetSetting { key: String, value: String },
-    SetCredential { key: String, value: String },
+    SetSetting {
+        key: String,
+        value: String,
+    },
+    SetCredential {
+        key: String,
+        value: String,
+    },
 
     // Discovery
     DiscoveryCommand(String),
@@ -446,7 +520,9 @@ fn worker_main(
                                 let mut failed = 0u32;
                                 let mut first_err = String::new();
                                 for p in eligible {
-                                    match crate::os_win::move_to_recycle_bin(std::path::Path::new(&p)) {
+                                    match crate::os_win::move_to_recycle_bin(std::path::Path::new(
+                                        &p,
+                                    )) {
                                         Ok(()) => moved += 1,
                                         Err(e) => {
                                             failed += 1;
@@ -461,9 +537,9 @@ fn worker_main(
                                         "Moved {moved} file(s) to Recycle Bin; {failed} failed ({first_err})."
                                     ));
                                 } else {
-                                    session.status.ok(format!(
-                                        "Moved {moved} audio file(s) to Recycle Bin."
-                                    ));
+                                    session
+                                        .status
+                                        .ok(format!("Moved {moved} audio file(s) to Recycle Bin."));
                                 }
                             }
                         }
@@ -577,7 +653,8 @@ fn worker_main(
                             include_locked,
                         } => {
                             let m = mode.unwrap_or_else(|| session.configured_phaseit_mode());
-                            let _ = session.start_analyze_tracks(&ids, m, lock_mode, include_locked);
+                            let _ =
+                                session.start_analyze_tracks(&ids, m, lock_mode, include_locked);
                         }
                         CoreCommand::DownloadPhaseItModel => {
                             let _ = session.download_phaseit_model();
@@ -682,15 +759,16 @@ fn worker_main(
         let insp_key = (session.rows_revision, req.inspected_id.clone());
         let inspection_changed = last_inspected.as_ref() != Some(&insp_key);
 
-        let (disc_json, disc_changed) =
-            if got_discovery_cmd || (!pure_poll_update && last_disc_poll.elapsed() >= Duration::from_millis(200)) {
-                last_disc_poll = std::time::Instant::now();
-                let dj = discovery.snapshot();
-                let changed = dj != last_discovery_json;
-                (Some(dj), changed)
-            } else {
-                (None, false)
-            };
+        let (disc_json, disc_changed) = if got_discovery_cmd
+            || (!pure_poll_update && last_disc_poll.elapsed() >= Duration::from_millis(200))
+        {
+            last_disc_poll = std::time::Instant::now();
+            let dj = discovery.snapshot();
+            let changed = dj != last_discovery_json;
+            (Some(dj), changed)
+        } else {
+            (None, false)
+        };
 
         let notices: Vec<Notice> = session.status.since(last_notice_id).cloned().collect();
         if let Some(last) = notices.last() {
@@ -950,9 +1028,7 @@ fn worker_main(
             .collect::<Vec<_>>()
             .join(", ");
 
-        let discovery_out = if disc_changed
-            && let Some(dj) = disc_json
-        {
+        let discovery_out = if disc_changed && let Some(dj) = disc_json {
             last_discovery_json = dj.clone();
             Some(dj)
         } else {
@@ -981,7 +1057,12 @@ fn worker_main(
                 .queue
                 .entries
                 .iter()
-                .map(|e| (e.id, rekord_ripper::session::view::entry_state(&session, e).0))
+                .map(|e| {
+                    (
+                        e.id,
+                        rekord_ripper::session::view::entry_state(&session, e).0,
+                    )
+                })
                 .collect(),
             queue_entries: session.queue.entries.clone(),
             shop_progress,

@@ -310,7 +310,11 @@ impl ShopState {
     ///
     /// Both halves, because one offer can answer two tracks' searches, and which
     /// track a download is paired with depends on which of them was picked.
-    pub fn find(&self, src_id: Option<&str>, item: &ItemRef) -> Option<(&GroupOutcome, &RankedOffer)> {
+    pub fn find(
+        &self,
+        src_id: Option<&str>,
+        item: &ItemRef,
+    ) -> Option<(&GroupOutcome, &RankedOffer)> {
         self.flattened()
             .find(|(g, o)| g.src_id.as_deref() == src_id && &o.offer.item_ref == item)
     }
@@ -441,10 +445,8 @@ impl Session {
             if let ShopState::Results { cursor, .. } = &mut self.shop {
                 *cursor = i;
             }
-            self.status.info(format!(
-                "{found} cached offer(s) for {}.",
-                row.title
-            ));
+            self.status
+                .info(format!("{found} cached offer(s) for {}.", row.title));
             self.status.act(NoticeAction::Research {
                 src_id: row.id.clone(),
             });
@@ -555,7 +557,11 @@ impl Session {
         // Said *after* the submit, which sets its own status — a warning written
         // before it was simply overwritten and never seen.
         if ok && total > queued {
-            let text = format!("{} {} left in the basket.", self.status.text, total - queued);
+            let text = format!(
+                "{} {} left in the basket.",
+                self.status.text,
+                total - queued
+            );
             self.status.amend(StatusLevel::Warn, text);
             self.status.act(NoticeAction::NextBasketBatch { cap });
         }
@@ -644,11 +650,11 @@ impl Session {
         // Append rather than replace, so a queue of searches builds up one list
         // instead of each result wiping the last.
         let specs = self.shop.specs().unwrap_or(&[]).to_vec();
-        let mut groups: Vec<GroupOutcome> =
-            match std::mem::replace(&mut self.shop, ShopState::Idle) {
-                ShopState::Results { groups, .. } => *groups,
-                _ => Vec::new(),
-            };
+        let mut groups: Vec<GroupOutcome> = match std::mem::replace(&mut self.shop, ShopState::Idle)
+        {
+            ShopState::Results { groups, .. } => *groups,
+            _ => Vec::new(),
+        };
         let cursor_at = groups.iter().map(|g| g.outcome.offers.len()).sum::<usize>();
         groups.extend(new_groups);
         let total: usize = groups.iter().map(|g| g.outcome.offers.len()).sum();
@@ -672,9 +678,10 @@ impl Session {
                 .err(format!("No offers: {}{tail}", failed.join("; "))),
             (n, true) => self.status.ok(format!("{n} offers{tail}.")),
             // A partial table is still useful; say what is missing.
-            (n, false) => self
-                .status
-                .warn(format!("{n} offers (degraded: {}){tail}", failed.join("; "))),
+            (n, false) => self.status.warn(format!(
+                "{n} offers (degraded: {}){tail}",
+                failed.join("; ")
+            )),
         }
     }
 
@@ -709,7 +716,9 @@ impl Session {
                     (None, true) => self
                         .status
                         .warn("downloaded, but it is a lossy transcode".to_string()),
-                    (None, false) => self.status.ok(format!("downloaded {} file(s)", paths.len())),
+                    (None, false) => self
+                        .status
+                        .ok(format!("downloaded {} file(s)", paths.len())),
                 }
                 if self.fetch_queue.is_empty() {
                     self.fetch = FetchState::Done { paths, queued };
@@ -903,9 +912,8 @@ impl Session {
             Some(DownloadStage::Waiting) => {
                 let n = self.fetch_queue.waiting_ahead_of(&offer.item_ref);
                 let running = self.fetch_queue.running();
-                self.status.info(format!(
-                    "Queued {what} ({running} active, {n} ahead)."
-                ));
+                self.status
+                    .info(format!("Queued {what} ({running} active, {n} ahead)."));
             }
             Some(_) => self.status.info(format!("Downloading {what}…")),
             // It could not be started, and said why.
@@ -939,7 +947,11 @@ impl Session {
     /// Append the outstanding download count to whatever the status line just
     /// said, so a finished download does not read as the whole queue finishing.
     fn note_downloads_left(&mut self) {
-        let text = format!("{} {} still queued.", self.status.text, self.fetch_queue.len());
+        let text = format!(
+            "{} {} still queued.",
+            self.status.text,
+            self.fetch_queue.len()
+        );
         self.status.amend(StatusLevel::Info, text);
     }
 
@@ -947,7 +959,11 @@ impl Session {
     ///
     /// Returns the queued entry id. `None` when there was no source track,
     /// which is a legitimate "just download it" case.
-    pub(super) fn queue_transfer_for(&mut self, src_id: Option<String>, paths: &[std::path::PathBuf]) -> Option<i64> {
+    pub(super) fn queue_transfer_for(
+        &mut self,
+        src_id: Option<String>,
+        paths: &[std::path::PathBuf],
+    ) -> Option<i64> {
         let src_id = src_id?;
         let src = crate::analysis::load_track(&self.db, &src_id).ok()?;
         let store = crate::pending::PendingStore::open().ok()?;

@@ -47,7 +47,12 @@ impl UndoStack {
 impl Session {
     /// Add tracks before `before`'s first entry, or at the end. True when
     /// something was written.
-    pub fn add_to_playlist(&mut self, playlist: &str, tracks: Vec<String>, before: Option<String>) -> bool {
+    pub fn add_to_playlist(
+        &mut self,
+        playlist: &str,
+        tracks: Vec<String>,
+        before: Option<String>,
+    ) -> bool {
         self.edit_playlist(Edit::Insert {
             playlist: playlist.to_string(),
             tracks,
@@ -64,8 +69,14 @@ impl Session {
 
     /// Move tracks, in their playlist order, before `before`'s first entry or
     /// to the end.
-    pub fn move_in_playlist(&mut self, playlist: &str, tracks: Vec<String>, before: Option<String>) -> bool {
-        match playlist_edit::plan_move(&self.db, playlist, &tracks, Dest::Before(before.as_deref())) {
+    pub fn move_in_playlist(
+        &mut self,
+        playlist: &str,
+        tracks: Vec<String>,
+        before: Option<String>,
+    ) -> bool {
+        match playlist_edit::plan_move(&self.db, playlist, &tracks, Dest::Before(before.as_deref()))
+        {
             Ok(edit) => self.edit_playlist(edit),
             Err(e) => {
                 self.status.err(format!("{e:#}"));
@@ -172,7 +183,8 @@ impl Session {
             ));
         }
         if let Err(e) = self.refresh_playlists() {
-            self.status.warn(format!("Saved, but playlist reload failed: {e:#}"));
+            self.status
+                .warn(format!("Saved, but playlist reload failed: {e:#}"));
         }
         Some(plan)
     }
@@ -207,7 +219,10 @@ mod tests {
         let b1 = stack.push(edit_of("b"));
         let a2 = stack.push(edit_of("a"));
         assert!(stack.get(a1).is_err(), "a2 is newer");
-        assert!(stack.get(b1).is_ok(), "another playlist's edit is independent");
+        assert!(
+            stack.get(b1).is_ok(),
+            "another playlist's edit is independent"
+        );
         assert!(stack.get(a2).is_ok());
         stack.remove(a2);
         assert!(stack.get(a1).is_ok());

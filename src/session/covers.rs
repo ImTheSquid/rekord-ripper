@@ -16,9 +16,7 @@ use crate::format::Origin;
 use crate::import::{ArtworkFix, ArtworkSource, SourceCover};
 
 use super::Session;
-use super::worker::{
-    CoverDownloadItem, CoverDownloadPayload, CoverSearchSpec, Job, JobKind,
-};
+use super::worker::{CoverDownloadItem, CoverDownloadPayload, CoverSearchSpec, Job, JobKind};
 
 /// Backends whose search results include cover URLs directly without a second
 /// download request (matches CLI `ART_CAPABLE_BACKENDS`).
@@ -226,10 +224,12 @@ impl Session {
                 artist,
                 duration_secs: r.length.filter(|&l| l > 0),
                 has_rekordbox_art: r.artwork.is_some(),
-                current_artwork: r
-                    .artwork
-                    .as_deref()
-                    .map(|p| self.db.resolve_analysis_path(p).to_string_lossy().into_owned()),
+                current_artwork: r.artwork.as_deref().map(|p| {
+                    self.db
+                        .resolve_analysis_path(p)
+                        .to_string_lossy()
+                        .into_owned()
+                }),
             });
         }
 
@@ -237,11 +237,15 @@ impl Session {
             if skipped_has_cover > 0 && skipped_absent == 0 && skipped_queued == 0 {
                 self.status.ok("All local tracks already have cover art.");
             } else if skipped_absent > 0 {
-                self.status.warn("Selected tracks have no local audio file on disk.");
+                self.status
+                    .warn("Selected tracks have no local audio file on disk.");
             } else if skipped_queued > 0 {
-                self.status.warn("Selected tracks have queued analysis transfers; finish or clear them first.");
+                self.status.warn(
+                    "Selected tracks have queued analysis transfers; finish or clear them first.",
+                );
             } else {
-                self.status.info("No local tracks available for cover search.");
+                self.status
+                    .info("No local tracks available for cover search.");
             }
             return false;
         }
@@ -295,7 +299,8 @@ impl Session {
         let selections: Vec<CoverSelectionInput> = match serde_json::from_str(selections_json) {
             Ok(v) => v,
             Err(e) => {
-                self.status.err(format!("Invalid cover selection payload: {e}"));
+                self.status
+                    .err(format!("Invalid cover selection payload: {e}"));
                 return false;
             }
         };
@@ -409,7 +414,13 @@ impl Session {
         }
     }
 
-    pub(super) fn on_cover_progress(&mut self, done: usize, total: usize, label: String, applying: bool) {
+    pub(super) fn on_cover_progress(
+        &mut self,
+        done: usize,
+        total: usize,
+        label: String,
+        applying: bool,
+    ) {
         self.covers.status = CoverStatus {
             kind: if applying { "applying" } else { "searching" }.into(),
             text: label,
@@ -426,7 +437,8 @@ impl Session {
             .any(|t| t.local_source.is_some() || !t.candidates.is_empty());
 
         if !has_any && !payload.single_track {
-            self.status.info("No cover art matches found on enabled backends.");
+            self.status
+                .info("No cover art matches found on enabled backends.");
             return;
         }
 
@@ -549,7 +561,8 @@ impl Session {
             .cloned()
             .collect();
         if targets.is_empty() {
-            self.status.warn("No destination tracks selected for cover art.");
+            self.status
+                .warn("No destination tracks selected for cover art.");
             return false;
         }
 
@@ -640,8 +653,7 @@ impl Session {
         }
 
         let Some(src_image) = src_image else {
-            self.status
-                .err("Source track has no cover art to copy.");
+            self.status.err("Source track has no cover art to copy.");
             return false;
         };
 
@@ -714,10 +726,7 @@ impl Session {
                     if updated == 1 { "track" } else { "tracks" }
                 );
                 if !rewritten.is_empty() {
-                    msg.push_str(&format!(
-                        " ({} file(s) embedded)",
-                        rewritten.len()
-                    ));
+                    msg.push_str(&format!(" ({} file(s) embedded)", rewritten.len()));
                 }
                 self.status.ok(msg);
                 true

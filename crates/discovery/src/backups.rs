@@ -121,8 +121,7 @@ fn prune(dir: &Path, sets: &[Set]) -> Result<()> {
                 moved.push((src, dst));
             }
         }
-        crate::platform::move_to_trash(&group)
-            .context("Could not move backup group to Trash")?;
+        crate::platform::move_to_trash(&group).context("Could not move backup group to Trash")?;
         Ok(())
     })();
     if result.is_err() && group.exists() {

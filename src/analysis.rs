@@ -323,27 +323,23 @@ fn load_snapshot(db: &MasterDb, id: &str) -> Result<TrackSnapshot> {
     );
     let header: TrackHeader = db
         .conn
-        .query_row(
-            &header_sql,
-            params![id],
-            |r: &Row<'_>| {
-                Ok(TrackHeader {
-                    id: r.get("ID")?,
-                    uuid: r.get::<_, String>("UUID")?,
-                    title: r.get("Title")?,
-                    subtitle: r.get("Subtitle")?,
-                    artist: r.get("Artist")?,
-                    bpm: r.get("BPM")?,
-                    length: r.get("Length")?,
-                    analysed: r.get("Analysed")?,
-                    analysis_data_path: r.get("AnalysisDataPath")?,
-                    file_type: r.get("FileType")?,
-                    cue_count,
-                    folder_path: r.get("FolderPath")?,
-                    org_folder_path: r.get("OrgFolderPath")?,
-                })
-            },
-        )
+        .query_row(&header_sql, params![id], |r: &Row<'_>| {
+            Ok(TrackHeader {
+                id: r.get("ID")?,
+                uuid: r.get::<_, String>("UUID")?,
+                title: r.get("Title")?,
+                subtitle: r.get("Subtitle")?,
+                artist: r.get("Artist")?,
+                bpm: r.get("BPM")?,
+                length: r.get("Length")?,
+                analysed: r.get("Analysed")?,
+                analysis_data_path: r.get("AnalysisDataPath")?,
+                file_type: r.get("FileType")?,
+                cue_count,
+                folder_path: r.get("FolderPath")?,
+                org_folder_path: r.get("OrgFolderPath")?,
+            })
+        })
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => anyhow!("not found"),
             other => anyhow!(other),
@@ -535,7 +531,12 @@ pub fn save_track_cues_with_backup(
             in_msec: in_ms,
             out_msec: c.out_msec.filter(|&e| e > in_ms),
             color: c.color.filter(|&col| col >= 0),
-            comment: c.comment.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            comment: c
+                .comment
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
         };
         if clean.kind == 0 {
             if !memory.iter().any(|m| (m.in_msec - clean.in_msec).abs() < 5) {
@@ -586,10 +587,14 @@ pub fn save_track_cues_with_backup(
         })
         .collect();
 
-    let content_cue_json = (!new_cues.is_empty())
-        .then(|| build_content_cue_json(&new_cues, content_id, &track_uuid));
+    let content_cue_json =
+        (!new_cues.is_empty()).then(|| build_content_cue_json(&new_cues, content_id, &track_uuid));
 
-    let backup_path = if take_backup { Some(db.backup()?) } else { None };
+    let backup_path = if take_backup {
+        Some(db.backup()?)
+    } else {
+        None
+    };
     let tx = db.conn.transaction()?;
     let start_usn: i64 = tx.query_row(
         "SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'",
@@ -599,7 +604,10 @@ pub fn save_track_cues_with_backup(
     let mut allocator = UsnAllocator::new(start_usn);
     let now = now_db_string();
 
-    tx.execute("DELETE FROM djmdCue WHERE ContentID = ?1", params![content_id])?;
+    tx.execute(
+        "DELETE FROM djmdCue WHERE ContentID = ?1",
+        params![content_id],
+    )?;
     tx.execute(
         "DELETE FROM contentCue WHERE ContentID = ?1 OR ID = ?2",
         params![content_id, track_uuid],
@@ -810,8 +818,7 @@ fn build_active_censor_json(
 // ----------------------------------------------------------------------------
 
 pub fn apply_plan(db: &mut MasterDb, plan: &Plan) -> Result<PathBuf> {
-    apply_plan_with_backup(db, plan, true)?
-        .ok_or_else(|| anyhow!("expected backup path"))
+    apply_plan_with_backup(db, plan, true)?.ok_or_else(|| anyhow!("expected backup path"))
 }
 
 /// Apply one analysis-copy plan, optionally skipping `db.backup()` when the
@@ -825,7 +832,11 @@ pub fn apply_plan_with_backup(
     let action_count = plan_action_count(plan) as i64;
 
     // Take a backup of master.db before any mutation when requested.
-    let backup_path = if take_backup { Some(db.backup()?) } else { None };
+    let backup_path = if take_backup {
+        Some(db.backup()?)
+    } else {
+        None
+    };
 
     let tx = db.conn.transaction()?;
 
@@ -838,7 +849,10 @@ pub fn apply_plan_with_backup(
             |r| r.get(0),
         )?;
         if !live {
-            bail!("track {} was deleted or replaced after the transfer was planned", track.id);
+            bail!(
+                "track {} was deleted or replaced after the transfer was planned",
+                track.id
+            );
         }
     }
 
@@ -1514,8 +1528,16 @@ mod tests {
         assert_eq!(
             marks,
             [
-                CueMark { ms: 500, end_ms: None, kind: 0 },
-                CueMark { ms: 9000, end_ms: Some(13000), kind: 2 },
+                CueMark {
+                    ms: 500,
+                    end_ms: None,
+                    kind: 0
+                },
+                CueMark {
+                    ms: 9000,
+                    end_ms: Some(13000),
+                    kind: 2
+                },
             ]
         );
         assert!(!marks[0].hot() && marks[1].hot());

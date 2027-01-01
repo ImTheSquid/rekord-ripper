@@ -7,7 +7,9 @@ struct ActivityButton: View {
 
     var body: some View {
         @Bindable var model = model
-        Button { model.activityShown.toggle() } label: {
+        Button {
+            model.activityShown.toggle()
+        } label: {
             ZStack(alignment: .topTrailing) {
                 if model.busy {
                     ProgressView().controlSize(.small).frame(width: 18, height: 18)
@@ -117,7 +119,9 @@ struct ActivityView: View {
                                 Text(model.coverStatus.text).lineLimit(1)
                             }
                         } else {
-                            Label { Text(model.coverStatus.text).lineLimit(1) } icon: {
+                            Label {
+                                Text(model.coverStatus.text).lineLimit(1)
+                            } icon: {
                                 ProgressView().controlSize(.small)
                             }
                         }
@@ -130,7 +134,11 @@ struct ActivityView: View {
                                 Text(model.analyze.text).lineLimit(1)
                             }
                         } else {
-                            Label { Text(model.analyze.text).lineLimit(1) } icon: { ProgressView().controlSize(.small) }
+                            Label {
+                                Text(model.analyze.text).lineLimit(1)
+                            } icon: {
+                                ProgressView().controlSize(.small)
+                            }
                         }
                     }
                 }
@@ -141,7 +149,11 @@ struct ActivityView: View {
                                 Text(model.shop.text).lineLimit(1)
                             }
                         } else {
-                            Label { Text(model.shop.text).lineLimit(1) } icon: { ProgressView().controlSize(.small) }
+                            Label {
+                                Text(model.shop.text).lineLimit(1)
+                            } icon: {
+                                ProgressView().controlSize(.small)
+                            }
                         }
                     }
                 }
@@ -297,19 +309,19 @@ struct ToastView: View {
                     selectable: false,
                     showCopyButton: toast.level == .error || toast.level == .warn
                 )
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: 560)
-                    .background(.regularMaterial, in: .rect(cornerRadius: 10))
-                    .shadow(radius: 6, y: 2)
-                    .padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .id(toast.id)
-                    .onHover { model.setToastHovered($0) }
-                    .onDisappear {
-                        model.setToastHovered(false)
-                        resetStuckTextCursor()
-                    }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 560)
+                .background(.regularMaterial, in: .rect(cornerRadius: 10))
+                .shadow(radius: 6, y: 2)
+                .padding(.bottom, 16)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .id(toast.id)
+                .onHover { model.setToastHovered($0) }
+                .onDisappear {
+                    model.setToastHovered(false)
+                    resetStuckTextCursor()
+                }
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.toast?.id)

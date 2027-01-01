@@ -34,11 +34,12 @@ enum Artwork {
         if let hit = cache.object(forKey: key) { return hit }
         let image = await Task.detached(priority: .utility) { () -> CGImage? in
             guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
-            let options = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: pixels,
-            ] as CFDictionary
+            let options =
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: pixels,
+                ] as CFDictionary
             return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
         }.value
         if let image { cache.setObject(image, forKey: key) }
@@ -59,7 +60,7 @@ struct ArtworkView: View {
                 Image(decorative: image, scale: scale)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
+                    .scaledToFill()
             } else {
                 Rectangle().fill(.quaternary)
                 Image(systemName: "music.note")

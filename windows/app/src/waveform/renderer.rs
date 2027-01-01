@@ -34,12 +34,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     DXGI_MATRIX_3X2_F, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
-    IDXGISwapChain2,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1, IDXGISwapChain2,
 };
-use windows::Win32::System::Threading::{
-    CreateEventW, SetEvent, WaitForSingleObject, INFINITE,
-};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::core::Interface;
 
 use crate::audio_deck::{DisplayClock, write_diag_line};
@@ -384,7 +381,11 @@ fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
         {
             eprintln!(
                 "[d3d11] initialized driver={}",
-                if driver == D3D_DRIVER_TYPE_WARP { "WARP" } else { "HARDWARE" }
+                if driver == D3D_DRIVER_TYPE_WARP {
+                    "WARP"
+                } else {
+                    "HARDWARE"
+                }
             );
             return Ok((d, c));
         }
@@ -512,7 +513,10 @@ fn create_structured_srv<T>(
     Ok((buf, srv))
 }
 
-fn create_rtv(device: &ID3D11Device, swap_chain: &IDXGISwapChain1) -> Result<ID3D11RenderTargetView> {
+fn create_rtv(
+    device: &ID3D11Device,
+    swap_chain: &IDXGISwapChain1,
+) -> Result<ID3D11RenderTargetView> {
     let backbuffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0)? };
     let mut rtv = None;
     unsafe {
@@ -657,7 +661,11 @@ fn render_loop(
             let width_pt = (w as f64 / scale.max(1.0) as f64).max(1.0);
             let visible_dur = (width_pt / points_per_sec.max(1.0)).max(0.5);
             let half_win = visible_dur * 0.5;
-            let t_min = if is_overview { 0.0 } else { playhead - half_win };
+            let t_min = if is_overview {
+                0.0
+            } else {
+                playhead - half_win
+            };
             let t_max = if is_overview {
                 duration_sec.max(1.0)
             } else {
@@ -807,23 +815,38 @@ mod tests {
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
-        unsafe { device.CreateTexture2D(&rt_desc, None, Some(&mut rt_tex)).unwrap() };
+        unsafe {
+            device
+                .CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))
+                .unwrap()
+        };
         let rt_tex = rt_tex.unwrap();
         let mut rtv = None;
-        unsafe { device.CreateRenderTargetView(&rt_tex, None, Some(&mut rtv)).unwrap() };
+        unsafe {
+            device
+                .CreateRenderTargetView(&rt_tex, None, Some(&mut rtv))
+                .unwrap()
+        };
         let rtv = rtv.unwrap();
 
         let mut vs = None;
         let mut ps = None;
         unsafe {
-            device.CreateVertexShader(VS_BYTECODE, None, Some(&mut vs)).unwrap();
-            device.CreatePixelShader(PS_BYTECODE, None, Some(&mut ps)).unwrap();
+            device
+                .CreateVertexShader(VS_BYTECODE, None, Some(&mut vs))
+                .unwrap();
+            device
+                .CreatePixelShader(PS_BYTECODE, None, Some(&mut ps))
+                .unwrap();
         }
         let vs = vs.unwrap();
         let ps = ps.unwrap();
@@ -871,8 +894,16 @@ mod tests {
 
         let width_pt = w as f64 / scale as f64;
         let visible_dur = width_pt / 95.0;
-        let t_min = if is_overview { 0.0 } else { playhead_sec - visible_dur * 0.5 };
-        let t_max = if is_overview { dur } else { playhead_sec + visible_dur * 0.5 };
+        let t_min = if is_overview {
+            0.0
+        } else {
+            playhead_sec - visible_dur * 0.5
+        };
+        let t_max = if is_overview {
+            dur
+        } else {
+            playhead_sec + visible_dur * 0.5
+        };
 
         let uniforms = WaveformUniforms {
             viewport_width: w as f32,
@@ -895,7 +926,9 @@ mod tests {
 
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(&cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).unwrap();
+            context
+                .Map(&cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
+                .unwrap();
             std::ptr::copy_nonoverlapping(&uniforms, mapped.pData.cast::<WaveformUniforms>(), 1);
             context.Unmap(&cbuf, 0);
 
@@ -924,12 +957,16 @@ mod tests {
                 ..rt_desc
             };
             let mut staging = None;
-            device.CreateTexture2D(&staging_desc, None, Some(&mut staging)).unwrap();
+            device
+                .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                .unwrap();
             let staging = staging.unwrap();
             context.CopyResource(&staging, &rt_tex);
 
             let mut read = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut read)).unwrap();
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut read))
+                .unwrap();
             let mut rgba = vec![0u8; (w * h * 4) as usize];
             for y in 0..h as usize {
                 let src = std::slice::from_raw_parts(
@@ -963,8 +1000,14 @@ mod tests {
             .chunks_exact(4)
             .filter(|px| px[0] > 80 || px[1] > 80 || px[2] > 80)
             .count();
-        assert!(bright_detail > 10_000, "detail waveform too dark: {bright_detail}");
-        assert!(bright_overview > 3_000, "overview waveform too dark: {bright_overview}");
+        assert!(
+            bright_detail > 10_000,
+            "detail waveform too dark: {bright_detail}"
+        );
+        assert!(
+            bright_overview > 3_000,
+            "overview waveform too dark: {bright_overview}"
+        );
 
         if let Ok(dir) = std::env::var("REKORD_DUMP_WAVEFORM_DIR") {
             let p = std::path::PathBuf::from(dir);

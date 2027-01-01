@@ -224,10 +224,7 @@ impl Session {
                         .old_bpm
                         .map(|b| format!("{b:.2}"))
                         .unwrap_or_else(|| "—".into());
-                    lines.push((
-                        Tone::Strong,
-                        format!("{} — {}", p.title, p.artist),
-                    ));
+                    lines.push((Tone::Strong, format!("{} — {}", p.title, p.artist)));
                     lines.push((
                         Tone::Plain,
                         format!(
@@ -258,7 +255,10 @@ impl Session {
                     }
                 }
                 (
-                    format!("Write PhaseIt beat grids to {} track(s)?", batch.plans.len()),
+                    format!(
+                        "Write PhaseIt beat grids to {} track(s)?",
+                        batch.plans.len()
+                    ),
                     if batch.lock {
                         "Apply & Lock".to_string()
                     } else {

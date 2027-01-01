@@ -375,7 +375,9 @@ fn normalize_any_release_url(raw: &str) -> Option<String> {
 }
 
 fn release_path(normalized: &str) -> Option<&str> {
-    let idx = normalized.find("/track/").or_else(|| normalized.find("/album/"))?;
+    let idx = normalized
+        .find("/track/")
+        .or_else(|| normalized.find("/album/"))?;
     Some(&normalized[idx..])
 }
 

@@ -301,10 +301,7 @@ fn existing_row_for_verified_content(
             r.get::<_, Option<i64>>(6)?,
         ))
     })?;
-    let is_pcm = info
-        .codec
-        .as_deref()
-        .is_some_and(|c| c.starts_with("pcm_"));
+    let is_pcm = info.codec.as_deref().is_some_and(|c| c.starts_with("pcm_"));
     let incoming_stem = abs
         .file_stem()
         .map(|s| norm_ascii_alnum(&s.to_string_lossy()))
@@ -334,10 +331,9 @@ fn existing_row_for_verified_content(
         // If the existing row is a local, non-cloud-synced track whose file is
         // not present on this machine (e.g. a local track from another OS/device
         // synced only as metadata), allow importing this local copy.
-        let is_cloud =
-            crate::format::origin(file_type, Some(&folder_path), service_id)
-                == crate::format::Origin::Cloud
-                || folder_path.starts_with("/contents_");
+        let is_cloud = crate::format::origin(file_type, Some(&folder_path), service_id)
+            == crate::format::Origin::Cloud
+            || folder_path.starts_with("/contents_");
         if !is_cloud {
             continue;
         }

@@ -221,7 +221,8 @@ impl MetronomeSynth {
                 self.click_gain = self.volume * if trigger_downbeat { 1.55 } else { 1.05 };
 
                 // Sidechain compressor keyed by each beat tick (~6.5 dB normal, ~8.2 dB downbeat at default 0.85 volume).
-                let depth = (self.volume * if trigger_downbeat { 0.72 } else { 0.62 }).clamp(0.0, 0.80);
+                let depth =
+                    (self.volume * if trigger_downbeat { 0.72 } else { 0.62 }).clamp(0.0, 0.80);
                 if depth > 0.001 {
                     let hold_sec = if trigger_downbeat {
                         Self::DUCK_HOLD_DOWNBEAT_SEC
@@ -321,10 +322,7 @@ impl ScrubServo {
         let max_pos = n.saturating_sub(2) as f64;
         let target_pos = (self.target_sec * self.pcm_sample_rate).clamp(0.0, max_pos);
 
-        if n < 2
-            || (!self.is_scrubbing
-                && self.vel.abs() <= 1.0
-                && self.dc_prev_out.abs() <= 1e-4)
+        if n < 2 || (!self.is_scrubbing && self.vel.abs() <= 1.0 && self.dc_prev_out.abs() <= 1e-4)
         {
             out.fill(0.0);
             self.vel = 0.0;
@@ -351,7 +349,12 @@ impl ScrubServo {
         let leap_err = target_pos - pos;
         if leap_err.abs() > max_lag {
             let keep_offset = 0.12 * self.pcm_sample_rate;
-            pos = target_pos - if leap_err > 0.0 { keep_offset } else { -keep_offset };
+            pos = target_pos
+                - if leap_err > 0.0 {
+                    keep_offset
+                } else {
+                    -keep_offset
+                };
             pos = pos.clamp(0.0, max_pos);
         }
 
@@ -547,7 +550,12 @@ impl AudioDeck {
         let host = cpal::default_host();
         let Some(device) = host.default_output_device() else {
             let rt = Arc::new(Mutex::new(Self::default_rt(48_000.0)));
-            return (None, 48_000, Some("No audio output device found.".into()), rt);
+            return (
+                None,
+                48_000,
+                Some("No audio output device found.".into()),
+                rt,
+            );
         };
         let default_cfg = match device.default_output_config() {
             Ok(c) => c,
@@ -778,7 +786,10 @@ impl AudioDeck {
             && probed_dur > 0.0
         {
             self.duration_sec = probed_dur;
-            self.rt.lock().unwrap_or_else(|e| e.into_inner()).duration_sec = probed_dur;
+            self.rt
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .duration_sec = probed_dur;
             self.display_clock.update(|st| st.duration_sec = probed_dur);
         }
 
@@ -793,7 +804,9 @@ impl AudioDeck {
             .name("rekord-ripper-scrub-decode".into())
             .spawn(move || {
                 if let Ok((pcm, eff_sr)) = decode_scrub_mono(&path_owned, &cancel) {
-                    if cancel.load(Ordering::Acquire) || load_gen_ref.load(Ordering::Acquire) != generation {
+                    if cancel.load(Ordering::Acquire)
+                        || load_gen_ref.load(Ordering::Acquire) != generation
+                    {
                         return;
                     }
                     let cur_sec = clock_ref.playhead_sec();
@@ -1304,7 +1317,14 @@ fn open_symphonia(
     let decoder = symphonia::default::get_codecs()
         .make(params, &DecoderOptions::default())
         .with_context(|| format!("creating decoder for {}", path.display()))?;
-    Ok((format, decoder, track_id, sample_rate, channels, duration_sec))
+    Ok((
+        format,
+        decoder,
+        track_id,
+        sample_rate,
+        channels,
+        duration_sec,
+    ))
 }
 
 fn probe_duration(path: &Path) -> Result<f64> {
@@ -1344,7 +1364,8 @@ fn decode_scrub_mono(path: &Path, cancel: &AtomicBool) -> Result<(Vec<f32>, f64)
         };
         let spec = *decoded.spec();
         let ch = spec.channels.count().max(1);
-        let buf = sample_buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
+        let buf =
+            sample_buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
         if buf.capacity() < decoded.frames() * ch {
             *buf = SampleBuffer::new(decoded.capacity() as u64, spec);
         }
@@ -1475,7 +1496,8 @@ fn decoder_loop(
                 synced_first_packet = true;
                 if start_sec > 0.01 {
                     if start_sec > pkt_sec {
-                        skip_in_frames = ((start_sec - pkt_sec) * actual_sr as f64).round() as usize;
+                        skip_in_frames =
+                            ((start_sec - pkt_sec) * actual_sr as f64).round() as usize;
                     } else if pkt_sec - start_sec > 0.005 {
                         // Coarse seek landed ahead of target; lock playback clock to actual audio.
                         if load_gen.load(Ordering::Acquire) == generation {
@@ -1767,7 +1789,11 @@ mod tests {
 
     #[test]
     fn resampler_impulse_preserves_exact_timestamp() {
-        for &(in_sr, out_sr) in &[(44_100usize, 48_000usize), (44_100, 96_000), (48_000, 44_100)] {
+        for &(in_sr, out_sr) in &[
+            (44_100usize, 48_000usize),
+            (44_100, 96_000),
+            (48_000, 44_100),
+        ] {
             let mut rs = FftFixedInOut::<f32>::new(in_sr, out_sr, 1024, 2).unwrap();
             let mut skip = rs.output_delay();
             let origin_sec = 19.47;
@@ -1787,7 +1813,10 @@ mod tests {
             while pos + needed <= total_in {
                 let out = rs
                     .process(
-                        &[in_l[pos..pos + needed].to_vec(), in_r[pos..pos + needed].to_vec()],
+                        &[
+                            in_l[pos..pos + needed].to_vec(),
+                            in_r[pos..pos + needed].to_vec(),
+                        ],
                         None,
                     )
                     .unwrap();

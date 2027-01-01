@@ -8,9 +8,7 @@ use windows_reactor::*;
 
 use crate::messages::AppMessage;
 use crate::state::AppState;
-use crate::ui::{
-    BG_ELEVATED, TEXT_MUTED, TONE_BAD, TONE_GOOD, TONE_WARN, callout, section_header,
-};
+use crate::ui::{BG_ELEVATED, TEXT_MUTED, TONE_BAD, TONE_GOOD, TONE_WARN, callout, section_header};
 
 const TABS: &[&str] = &[
     "General",
@@ -234,13 +232,11 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                         .on_click(move || {
                             let _ = s_upd.send(AppMessage::CheckForUpdates);
                         }),
-                    Button::new()
-                        .content("GitHub Releases")
-                        .on_click(|| {
-                            let _ = crate::os_win::open_with_default_app(
-                                crate::os_win::Updater::RELEASES_URL,
-                            );
-                        }),
+                    Button::new().content("GitHub Releases").on_click(|| {
+                        let _ = crate::os_win::open_with_default_app(
+                            crate::os_win::Updater::RELEASES_URL,
+                        );
+                    }),
                 ))
                 .into(),
         );
@@ -311,7 +307,8 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                                         .content("Reveal Model Folder")
                                         .is_enabled(status.cached)
                                         .on_click(move || {
-                                            let _ = s_rev.send(AppMessage::RevealPath(path_rev.clone()));
+                                            let _ = s_rev
+                                                .send(AppMessage::RevealPath(path_rev.clone()));
                                         }),
                                 )),
                         )),
@@ -340,10 +337,7 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                 rows.push(section_header(field.group));
                 last_group = Some(field.group);
             }
-            let value = state
-                .setting_drafts
-                .get(field.key)
-                .unwrap_or(stored_value);
+            let value = state.setting_drafts.get(field.key).unwrap_or(stored_value);
             let key = field.key.to_owned();
             let s = sender.clone();
             let control: View = match field.kind {
@@ -408,18 +402,12 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
                                         "soundcloud.cookies_file" => crate::os_win::pick_file(
                                             None,
                                             &label_pick,
-                                            &[
-                                                ("Cookie Files", "*.txt"),
-                                                ("All Files", "*.*"),
-                                            ],
+                                            &[("Cookie Files", "*.txt"), ("All Files", "*.*")],
                                         ),
                                         "phaseit.model_path" => crate::os_win::pick_file(
                                             None,
                                             &label_pick,
-                                            &[
-                                                ("ONNX Models", "*.onnx"),
-                                                ("All Files", "*.*"),
-                                            ],
+                                            &[("ONNX Models", "*.onnx"), ("All Files", "*.*")],
                                         ),
                                         "tools.ffmpeg_path"
                                         | "tools.ffprobe_path"
@@ -501,7 +489,11 @@ fn build_tab_body(state: &AppState, group: &str, sender: LocalSender<AppMessage>
             };
             let input: View = if cred.secret {
                 PasswordBox::new()
-                    .placeholder_text(if cstate.set { "••••••••" } else { "Enter secret…" })
+                    .placeholder_text(if cstate.set {
+                        "••••••••"
+                    } else {
+                        "Enter secret…"
+                    })
                     .on_password_changed(move |pw: std::rc::Rc<str>| {
                         let _ = s.send(AppMessage::SetCredential {
                             key: key.clone(),

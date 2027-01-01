@@ -35,7 +35,9 @@ struct ReviewSheet: View {
                         ForEach(confirmation.lines, id: \.self) { Text($0.text) }
                     case .analyze:
                         ForEach(confirmation.analyzeReviews) { AnalyzePlanCard(review: $0) }
-                        let notes = confirmation.lines.filter { $0.tone == .warn || $0.tone == .bad || $0.tone == .muted }
+                        let notes = confirmation.lines.filter {
+                            $0.tone == .warn || $0.tone == .bad || $0.tone == .muted
+                        }
                         if !notes.isEmpty {
                             ForEach(notes, id: \.self) { line in
                                 Text(line.text)

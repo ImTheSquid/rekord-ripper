@@ -29,8 +29,8 @@ use crate::audio_deck::AudioDeck;
 use crate::core_worker::{CoreCommand, CoreHandle};
 use crate::messages::AppMessage;
 use crate::state::{
-    ActiveDialog, AppScope, AppState, DeckEditScope, MoveDir, SearchHint,
-    display_title, slot_index_to_kind,
+    ActiveDialog, AppScope, AppState, DeckEditScope, MoveDir, SearchHint, display_title,
+    slot_index_to_kind,
 };
 use crate::ui::{
     BG_APP, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TONE_BAD, TONE_GOOD, TONE_WARN,
@@ -295,7 +295,11 @@ impl RekordRipperApp {
             let beats = self.state.deck.active_beats();
             beats
                 .iter()
-                .min_by(|a, b| (a.time_sec - cur).abs().total_cmp(&(b.time_sec - cur).abs()))
+                .min_by(|a, b| {
+                    (a.time_sec - cur)
+                        .abs()
+                        .total_cmp(&(b.time_sec - cur).abs())
+                })
                 .map(|b| b.time_sec)
                 .unwrap_or(cur)
         } else {
@@ -364,9 +368,7 @@ impl RekordRipperApp {
         let last = *selected_positions.last().unwrap();
         let before: Option<String> = match dir {
             MoveDir::Up if first > 0 => Some(ordered_ids[first - 1].clone()),
-            MoveDir::Down if last + 1 < ordered_ids.len() => {
-                ordered_ids.get(last + 2).cloned()
-            }
+            MoveDir::Down if last + 1 < ordered_ids.len() => ordered_ids.get(last + 2).cloned(),
             MoveDir::Top if first > 0 => Some(ordered_ids[0].clone()),
             MoveDir::Bottom if last + 1 < ordered_ids.len() => None,
             _ => return,
@@ -803,8 +805,12 @@ impl Component for RekordRipperApp {
                         .as_ref()
                         .is_none_or(|p| !self.state.selection.contains(p))
                     {
-                        self.state.primary_selection =
-                            Some(self.state.rows[self.state.sorted_rows[0].row_index].row.id.clone());
+                        self.state.primary_selection = Some(
+                            self.state.rows[self.state.sorted_rows[0].row_index]
+                                .row
+                                .id
+                                .clone(),
+                        );
                     }
                     self.sync_poll_request();
                 }
@@ -825,7 +831,8 @@ impl Component for RekordRipperApp {
                 }
             }
             AppMessage::DropTracksOnTrack { src_id, dst_ids } => {
-                self.core.send(CoreCommand::BuildTransfer { src_id, dst_ids });
+                self.core
+                    .send(CoreCommand::BuildTransfer { src_id, dst_ids });
             }
             AppMessage::DropTracksOnPlaylist {
                 playlist_id,
@@ -932,7 +939,8 @@ impl Component for RekordRipperApp {
 
             // Shop, Downloads & Pending Queue
             AppMessage::BuildTransfer { src_id, dst_ids } => {
-                self.core.send(CoreCommand::BuildTransfer { src_id, dst_ids });
+                self.core
+                    .send(CoreCommand::BuildTransfer { src_id, dst_ids });
             }
             AppMessage::ShopSelected => {
                 if self.state.selection.len() == 1 {
@@ -963,10 +971,12 @@ impl Component for RekordRipperApp {
                 if let Ok(Some(path)) = os_win::pick_file(
                     None,
                     "Queue Local Audio File",
-                    &[("Audio Files", "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac")],
+                    &[(
+                        "Audio Files",
+                        "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac",
+                    )],
                 ) {
-                    self.core
-                        .send(CoreCommand::QueueLocalFile { src_id, path });
+                    self.core.send(CoreCommand::QueueLocalFile { src_id, path });
                 }
             }
             AppMessage::PromptImportLocalFiles { playlist_id } => {
@@ -980,7 +990,11 @@ impl Component for RekordRipperApp {
                     })
                 });
                 let title = match target_playlist.as_deref().and_then(|pid| {
-                    self.state.playlists.iter().find(|p| p.id == pid).map(|p| p.name.as_str())
+                    self.state
+                        .playlists
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .map(|p| p.name.as_str())
                 }) {
                     Some(name) => format!("Import Local Audio Files into \"{name}\""),
                     None => "Import Local Audio Files".to_string(),
@@ -988,7 +1002,10 @@ impl Component for RekordRipperApp {
                 if let Ok(paths) = os_win::pick_files(
                     None,
                     &title,
-                    &[("Audio Files", "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac")],
+                    &[(
+                        "Audio Files",
+                        "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac",
+                    )],
                 ) && !paths.is_empty()
                 {
                     self.core.send(CoreCommand::ImportLocalFiles {
@@ -1006,7 +1023,10 @@ impl Component for RekordRipperApp {
                 if let Ok(Some(path)) = os_win::pick_file(
                     None,
                     &title,
-                    &[("Audio Files", "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac")],
+                    &[(
+                        "Audio Files",
+                        "*.flac;*.wav;*.aiff;*.aif;*.mp3;*.m4a;*.alac",
+                    )],
                 ) {
                     self.core
                         .send(CoreCommand::RelocateTrack { content_id, path });
@@ -1090,8 +1110,7 @@ impl Component for RekordRipperApp {
             AppMessage::SetSelectedLocked(locked) => {
                 let ids: Vec<String> = self.state.selection.iter().cloned().collect();
                 if !ids.is_empty() {
-                    self.core
-                        .send(CoreCommand::SetTracksLocked { ids, locked });
+                    self.core.send(CoreCommand::SetTracksLocked { ids, locked });
                 }
             }
             AppMessage::DownloadPhaseItModel => {
@@ -1249,12 +1268,7 @@ impl Component for RekordRipperApp {
             }
             AppMessage::DeckPressHotCue(slot) => {
                 let kind = slot_index_to_kind(slot);
-                if let Some(existing) = self
-                    .state
-                    .deck
-                    .working_cues
-                    .iter()
-                    .find(|c| c.kind == kind)
+                if let Some(existing) = self.state.deck.working_cues.iter().find(|c| c.kind == kind)
                 {
                     let sec = existing.in_msec as f64 / 1000.0;
                     self.audio_deck.borrow_mut().jump_and_play(sec);
@@ -1269,7 +1283,10 @@ impl Component for RekordRipperApp {
                         color: None,
                         comment: None,
                     });
-                    self.state.deck.working_cues.sort_by_key(|c| (c.in_msec, c.kind));
+                    self.state
+                        .deck
+                        .working_cues
+                        .sort_by_key(|c| (c.in_msec, c.kind));
                     self.state.deck.cues_dirty = true;
                     self.push_deck_data_to_renderers();
                     self.schedule_autosave();
@@ -1308,7 +1325,10 @@ impl Component for RekordRipperApp {
                         color: None,
                         comment: None,
                     });
-                    self.state.deck.working_cues.sort_by_key(|c| (c.in_msec, c.kind));
+                    self.state
+                        .deck
+                        .working_cues
+                        .sort_by_key(|c| (c.in_msec, c.kind));
                     self.state.deck.cues_dirty = true;
                     self.push_deck_data_to_renderers();
                     self.schedule_autosave();
@@ -1580,7 +1600,8 @@ impl Component for RekordRipperApp {
                         .cloned()
                         .collect();
                     if !dst_ids.is_empty() {
-                        self.core.send(CoreCommand::CopyCoverArt { src_id, dst_ids });
+                        self.core
+                            .send(CoreCommand::CopyCoverArt { src_id, dst_ids });
                     }
                 }
             }
@@ -1753,9 +1774,7 @@ impl Component for RekordRipperApp {
                 self.state.discovery_query = q;
             }
             AppMessage::DiscoverySelectRow { key, ctrl, shift } => {
-                if shift
-                    && let Some(ref anchor) = self.state.discovery_selected_key
-                {
+                if shift && let Some(ref anchor) = self.state.discovery_selected_key {
                     let ordered: Vec<String> = ui::discovery::visible_discovery_rows(&self.state)
                         .into_iter()
                         .filter_map(|r| r.get("key").and_then(|v| v.as_str()).map(str::to_owned))
@@ -1787,12 +1806,10 @@ impl Component for RekordRipperApp {
                 }
                 if self.state.discovery_selected_keys.len() == 1
                     && let Some(only_key) = self.state.discovery_selected_keys.iter().next()
-                    && let Some(row) = self
-                        .state
-                        .discovery
-                        .rows
-                        .iter()
-                        .find(|r| r.get("key").and_then(|v| v.as_str()) == Some(only_key.as_str()))
+                    && let Some(row) =
+                        self.state.discovery.rows.iter().find(|r| {
+                            r.get("key").and_then(|v| v.as_str()) == Some(only_key.as_str())
+                        })
                     && let Some(id) = row.get("id").and_then(|v| v.as_i64())
                 {
                     let cmd = serde_json::json!({ "action": "inspect", "id": id }).to_string();
@@ -1960,8 +1977,7 @@ impl Component for RekordRipperApp {
                     .to_string();
                     self.core.send(CoreCommand::DiscoveryCommand(cmd));
                     if let Some(id) = self.state.discovery_batch_expanded_id {
-                        let icmd =
-                            serde_json::json!({ "action": "inspect", "id": id }).to_string();
+                        let icmd = serde_json::json!({ "action": "inspect", "id": id }).to_string();
                         self.core.send(CoreCommand::DiscoveryCommand(icmd));
                     }
                 }
@@ -2476,7 +2492,10 @@ impl Component for RekordRipperApp {
 
         // Right pane: Activity drawer takes precedence if open, else Inspector (Library or Discovery)
         let right_pane: Option<View> = if self.state.activity_shown {
-            Some(ui::activity::build_activity_panel(&self.state, sender.clone()))
+            Some(ui::activity::build_activity_panel(
+                &self.state,
+                sender.clone(),
+            ))
         } else if self.state.inspector_shown {
             if self.state.scope == AppScope::Discovery {
                 Some(ui::discovery::build_discovery_inspector(
@@ -2555,9 +2574,8 @@ impl Component for RekordRipperApp {
                             return true;
                         }
                         VirtualKey::O => {
-                            let _ = s_kd.send(AppMessage::PromptImportLocalFiles {
-                                playlist_id: None,
-                            });
+                            let _ =
+                                s_kd.send(AppMessage::PromptImportLocalFiles { playlist_id: None });
                             return true;
                         }
                         VirtualKey::E => {
@@ -2663,7 +2681,8 @@ impl Component for RekordRipperApp {
                                 return true;
                             }
                             VirtualKey(code) if (0x31..=0x38).contains(&code) => {
-                                let _ = s_kd.send(AppMessage::DeckPressHotCue((code - 0x30) as usize));
+                                let _ =
+                                    s_kd.send(AppMessage::DeckPressHotCue((code - 0x30) as usize));
                                 return true;
                             }
                             _ => {}
@@ -2767,7 +2786,11 @@ impl RekordRipperApp {
             let has_df = !self.state.active_default_filter().is_empty();
             left_items.push(
                 Button::new()
-                    .content(if has_df { "Filter ●" } else { "Default Filter" })
+                    .content(if has_df {
+                        "Filter ●"
+                    } else {
+                        "Default Filter"
+                    })
                     .on_click(move || {
                         let _ = s_df.send(AppMessage::PromptDefaultFilter(col));
                     })

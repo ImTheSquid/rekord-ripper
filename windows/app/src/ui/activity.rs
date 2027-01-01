@@ -268,7 +268,10 @@ pub fn build_activity_panel(state: &AppState, sender: LocalSender<AppMessage>) -
         };
         let mut items: Vec<View> = vec![
             section_header(title),
-            TextBlock::new().text(&state.cover_status.text).font_size(12.0).into(),
+            TextBlock::new()
+                .text(&state.cover_status.text)
+                .font_size(12.0)
+                .into(),
         ];
         if state.cover_status.total > 1 {
             items.push(

@@ -133,7 +133,14 @@ fn append_playlist_branch(
     for (idx, node) in siblings.iter().enumerate() {
         let can_up = idx > 0;
         let can_down = idx + 1 < siblings.len();
-        out.push(playlist_row(state, node, depth, can_up, can_down, sender.clone()));
+        out.push(playlist_row(
+            state,
+            node,
+            depth,
+            can_up,
+            can_down,
+            sender.clone(),
+        ));
         if node.folder && !state.collapsed_folders.contains(&node.id) {
             append_playlist_branch(state, Some(&node.id), depth + 1, sender, out);
         }
@@ -174,7 +181,11 @@ fn playlist_row(
             TextBlock::new()
                 .text(icon)
                 .font_size(12.0)
-                .foreground(Brush::Solid(if selected { ACCENT_BLUE } else { TEXT_MUTED })),
+                .foreground(Brush::Solid(if selected {
+                    ACCENT_BLUE
+                } else {
+                    TEXT_MUTED
+                })),
             TextBlock::new()
                 .text(&node.name)
                 .font_size(13.0)
@@ -326,7 +337,8 @@ fn playlist_row(
                 if is_folder && p.x < 28.0 + indent {
                     let _ = s_click.send(AppMessage::ToggleFolder(id_tog.clone()));
                 } else {
-                    let _ = s_click.send(AppMessage::SelectScope(AppScope::Playlist(id_sel.clone())));
+                    let _ =
+                        s_click.send(AppMessage::SelectScope(AppScope::Playlist(id_sel.clone())));
                 }
             }
         })
@@ -337,9 +349,8 @@ fn playlist_row(
         let s_drop = sender;
         border = border
             .drop_policy(
-                DragDropPolicy::new().text(
-                    DragDropAction::new(DragDropOperation::Copy).caption("Add to playlist"),
-                ),
+                DragDropPolicy::new()
+                    .text(DragDropAction::new(DragDropOperation::Copy).caption("Add to playlist")),
             )
             .on_drop(move |data: DroppedData| {
                 if let DroppedData::Text(text) = data {

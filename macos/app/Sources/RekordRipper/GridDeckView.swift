@@ -104,17 +104,18 @@ struct GridDeckView: View {
                     }
                     if event.type == .keyDown && !event.isARepeat {
                         // Number keys 1..8 -> Hot Cues A..H (Rekordbox Export mode)
-                        let hotSlot: Int64? = switch event.keyCode {
-                        case 18: 1 // 1 -> A
-                        case 19: 2 // 2 -> B
-                        case 20: 3 // 3 -> C
-                        case 21: 4 // 4 -> D
-                        case 23: 5 // 5 -> E
-                        case 22: 6 // 6 -> F
-                        case 26: 7 // 7 -> G
-                        case 28: 8 // 8 -> H
-                        default: nil
-                        }
+                        let hotSlot: Int64? =
+                            switch event.keyCode {
+                            case 18: 1 // 1 -> A
+                            case 19: 2 // 2 -> B
+                            case 20: 3 // 3 -> C
+                            case 21: 4 // 4 -> D
+                            case 23: 5 // 5 -> E
+                            case 22: 6 // 6 -> F
+                            case 26: 7 // 7 -> G
+                            case 28: 8 // 8 -> H
+                            default: nil
+                            }
                         if let slot = hotSlot {
                             model.pressHotCue(slot: slot)
                             return nil
@@ -175,8 +176,9 @@ private struct DeckHeaderRow: View {
                         pill("\(model.deckDominantMeter)/4", color: .secondary)
                     }
                     if !model.activeDeckAnchors.isEmpty {
-                        pill("\(model.activeDeckAnchors.count) anchor\(model.activeDeckAnchors.count == 1 ? "" : "s")",
-                             color: .purple)
+                        pill(
+                            "\(model.activeDeckAnchors.count) anchor\(model.activeDeckAnchors.count == 1 ? "" : "s")",
+                            color: .purple)
                     }
                     DeckSavePill(model: model)
                 }
@@ -257,15 +259,23 @@ private struct DeckHeaderActions: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button { model.undoDeckEdit() } label: { Image(systemName: "arrow.uturn.backward") }
-                .buttonStyle(.borderless)
-                .disabled(!model.deckCanUndo)
-                .help("Undo Deck Edit (⌘Z)")
+            Button {
+                model.undoDeckEdit()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .buttonStyle(.borderless)
+            .disabled(!model.deckCanUndo)
+            .help("Undo Deck Edit (⌘Z)")
 
-            Button { model.redoDeckEdit() } label: { Image(systemName: "arrow.uturn.forward") }
-                .buttonStyle(.borderless)
-                .disabled(!model.deckCanRedo)
-                .help("Redo Deck Edit (⇧⌘Z)")
+            Button {
+                model.redoDeckEdit()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }
+            .buttonStyle(.borderless)
+            .disabled(!model.deckCanRedo)
+            .help("Redo Deck Edit (⇧⌘Z)")
 
             let isLocked = track?.locked ?? false
             Button {
@@ -284,9 +294,10 @@ private struct DeckHeaderActions: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(track == nil || !model.deckCanWrite)
-            .help(isLocked
-                ? "Analysis Locked in Rekordbox (click to unlock)"
-                : "Analysis Unlocked (click to lock beat grid & cues in Rekordbox)")
+            .help(
+                isLocked
+                    ? "Analysis Locked in Rekordbox (click to unlock)"
+                    : "Analysis Unlocked (click to lock beat grid & cues in Rekordbox)")
 
             Button {
                 model.closeDeck()
@@ -429,9 +440,10 @@ private struct DeckCueToolbar: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .help(model.deckQuantize
-                ? "Quantize On (Q): new Hot Cues and Memory Cues snap to the nearest beat"
-                : "Quantize Off (Q): cues drop at exact freehand playhead time")
+            .help(
+                model.deckQuantize
+                    ? "Quantize On (Q): new Hot Cues and Memory Cues snap to the nearest beat"
+                    : "Quantize Off (Q): cues drop at exact freehand playhead time")
 
             DeckDivider(height: 16)
 
@@ -476,9 +488,11 @@ private struct DeckCueToolbar: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(noAudio)
-                    .help(cue.map {
-                        "Hot Cue \(letter) at \($0.formattedTime) — click or press \(slot) to jump & play (Option-click or right-click to clear)"
-                    } ?? "Hot Cue \(letter) (empty) — click or press \(slot) to set here")
+                    .help(
+                        cue.map {
+                            "Hot Cue \(letter) at \($0.formattedTime) — click or press \(slot) to jump & play (Option-click or right-click to clear)"
+                        } ?? "Hot Cue \(letter) (empty) — click or press \(slot) to set here"
+                    )
                     .contextMenu {
                         if let cue {
                             Button("Jump & Play (\(cue.formattedTime))") {
@@ -510,12 +524,16 @@ private struct DeckCueToolbar: View {
             // Pioneer CDJ Memory Cue CALL ◀ / ▶ & + / − Memory
             HStack(spacing: 4) {
                 ControlGroup {
-                    Button { model.callMemoryCue(direction: -1) } label: {
+                    Button {
+                        model.callMemoryCue(direction: -1)
+                    } label: {
                         Image(systemName: "chevron.left")
                     }
                     .disabled(model.memoryCues.isEmpty)
                     .help("Previous Memory Cue")
-                    Button { model.callMemoryCue(direction: 1) } label: {
+                    Button {
+                        model.callMemoryCue(direction: 1)
+                    } label: {
                         Image(systemName: "chevron.right")
                     }
                     .disabled(model.memoryCues.isEmpty)
@@ -625,24 +643,48 @@ private struct DeckGridEditToolbar: View {
             DeckDivider(height: 16)
 
             ControlGroup {
-                Button { shiftMs(-10) } label: { Image(systemName: "chevron.left.2") }
-                    .help("Shift grid left 10 ms")
-                Button { shiftMs(-1) } label: { Image(systemName: "chevron.left") }
-                    .help("Shift grid left 1 ms")
-                Button { shiftMs(1) } label: { Image(systemName: "chevron.right") }
-                    .help("Shift grid right 1 ms")
-                Button { shiftMs(10) } label: { Image(systemName: "chevron.right.2") }
-                    .help("Shift grid right 10 ms")
+                Button {
+                    shiftMs(-10)
+                } label: {
+                    Image(systemName: "chevron.left.2")
+                }
+                .help("Shift grid left 10 ms")
+                Button {
+                    shiftMs(-1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .help("Shift grid left 1 ms")
+                Button {
+                    shiftMs(1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                }
+                .help("Shift grid right 1 ms")
+                Button {
+                    shiftMs(10)
+                } label: {
+                    Image(systemName: "chevron.right.2")
+                }
+                .help("Shift grid right 10 ms")
             }
             .controlSize(.small)
             .fixedSize()
             .disabled(noGrid)
 
             ControlGroup {
-                Button { shiftBeat(-1) } label: { Text("← Beat") }
-                    .help("Shift grid earlier by 1 beat")
-                Button { shiftBeat(1) } label: { Text("Beat →") }
-                    .help("Shift grid later by 1 beat")
+                Button {
+                    shiftBeat(-1)
+                } label: {
+                    Text("← Beat")
+                }
+                .help("Shift grid earlier by 1 beat")
+                Button {
+                    shiftBeat(1)
+                } label: {
+                    Text("Beat →")
+                }
+                .help("Shift grid later by 1 beat")
             }
             .controlSize(.small)
             .fixedSize()
@@ -759,7 +801,9 @@ private struct DeckPlayButton: View {
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
         .disabled(disabled)
-        .help("Play / Pause (Space; press while holding CUE to latch playback) · Beat Jump: ← / → (±1 beat), Shift+← / → (±8 beats)")
+        .help(
+            "Play / Pause (Space; press while holding CUE to latch playback) · Beat Jump: ← / → (±1 beat), Shift+← / → (±8 beats)"
+        )
     }
 }
 
@@ -838,9 +882,10 @@ private struct DeckMetronomeControls: View {
             .buttonStyle(.plain)
             .disabled(disabled)
             .opacity(disabled ? 0.45 : 1.0)
-            .help(audioDeck.metronomeEnabled
-                ? "Metronome On (click to mute)"
-                : "Metronome Off (high click on Bar 1, soft click on beats 2..M)")
+            .help(
+                audioDeck.metronomeEnabled
+                    ? "Metronome On (click to mute)"
+                    : "Metronome Off (high click on Bar 1, soft click on beats 2..M)")
 
             Slider(
                 value: Binding(

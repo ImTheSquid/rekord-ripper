@@ -152,9 +152,16 @@ impl Session {
         self.scoped_visible_filtered(scope, query, "")
     }
 
-    pub fn scoped_visible_filtered(&self, scope: &Scope, query: &str, default_filter: &str) -> Vec<usize> {
+    pub fn scoped_visible_filtered(
+        &self,
+        scope: &Scope,
+        query: &str,
+        default_filter: &str,
+    ) -> Vec<usize> {
         match scope {
-            Scope::Collection(c) => scoped(&self.rows, *c, None, &self.suggested, query, default_filter),
+            Scope::Collection(c) => {
+                scoped(&self.rows, *c, None, &self.suggested, query, default_filter)
+            }
             Scope::Playlist(id) => {
                 let mut cache = self.playlist_members_cache.borrow_mut();
                 let indices = cache.entry(id.clone()).or_insert_with(|| {
@@ -263,7 +270,10 @@ mod tests {
         here.present = Some(true);
         let unknown = row("3", "c", 0);
         let rows = [gone, here, unknown];
-        assert_eq!(scoped(&rows, Collection::Missing, None, &none(), "", ""), [0]);
+        assert_eq!(
+            scoped(&rows, Collection::Missing, None, &none(), "", ""),
+            [0]
+        );
     }
 
     #[test]
@@ -276,7 +286,14 @@ mod tests {
         let members = ["3".to_string(), "gone".into(), "1".into(), "2".into()];
         let got = scoped(&rows, Collection::Library, Some(&members), &none(), "", "");
         assert_eq!(got, [2, 0, 1]);
-        let got = scoped(&rows, Collection::Library, Some(&members), &none(), "ap", "");
+        let got = scoped(
+            &rows,
+            Collection::Library,
+            Some(&members),
+            &none(),
+            "ap",
+            "",
+        );
         assert_eq!(got, [2, 0], "the query still narrows a playlist");
     }
 
@@ -289,11 +306,25 @@ mod tests {
             row("4", "plum tart", 0),
         ];
         assert_eq!(
-            scoped(&rows, Collection::Library, None, &none(), "pie OR tart", "apple OR pear"),
+            scoped(
+                &rows,
+                Collection::Library,
+                None,
+                &none(),
+                "pie OR tart",
+                "apple OR pear"
+            ),
             [0, 1]
         );
         assert_eq!(
-            scoped(&rows, Collection::Library, None, &none(), "", "apple OR pear"),
+            scoped(
+                &rows,
+                Collection::Library,
+                None,
+                &none(),
+                "",
+                "apple OR pear"
+            ),
             [0, 1, 2]
         );
     }
@@ -303,7 +334,14 @@ mod tests {
         let rows = [row("1", "a", 0), row("2", "b", 0)];
         let suggested = HashSet::from(["2".to_string()]);
         assert_eq!(
-            scoped(&rows, Collection::SuggestedTransfers, None, &suggested, "", ""),
+            scoped(
+                &rows,
+                Collection::SuggestedTransfers,
+                None,
+                &suggested,
+                "",
+                ""
+            ),
             [1]
         );
     }

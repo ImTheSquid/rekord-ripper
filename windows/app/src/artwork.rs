@@ -135,7 +135,10 @@ fn fetch_remote_thumbnail_png(url: &str, max_px: u32) -> Option<EncodedImage> {
         .new_agent();
     let mut resp = agent
         .get(url)
-        .header("User-Agent", "RekordRipper/2.6 (+https://github.com/Alluja-LLC/rekord-ripper)")
+        .header(
+            "User-Agent",
+            "RekordRipper/2.6 (+https://github.com/Alluja-LLC/rekord-ripper)",
+        )
         .call()
         .ok()?;
     let bytes = resp

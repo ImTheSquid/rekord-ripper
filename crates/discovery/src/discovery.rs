@@ -367,9 +367,8 @@ fn extract(raw: &str, sc: bool, store: bool) -> Result<Meta> {
         "--socket-timeout",
         "10",
     ];
-    let sc_client = sc.then(|| {
-        rekord_ripper::acquire::soundcloud::SoundCloud::from_config(&cfg.soundcloud)
-    });
+    let sc_client =
+        sc.then(|| rekord_ripper::acquire::soundcloud::SoundCloud::from_config(&cfg.soundcloud));
     let mut cmd = if let Some(client) = &sc_client {
         let mut cmd = client.command(base_args)?;
         cmd.arg("--write-pages").current_dir(pages.path());
@@ -414,11 +413,11 @@ fn extract(raw: &str, sc: bool, store: bool) -> Result<Meta> {
     let count = v["entries"].as_array().map_or(0, Vec::len);
     let sc_free_download = sc
         && count == 0
-        && (v["formats"]
-            .as_array()
-            .is_some_and(|fs| fs.iter().any(|f| f["format_id"].as_str() == Some("download")))
-            || (v["downloadable"].as_bool() == Some(true)
-                && v["has_downloads_left"].as_bool() != Some(false)));
+        && (v["formats"].as_array().is_some_and(|fs| {
+            fs.iter()
+                .any(|f| f["format_id"].as_str() == Some("download"))
+        }) || (v["downloadable"].as_bool() == Some(true)
+            && v["has_downloads_left"].as_bool() != Some(false)));
     Ok(Meta {
         title: if track.is_empty() {
             field(&v, "title")
@@ -534,10 +533,14 @@ mod tests {
         assert_eq!(meta.seconds, 180);
 
         fs::write(
-            dir.path().join("set_https_-_api-v2.soundcloud.com_playlists_1.dump"),
+            dir.path()
+                .join("set_https_-_api-v2.soundcloud.com_playlists_1.dump"),
             r#"{"title":"Late Night Finds","tracks":[]}"#,
         )?;
-        assert_eq!(playlist_title(dir.path()).as_deref(), Some("Late Night Finds"));
+        assert_eq!(
+            playlist_title(dir.path()).as_deref(),
+            Some("Late Night Finds")
+        );
         Ok(())
     }
 }

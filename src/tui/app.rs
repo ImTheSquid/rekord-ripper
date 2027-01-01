@@ -181,7 +181,11 @@ impl App {
         // Hand the current src to dst_visible so it always gets excluded from
         // the dst list (you can't copy a track onto itself); the fuzzy flag is
         // a separate axis that further narrows by normalized title + length.
-        let src = self.src.visible.get(self.src.cursor).and_then(|&i| rows.get(i));
+        let src = self
+            .src
+            .visible
+            .get(self.src.cursor)
+            .and_then(|&i| rows.get(i));
         self.dst.visible = dst_visible(
             rows,
             &self.dst.query,

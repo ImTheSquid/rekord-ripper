@@ -160,7 +160,8 @@ pub fn decode_to_mono_22k(path: &Path) -> Result<Vec<f32>> {
     let src_sr = track
         .codec_params
         .sample_rate
-        .ok_or_else(|| anyhow!("unknown sample rate in {}", path.display()))? as usize;
+        .ok_or_else(|| anyhow!("unknown sample rate in {}", path.display()))?
+        as usize;
     // Trim codec priming samples (e.g. LAME/Xing MP3 encoder delay) so timestamps match ffmpeg.
     let delay_samples = track.codec_params.delay.unwrap_or(0) as usize;
     let padding_samples = track.codec_params.padding.unwrap_or(0) as usize;
@@ -384,8 +385,20 @@ pub fn extract_multires_mel_from_mono(mono: &[f32]) -> MelSpectrogram {
         norm.resize(N_FFT_HARM, 0.0);
     }
     let cache = mel_cache();
-    let (ch0, t0) = stft_mel_channel(&norm, N_FFT_HARM, HOP_LENGTH, &cache.hann_harm, &cache.harm_fb);
-    let (ch1, t1) = stft_mel_channel(&norm, N_FFT_PERC, HOP_LENGTH, &cache.hann_perc, &cache.perc_fb);
+    let (ch0, t0) = stft_mel_channel(
+        &norm,
+        N_FFT_HARM,
+        HOP_LENGTH,
+        &cache.hann_harm,
+        &cache.harm_fb,
+    );
+    let (ch1, t1) = stft_mel_channel(
+        &norm,
+        N_FFT_PERC,
+        HOP_LENGTH,
+        &cache.hann_perc,
+        &cache.perc_fb,
+    );
     let t_min = t0.min(t1);
 
     let mut data = Vec::with_capacity(2 * N_MELS * t_min);

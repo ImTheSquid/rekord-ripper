@@ -46,8 +46,7 @@ pub fn load_or_compute_waveform(
             && !detail.is_empty()
         {
             let cols = detail.len() / 3;
-            let dur = (cols as f64 / fps as f64)
-                .max(length_secs.unwrap_or(0) as f64);
+            let dur = (cols as f64 / fps as f64).max(length_secs.unwrap_or(0) as f64);
             let overview = downsample_overview(&detail, OVERVIEW_COLS);
             return Ok(Waveform3Band {
                 fps,
@@ -64,8 +63,7 @@ pub fn load_or_compute_waveform(
             && !detail.is_empty()
         {
             let cols = detail.len() / 3;
-            let dur = (cols as f64 / fps as f64)
-                .max(length_secs.unwrap_or(0) as f64);
+            let dur = (cols as f64 / fps as f64).max(length_secs.unwrap_or(0) as f64);
             let overview = downsample_overview(&detail, OVERVIEW_COLS);
             return Ok(Waveform3Band {
                 fps,

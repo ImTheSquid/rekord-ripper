@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{CueMark, cue_marks};
 use crate::db::MasterDb;
-use crate::format::{file_type_name, origin, track_tags, TrackFacts};
+use crate::format::{TrackFacts, file_type_name, origin, track_tags};
 use crate::presence;
 use crate::query::{Fields, Query, text_blob};
 
@@ -32,13 +32,9 @@ const PQTZ_HEADER_LEN: u32 = 24;
 const PQTZ_UNKNOWN2_DEFAULT: u32 = 0x0008_0000;
 /// Standard 28-byte Rekordbox `PMAI` file header (`len_file` patched on serialize).
 const PMAI_DEFAULT_HEADER: [u8; 28] = [
-    b'P', b'M', b'A', b'I',
-    0x00, 0x00, 0x00, 0x1c, // len_header = 28
+    b'P', b'M', b'A', b'I', 0x00, 0x00, 0x00, 0x1c, // len_header = 28
     0x00, 0x00, 0x00, 0x1c, // len_file (updated by to_bytes)
-    0x00, 0x00, 0x00, 0x01,
-    0x00, 0x01, 0x00, 0x00,
-    0x00, 0x01, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
 /// One beat entry inside a Rekordbox `PQTZ` beat-grid section.
@@ -314,8 +310,8 @@ impl AnlzFile {
 
     /// Re-serialize the ANLZ container, updating `PMAI.len_file`.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let total_len: usize = self.header.len()
-            + self.sections.iter().map(|s| s.raw.len()).sum::<usize>();
+        let total_len: usize =
+            self.header.len() + self.sections.iter().map(|s| s.raw.len()).sum::<usize>();
         let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(&self.header);
         if out.len() >= 12 {
@@ -333,8 +329,7 @@ impl AnlzFile {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
+            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
         }
         let bytes = self.to_bytes();
         let file_name = path
@@ -395,7 +390,11 @@ pub fn parse_pqtz_section(raw: &[u8]) -> Result<Vec<BeatEntry>> {
     }
     let num_beats = read_u32_be(raw, 20)? as usize;
     let needed = len_header
-        .checked_add(num_beats.checked_mul(8).ok_or_else(|| anyhow!("PQTZ beat count overflow"))?)
+        .checked_add(
+            num_beats
+                .checked_mul(8)
+                .ok_or_else(|| anyhow!("PQTZ beat count overflow"))?,
+        )
         .ok_or_else(|| anyhow!("PQTZ byte length overflow"))?;
     if needed > len_tag {
         bail!("PQTZ claims {num_beats} beats ({needed} bytes) but len_tag={len_tag}");
@@ -454,11 +453,7 @@ impl GridStats {
 
         let mut bpms: Vec<f64> = beats.iter().map(|b| b.tempo_x100 as f64 / 100.0).collect();
         let mean_bpm = bpms.iter().sum::<f64>() / bpms.len() as f64;
-        let var_bpm = bpms
-            .iter()
-            .map(|x| (x - mean_bpm).powi(2))
-            .sum::<f64>()
-            / bpms.len() as f64;
+        let var_bpm = bpms.iter().map(|x| (x - mean_bpm).powi(2)).sum::<f64>() / bpms.len() as f64;
         let bpm_std = var_bpm.sqrt();
 
         let num_tempo_changes = beats
@@ -645,7 +640,9 @@ impl DbTrackRow {
     fn resolve_audio_path(&self, cloud_roots: &[PathBuf]) -> Option<String> {
         let candidates = [self.folder_path.as_deref(), self.org_folder_path.as_deref()];
         for p in candidates.into_iter().flatten() {
-            if (p.starts_with('/') || p.contains(":\\") || p.contains(":/")) && Path::new(p).exists() {
+            if (p.starts_with('/') || p.contains(":\\") || p.contains(":/"))
+                && Path::new(p).exists()
+            {
                 return Some(p.to_owned());
             }
         }
@@ -681,7 +678,9 @@ impl DbTrackRow {
 pub fn export_grids(db: &MasterDb, opts: &ExportGridsOpts) -> Result<ExportSummary> {
     let parsed_query = opts.query.as_deref().map(Query::parse);
     let playlists = match &parsed_query {
-        Some(q) if q.touches_playlists() => crate::playlists::blobs_by_track(db).unwrap_or_default(),
+        Some(q) if q.touches_playlists() => {
+            crate::playlists::blobs_by_track(db).unwrap_or_default()
+        }
         _ => HashMap::new(),
     };
 
@@ -917,8 +916,16 @@ mod tests {
         assert!((stats.bpm_max - 130.0).abs() < 1e-6);
 
         let replacement = vec![
-            BeatEntry { beat_number: 1, tempo_x100: 12800, time_ms: 50 },
-            BeatEntry { beat_number: 2, tempo_x100: 12800, time_ms: 519 },
+            BeatEntry {
+                beat_number: 1,
+                tempo_x100: 12800,
+                time_ms: 50,
+            },
+            BeatEntry {
+                beat_number: 2,
+                tempo_x100: 12800,
+                time_ms: 519,
+            },
         ];
         anlz.replace_pqtz(&replacement);
         let reparsed = AnlzFile::parse(&anlz.to_bytes()).unwrap();
@@ -953,10 +960,8 @@ mod tests {
         let pqtz = anlz.sections.iter().find(|s| &s.fourcc == b"PQTZ").unwrap();
         assert_eq!(read_u32_be(&pqtz.raw, 16).unwrap(), 0x0008_0000);
 
-        let dir = std::env::temp_dir().join(format!(
-            "rekord_ripper_anlz_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rekord_ripper_anlz_test_{}", std::process::id()));
         let path = dir.join("ANLZ0000.DAT");
         anlz.write_atomic(&path).unwrap();
         let loaded = AnlzFile::open(&path).unwrap();
@@ -1004,7 +1009,10 @@ mod tests {
         raw.extend_from_slice(&pwv6);
 
         let mut anlz = AnlzFile::parse(&raw).unwrap();
-        assert_eq!(anlz.pwv7_detail_3band(), Some((150.0, vec![255, 129, 0, 0, 255, 129])));
+        assert_eq!(
+            anlz.pwv7_detail_3band(),
+            Some((150.0, vec![255, 129, 0, 0, 255, 129]))
+        );
         assert_eq!(anlz.pwv6_overview_3band(), Some(vec![255, 128, 64]));
         assert!(anlz.remove_section(b"PQT2"));
         assert!(!anlz.remove_section(b"PQT2"));

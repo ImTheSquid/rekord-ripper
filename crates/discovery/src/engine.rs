@@ -166,7 +166,10 @@ impl Discovery {
                             .copied()
                             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                             .unwrap_or("unexpected panic");
-                        publish(&output, json!({ "status": format!("Discovery error: {msg}") }));
+                        publish(
+                            &output,
+                            json!({ "status": format!("Discovery error: {msg}") }),
+                        );
                     }
                 }
             })
@@ -276,6 +279,8 @@ impl Review {
     }
 }
 
+type SourceSyncHandle = thread::JoinHandle<Result<(String, Vec<String>)>>;
+
 struct Engine {
     home: PathBuf,
     db: Inbox,
@@ -306,7 +311,7 @@ struct Engine {
         String,
         thread::JoinHandle<Result<crate::discovery::Offer>>,
     )>,
-    source_sync: Option<thread::JoinHandle<Result<(String, Vec<String>)>>>,
+    source_sync: Option<SourceSyncHandle>,
     sync_pending: bool,
     settings_error: String,
     priority: Arc<AtomicI64>,
@@ -575,10 +580,10 @@ impl Engine {
         if let Some(result) = take_finished(&mut self.lookup) {
             match result {
                 Ok(note) => {
-                    if !note.is_empty() {
-                        if let Err(e) = self.merge_offers() {
-                            self.record_sync_issue(format!("Offers · {e:#}"));
-                        }
+                    if !note.is_empty()
+                        && let Err(e) = self.merge_offers()
+                    {
+                        self.record_sync_issue(format!("Offers · {e:#}"));
                     }
                 }
                 Err(e) => self.record_sync_issue(format!("Offers · {e:#}")),
@@ -887,7 +892,11 @@ impl Engine {
                 } else if covered_siblings > 0 {
                     format!(
                         "Approved · {covered_siblings} related album {} covered.",
-                        if covered_siblings == 1 { "item" } else { "items" }
+                        if covered_siblings == 1 {
+                            "item"
+                        } else {
+                            "items"
+                        }
                     )
                 } else {
                     "Approved.".into()
@@ -908,7 +917,7 @@ impl Engine {
             Action::Cancel { id } => {
                 return Ok(Some(self.scheduler.cancel(&self.db, &HashSet::from([id]))?));
             }
-            Action::Pause => return Ok(Some(self.scheduler.toggle_pause(&mut self.db)?)),
+            Action::Pause => return Ok(Some(self.scheduler.toggle_pause(&self.db)?)),
             Action::AddToCart { items } => {
                 ensure!(self.live, "Enable Live to add releases to Bandcamp.");
                 let approved = cart::approved(&self.db)?;
@@ -923,17 +932,13 @@ impl Engine {
                 let row = self.row(&key)?;
                 let excluding = row.group != Group::Excluded;
                 row.toggle_excluded(&self.db)?;
-                if excluding
-                    && let Some(req) = &row.request
-                {
+                if excluding && let Some(req) = &row.request {
                     let is_browser_album = self
                         .db
                         .0
-                        .query_row(
-                            "SELECT state FROM batch WHERE id=?1",
-                            [req.item.id],
-                            |r| r.get::<_, String>(0),
-                        )
+                        .query_row("SELECT state FROM batch WHERE id=?1", [req.item.id], |r| {
+                            r.get::<_, String>(0)
+                        })
                         .ok()
                         .is_some_and(|s| matches!(s.as_str(), "browser" | "opened"));
                     if is_browser_album {
@@ -978,10 +983,7 @@ impl Engine {
                 let synthesized: Option<catalog::Entry>;
                 let selected = if raw.is_empty() {
                     None
-                } else if let Some(exact) = files
-                    .iter()
-                    .find(|f| f.file.path == Path::new(raw))
-                {
+                } else if let Some(exact) = files.iter().find(|f| f.file.path == Path::new(raw)) {
                     Some(exact)
                 } else {
                     let matched: Vec<_> = files
@@ -1547,10 +1549,7 @@ fn unique_dest_path(dir: &Path, src: &Path) -> Result<PathBuf> {
     if !candidate.try_exists()? {
         return Ok(candidate);
     }
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("track");
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("track");
     let ext = src.extension().and_then(|s| s.to_str());
     for n in 1..=999 {
         let numbered = match ext {
@@ -1830,7 +1829,9 @@ mod tests {
             next_lookup: Instant::now(),
         };
         assert!(engine.view()?["error"].is_null());
-        let err = engine.handle(Action::SetLive { enabled: true }).unwrap_err();
+        let err = engine
+            .handle(Action::SetLive { enabled: true })
+            .unwrap_err();
         engine.record_error(format!("{err:#}"));
         let first = engine.view()?;
         assert_eq!(first["error"]["id"], 1);
@@ -1948,10 +1949,11 @@ mod tests {
         let rows = queue::snapshot(&engine.db)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].group, Group::Downloaded);
-        let state: String = engine
-            .db
-            .0
-            .query_row("SELECT state FROM batch WHERE id=?1", [id], |r| r.get(0))?;
+        let state: String =
+            engine
+                .db
+                .0
+                .query_row("SELECT state FROM batch WHERE id=?1", [id], |r| r.get(0))?;
         assert_eq!(state, "saved");
         Ok(())
     }

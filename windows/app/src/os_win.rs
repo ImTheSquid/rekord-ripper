@@ -92,7 +92,10 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
     if rc == 0 && !op.fAnyOperationsAborted.as_bool() && !path.exists() {
         Ok(())
     } else {
-        bail!("Could not move {} to Recycle Bin (code {rc})", path.display())
+        bail!(
+            "Could not move {} to Recycle Bin (code {rc})",
+            path.display()
+        )
     }
 }
 
@@ -282,7 +285,8 @@ pub enum UpdateEvent {
 
 impl Updater {
     pub const REPO_URL: &'static str = "https://github.com/Alluja-LLC/rekord-ripper";
-    pub const RELEASES_URL: &'static str = "https://github.com/Alluja-LLC/rekord-ripper/releases/latest";
+    pub const RELEASES_URL: &'static str =
+        "https://github.com/Alluja-LLC/rekord-ripper/releases/latest";
 
     pub fn new() -> Self {
         let http_override = std::env::var("REKORD_RIPPER_UPDATE_URL")
@@ -310,10 +314,13 @@ impl Updater {
     }
 
     fn build_manager(&self) -> std::result::Result<velopack::UpdateManager, velopack::Error> {
-        let opts = self.explicit_channel.as_ref().map(|ch| velopack::UpdateOptions {
-            ExplicitChannel: Some(ch.clone()),
-            ..Default::default()
-        });
+        let opts = self
+            .explicit_channel
+            .as_ref()
+            .map(|ch| velopack::UpdateOptions {
+                ExplicitChannel: Some(ch.clone()),
+                ..Default::default()
+            });
         if let Some(ref url) = self.http_override {
             let source = velopack::sources::HttpSource::new(url);
             velopack::UpdateManager::new(source, opts, None)
@@ -434,9 +441,7 @@ impl Default for Updater {
 /// Post a non-blocking Windows notification when the app is in the background
 /// and a confirmation or cover-art review is waiting for user attention.
 pub fn notify_if_inactive(title: &str, body: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let fg = unsafe { GetForegroundWindow() };
     if !fg.0.is_null() {
         let mut fg_pid = 0u32;
@@ -447,8 +452,14 @@ pub fn notify_if_inactive(title: &str, body: &str) {
     }
     // Use WinRT ToastNotification via PowerShell in a detached hidden process
     // (no extra WinRT metadata crate needed, works cleanly in both portable and Velopack installs).
-    let title_esc = title.replace('&', "&amp;").replace('<', "&lt;").replace('\'', "''");
-    let body_esc = body.replace('&', "&amp;").replace('<', "&lt;").replace('\'', "''");
+    let title_esc = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('\'', "''");
+    let body_esc = body
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('\'', "''");
     let script = format!(
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
          [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; \
