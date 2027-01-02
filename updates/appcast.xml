@@ -8,6 +8,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <language>en</language>
     <sparkle:bundleIdentifier>com.alluja.rekord-ripper</sparkle:bundleIdentifier>
     <item>
+      <title>Version 3.0.7</title>
+      <pubDate>Sat, 02 Jan 2027 03:56:08 GMT</pubDate>
+      <sparkle:version>3.0.7</sparkle:version>
+      <sparkle:shortVersionString>3.0.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>&lt;h2&gt;Analysis, Export &amp;amp; Discovery Reliability&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Full Native Rekordbox ANLZ &amp;amp; Auto-Gain Generation (macOS &amp;amp; Windows):&lt;/strong&gt; Analyzing or saving a beat grid on an unanalyzed track (or one with incomplete ANLZ files) now generates complete &lt;code&gt;ANLZ0000.DAT&lt;/code&gt;, &lt;code&gt;ANLZ0000.EXT&lt;/code&gt;, and &lt;code&gt;ANLZ0000.2EX&lt;/code&gt; waveform files (&lt;code&gt;PVBR&lt;/code&gt;, &lt;code&gt;PWAV&lt;/code&gt;, &lt;code&gt;PWV2&lt;/code&gt;, &lt;code&gt;PWV3&lt;/code&gt;, &lt;code&gt;PWV4&lt;/code&gt;, &lt;code&gt;PWV5&lt;/code&gt;, &lt;code&gt;PWV6&lt;/code&gt;, &lt;code&gt;PWV7&lt;/code&gt;, &lt;code&gt;PWVC&lt;/code&gt;, and &lt;code&gt;PCOB&lt;/code&gt;/&lt;code&gt;PCO2&lt;/code&gt;), refreshes &lt;code&gt;PPTH&lt;/code&gt;, and writes &lt;code&gt;djmdMixerParam&lt;/code&gt; auto-gain/peak data from a single audio decode—preventing Rekordbox USB export from stalling on tracks analyzed before Rekordbox generated waveforms.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Fixed Ghost Playlist Entries After Deleting Tracks:&lt;/strong&gt; Deleting a track from the library now also tombstones its &lt;code&gt;djmdSongPlaylist&lt;/code&gt; entries and renumbers remaining playlist positions, preventing blank &lt;code&gt;[1] - The file doesn&amp;#x27;t exist&lt;/code&gt; errors during Rekordbox USB export.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Fixed False &lt;code&gt;Changed&lt;/code&gt; Discovery Matches After macOS Disk Renumbering:&lt;/strong&gt; Discovery now keys macOS file stamps on persistent volume UUIDs (falling back to device numbers on filesystems without one), migrates legacy Filed and Downloaded matches and dismissals without re-hashing unchanged files, and preserves &lt;code&gt;album_artist&lt;/code&gt; and approval state across the upgrade.&lt;/li&gt;
+&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/Alluja-LLC/rekord-ripper/releases/download/v3.0.7/RekordRipper-macos-arm64.zip" length="35991300" type="application/octet-stream" sparkle:edSignature="mvL+owSQuVMpjPI5gQ+a3HUZ063YBA21qRa+hbTjMZuu0abVo2qCyYYfM3Z15Oq9UWzXzC7LpJOFjcwv8WApCg=="></enclosure>
+    </item>
+    <item>
       <title>Version 3.0.6</title>
       <pubDate>Thu, 31 Dec 2026 19:47:26 GMT</pubDate>
       <sparkle:version>3.0.6</sparkle:version>
@@ -256,6 +271,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: di+8ucrvNFbtgADB+rj7HroX8Quc9g/dBMov9pUCMaDQNpscBp9I+eo/Mgbr9KCqp+agzON8tiOQykWwSTcoBw==
-length: 33489
+edSignature: NBkr7kRfUW45LsST4l+8miwVeKtns96TU31ucfVXtujt87Rs14YmuZ1M0u+FALrUgZcxgxkGw9ZL4QDS92CmBw==
+length: 36083
 -->
