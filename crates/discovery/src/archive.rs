@@ -10,7 +10,7 @@ use crate::{
     queue::norm,
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::{
     collections::HashSet,
     fs,
@@ -147,13 +147,19 @@ impl Archives {
             let key = (path.clone(), stamp(&path)?);
             now.insert(key.clone());
             let failed = (key.0.clone(), key.1.clone(), *id);
+            let copied =
+                db.0.query_row(
+                    "SELECT stamp FROM copied WHERE source=?1",
+                    [path.to_str()],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
             if (!immediate && !self.seen.contains(&key))
                 || self.failed.contains(&failed)
-                || db.0.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM copied WHERE source=?1 AND stamp=?2)",
-                    params![path.to_str(), key.1],
-                    |r| r.get::<_, bool>(0),
-                )?
+                || copied
+                    .as_deref()
+                    .is_some_and(|old| crate::platform::file_stamp_matches(old, &key.1))
             {
                 continue;
             }

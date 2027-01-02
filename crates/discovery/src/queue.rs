@@ -229,7 +229,7 @@ pub fn bind(db: &Inbox, id: i64, hit: Option<&Entry>) -> Result<()> {
     forget(db, id)?;
     db.0.execute("INSERT INTO details(id,manual_path) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET manual_path=excluded.manual_path",params![id,path])?;
     if let Some(f) = hit {
-        save_match(db, id, f, true)?;
+        save_match(db, id, f, true, None)?;
         // Associating a track explicitly un-excludes it (including >15 min items)
         // so it moves immediately into Filed or Downloaded.
         db.0.execute(
@@ -254,19 +254,31 @@ impl Memory {
         if self.stamp == file.stamp {
             return true;
         }
-        // Legacy stamps have no persistent volume ID. Require the same library
-        // association and path as well as unchanged inode, size, and timestamp.
+        // Legacy stamps have no persistent volume ID. Require the same path
+        // and unchanged inode, size, and timestamp, plus the same Rekordbox
+        // track ID when one was previously recorded.
         self.path == file.file.path
-            && self.track.is_some()
-            && self.track == file.file.track
+            && self
+                .track
+                .as_ref()
+                .is_none_or(|track| file.file.track.as_ref() == Some(track))
             && crate::platform::legacy_file_stamp_matches(&self.stamp, &file.stamp)
     }
 }
-fn save_match(db: &Inbox, id: i64, f: &Entry, manual: bool) -> Result<()> {
+fn save_match(
+    db: &Inbox,
+    id: i64,
+    f: &Entry,
+    manual: bool,
+    existing_digest: Option<&str>,
+) -> Result<()> {
     let path = f.file.path.to_str().context("Invalid audio path")?;
-    // Hash only confirmed bindings. Stamp checks handle moves on the same volume.
+    // Hash only confirmed bindings. Stamp checks handle moves on the same volume,
+    // and existing digests already cover unchanged files across stamp upgrades.
     let hash = if manual {
-        digest(&f.file.path, &f.stamp)
+        existing_digest
+            .map(str::to_owned)
+            .or_else(|| digest(&f.file.path, &f.stamp))
     } else {
         None
     };
@@ -1186,7 +1198,8 @@ fn resolve(db: &Inbox, persist: bool) -> Result<Vec<Row>> {
                 m.path != f.file.path || m.stamp != f.stamp || m.track != f.file.track
             })
         {
-            save_match(db, id, f, manual)?;
+            let existing_digest = memory.and_then(|m| m.digest.as_deref());
+            save_match(db, id, f, manual, existing_digest)?;
         }
         if let Some(f) = found {
             used.insert(f.file.path.clone());
@@ -1716,15 +1729,22 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn legacy_match_survives_device_renumbering() -> Result<()> {
-        for manual in [false, true] {
+        for (filed, manual) in [(true, false), (true, true), (false, false), (false, true)] {
             let db = discovery_db()?;
             let id = requests(&db)?[0].item.id;
             let file = tempfile::NamedTempFile::new()?;
             add_file(&db, file.path(), "Illegal Girl Anthem")?;
-            db.0.execute(
-                "UPDATE inventory SET info=json_set(info,'$.track','123')",
-                [],
-            )?;
+            if filed {
+                db.0.execute(
+                    "UPDATE inventory SET info=json_set(info,'$.track','123')",
+                    [],
+                )?;
+            } else {
+                db.0.execute(
+                    "UPDATE inventory SET info=json_set(info,'$.filed',json('false'),'$.track',NULL), decision='review'",
+                    [],
+                )?;
+            }
             if manual {
                 bind(&db, id, Some(&catalog::inventory(&db)?[0]))?;
             } else {
@@ -1737,7 +1757,12 @@ mod tests {
                 [format!("16777229:{rest}")],
             )?;
 
-            assert_eq!(snapshot(&db)?[0].group, Group::Filed);
+            let expected_group = if filed {
+                Group::Filed
+            } else {
+                Group::Downloaded
+            };
+            assert_eq!(snapshot(&db)?[0].group, expected_group);
             remember(&db)?;
             let saved: String =
                 db.0.query_row("SELECT stamp FROM match_memory WHERE id=?1", [id], |row| {
@@ -1751,8 +1776,50 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn legacy_unfiled_match_recovers_when_subsequently_filed() -> Result<()> {
+        let db = discovery_db()?;
+        let id = requests(&db)?[0].item.id;
+        let file = tempfile::NamedTempFile::new()?;
+        add_file(&db, file.path(), "Illegal Girl Anthem")?;
+        db.0.execute(
+            "UPDATE inventory SET info=json_set(info,'$.filed',json('false'),'$.track',NULL), decision='review'",
+            [],
+        )?;
+        remember(&db)?;
+        let stamp = catalog::inventory(&db)?[0].stamp.clone();
+        let (_, rest) = stamp.split_once(':').unwrap();
+        db.0.execute(
+            "UPDATE match_memory SET stamp=?1",
+            [format!("16777229:{rest}")],
+        )?;
+        db.0.execute(
+            "UPDATE inventory SET info=json_set(info,'$.filed',json('true'),'$.track','123'), decision='filed'",
+            [],
+        )?;
+        assert_eq!(snapshot(&db)?[0].group, Group::Filed);
+        remember(&db)?;
+        let (saved_stamp, saved_track): (String, Option<String>) = db.0.query_row(
+            "SELECT stamp,track FROM match_memory WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(saved_stamp, stamp);
+        assert_eq!(saved_track.as_deref(), Some("123"));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn legacy_match_requires_same_path_track_and_file_metadata() -> Result<()> {
-        for changed in ["inode", "size", "mtime", "nsec", "path", "track", "unfiled"] {
+        for changed in [
+            "inode",
+            "size",
+            "mtime",
+            "nsec",
+            "path",
+            "track",
+            "track_removed",
+        ] {
             let db = discovery_db()?;
             let file = tempfile::NamedTempFile::new()?;
             add_file(&db, file.path(), "Illegal Girl Anthem")?;
@@ -1778,8 +1845,7 @@ mod tests {
                 "track" => {
                     db.0.execute("UPDATE match_memory SET track='456'", [])?;
                 }
-                "unfiled" => {
-                    db.0.execute("UPDATE match_memory SET track=NULL", [])?;
+                "track_removed" => {
                     db.0.execute(
                         "UPDATE inventory SET info=json_set(info,'$.track',NULL)",
                         [],

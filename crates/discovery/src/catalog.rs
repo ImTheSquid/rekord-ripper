@@ -253,7 +253,9 @@ pub fn scan(db: &mut Inbox, home: &Path) -> Result<LinkedFiles> {
         let sig =
             filing::stamp(&f.path).with_context(|| format!("checking {}", f.path.display()))?;
         let previous = known.remove(&f.path);
-        let same = previous.as_ref().filter(|v| v.stamp == sig);
+        let same = previous
+            .as_ref()
+            .filter(|v| crate::platform::file_stamp_matches(&v.stamp, &sig));
         let moved = f.status == View::Moved;
         // A collection match is sufficient without a playlist. Otherwise an
         // earlier playlist in the same series still counts as filed.
@@ -288,7 +290,7 @@ pub fn scan(db: &mut Inbox, home: &Path) -> Result<LinkedFiles> {
         item.filed = filed;
         item.moved = moved;
         item.date = f.date.timestamp();
-        if same.is_some_and(|v| v.file == item) {
+        if same.is_some_and(|v| v.stamp == sig && v.file == item) {
             continue;
         }
         let decision = if filed {
@@ -307,7 +309,7 @@ pub fn scan(db: &mut Inbox, home: &Path) -> Result<LinkedFiles> {
             if old.file.filed
                 || old.file.moved
                 || old.decision == "review"
-                || (old.stamp != sig && old.decision == "approved")
+                || (same.is_none() && old.decision == "approved")
             {
                 "review"
             } else {

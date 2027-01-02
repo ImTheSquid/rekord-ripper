@@ -95,8 +95,8 @@ track also needs to belong to that playlist or series.
 **Changed** means a previously matched local file needs verification. Select
 **Confirm Match** to associate it again; it moves to **Filed** or **Downloaded**.
 On macOS volumes with a UUID, disk renumbering after a reboot does not invalidate
-matches. Older saved matches recover automatically when the path, Rekordbox
-track, file identifier, size, and modification time still agree.
+matches. Older saved matches recover automatically when the path, file
+identifier, size, modification time, and (when filed) Rekordbox track still agree.
 
 In **Wanted**, select one or more tracks and open **Review Acquisition** or
 **Review Selected Batch**. In the review sheet, use a row's source menu or

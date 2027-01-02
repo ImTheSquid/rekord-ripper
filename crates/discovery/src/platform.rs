@@ -82,13 +82,17 @@ fn volume_uuid(path: &Path) -> Option<String> {
     // st_dev can change after a reboot. Filesystems without UUIDs retain the
     // stricter device-number check instead of sharing a placeholder identity.
     objc2::rc::autoreleasepool(|_| {
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path.to_str()?), false);
         let mut value = None;
         unsafe { url.getResourceValue_forKey_error(&mut value, NSURLVolumeUUIDStringKey) }.ok()?;
         let value = value?.downcast::<NSString>().ok()?;
         let uuid = uuid::Uuid::parse_str(&value.to_string()).ok()?;
         (!uuid.is_nil()).then(|| uuid.to_string())
     })
+}
+
+pub(crate) fn file_stamp_matches(old: &str, current: &str) -> bool {
+    old == current || legacy_file_stamp_matches(old, current)
 }
 
 pub(crate) fn legacy_file_stamp_matches(old: &str, current: &str) -> bool {
