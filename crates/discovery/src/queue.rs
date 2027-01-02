@@ -249,6 +249,19 @@ struct Memory {
     track: Option<String>,
     digest: Option<String>,
 }
+impl Memory {
+    fn matches(&self, file: &Entry) -> bool {
+        if self.stamp == file.stamp {
+            return true;
+        }
+        // Legacy stamps have no persistent volume ID. Require the same library
+        // association and path as well as unchanged inode, size, and timestamp.
+        self.path == file.file.path
+            && self.track.is_some()
+            && self.track == file.file.track
+            && crate::platform::legacy_file_stamp_matches(&self.stamp, &file.stamp)
+    }
+}
 fn save_match(db: &Inbox, id: i64, f: &Entry, manual: bool) -> Result<()> {
     let path = f.file.path.to_str().context("Invalid audio path")?;
     // Hash only confirmed bindings. Stamp checks handle moves on the same volume.
@@ -1043,7 +1056,13 @@ fn resolve(db: &Inbox, persist: bool) -> Result<Vec<Row>> {
         let manual = req.manual.is_some();
         let memory = history.get(&id);
         let denied = rejected.get(&id);
-        let allowed = |f: &Entry| !denied.is_some_and(|d| d.contains(&f.stamp));
+        let allowed = |f: &Entry| {
+            !denied.is_some_and(|d| {
+                d.contains(&f.stamp)
+                    || d.iter()
+                        .any(|old| crate::platform::legacy_file_stamp_matches(old, &f.stamp))
+            })
+        };
         let mut hint = None;
         let mut matches = vec![];
         let mut possible = None;
@@ -1060,7 +1079,7 @@ fn resolve(db: &Inbox, persist: bool) -> Result<Vec<Row>> {
                 if m.track.is_some() && f.file.track == m.track {
                     same_track = Some(f)
                 }
-                if m.stamp == f.stamp {
+                if m.matches(f) {
                     matches.push(f)
                 } else if possible.is_none() && (query.matches(k) || query.likely(k)) {
                     possible = Some(f)
@@ -1691,6 +1710,128 @@ mod tests {
         let row = snapshot(&db)?.remove(0);
         assert!(row.hint.is_none() && row.local.is_none());
         assert_eq!(crate::batch::entries(&db)?.len(), 1);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_match_survives_device_renumbering() -> Result<()> {
+        for manual in [false, true] {
+            let db = discovery_db()?;
+            let id = requests(&db)?[0].item.id;
+            let file = tempfile::NamedTempFile::new()?;
+            add_file(&db, file.path(), "Illegal Girl Anthem")?;
+            db.0.execute(
+                "UPDATE inventory SET info=json_set(info,'$.track','123')",
+                [],
+            )?;
+            if manual {
+                bind(&db, id, Some(&catalog::inventory(&db)?[0]))?;
+            } else {
+                remember(&db)?;
+            }
+            let stamp = catalog::inventory(&db)?[0].stamp.clone();
+            let (_, rest) = stamp.split_once(':').unwrap();
+            db.0.execute(
+                "UPDATE match_memory SET stamp=?1",
+                [format!("16777229:{rest}")],
+            )?;
+
+            assert_eq!(snapshot(&db)?[0].group, Group::Filed);
+            remember(&db)?;
+            let saved: String =
+                db.0.query_row("SELECT stamp FROM match_memory WHERE id=?1", [id], |row| {
+                    row.get(0)
+                })?;
+            assert_eq!(saved, stamp);
+            assert_eq!(requests(&db)?[0].manual.is_some(), manual);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_match_requires_same_path_track_and_file_metadata() -> Result<()> {
+        for changed in ["inode", "size", "mtime", "nsec", "path", "track", "unfiled"] {
+            let db = discovery_db()?;
+            let file = tempfile::NamedTempFile::new()?;
+            add_file(&db, file.path(), "Illegal Girl Anthem")?;
+            db.0.execute(
+                "UPDATE inventory SET info=json_set(info,'$.track','123')",
+                [],
+            )?;
+            remember(&db)?;
+            let stamp = catalog::inventory(&db)?[0].stamp.clone();
+            let mut parts: Vec<_> = stamp.split(':').map(str::to_owned).collect();
+            parts[0] = "16777229".into();
+            if let Some(index) = ["inode", "size", "mtime", "nsec"]
+                .iter()
+                .position(|field| *field == changed)
+            {
+                parts[index + 1] = (parts[index + 1].parse::<i64>()? + 1).to_string();
+            }
+            db.0.execute("UPDATE match_memory SET stamp=?1", [parts.join(":")])?;
+            match changed {
+                "path" => {
+                    db.0.execute("UPDATE match_memory SET path='elsewhere.wav'", [])?;
+                }
+                "track" => {
+                    db.0.execute("UPDATE match_memory SET track='456'", [])?;
+                }
+                "unfiled" => {
+                    db.0.execute("UPDATE match_memory SET track=NULL", [])?;
+                    db.0.execute(
+                        "UPDATE inventory SET info=json_set(info,'$.track',NULL)",
+                        [],
+                    )?;
+                }
+                _ => {}
+            }
+            remember(&db)?;
+            assert_eq!(snapshot(&db)?[0].group, Group::Need, "{changed}");
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn different_volume_uuid_still_requires_confirmation() -> Result<()> {
+        let db = discovery_db()?;
+        let file = tempfile::NamedTempFile::new()?;
+        add_file(&db, file.path(), "Illegal Girl Anthem")?;
+        db.0.execute(
+            "UPDATE inventory SET info=json_set(info,'$.track','123')",
+            [],
+        )?;
+        remember(&db)?;
+        let stamp = catalog::inventory(&db)?[0].stamp.clone();
+        let (_, rest) = stamp.split_once(':').unwrap();
+        db.0.execute(
+            "UPDATE match_memory SET stamp=?1",
+            [format!("{}:{rest}", uuid::Uuid::new_v4())],
+        )?;
+        remember(&db)?;
+        assert_eq!(snapshot(&db)?[0].status(), "Changed");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_dismissal_survives_stamp_upgrade() -> Result<()> {
+        let db = discovery_db()?;
+        let id = requests(&db)?[0].item.id;
+        let file = tempfile::NamedTempFile::new()?;
+        add_file(&db, file.path(), "Illegal Girl Anthem")?;
+        let stamp = catalog::inventory(&db)?[0].stamp.clone();
+        let (_, rest) = stamp.split_once(':').unwrap();
+        db.0.execute(
+            "INSERT INTO rejected_matches(id,stamp) VALUES(?1,?2)",
+            params![id, format!("16777229:{rest}")],
+        )?;
+        remember(&db)?;
+        let row = snapshot(&db)?.remove(0);
+        assert_eq!(row.group, Group::Need);
+        assert!(row.hint.is_none() && row.local.is_none());
         Ok(())
     }
     #[test]
