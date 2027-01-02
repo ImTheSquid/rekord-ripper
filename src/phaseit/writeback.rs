@@ -6,16 +6,66 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{Row, params};
 use serde::Serialize;
+use uuid::Uuid;
 
 use crate::analysis::derive_anlz_path;
 use crate::anlz::{AnlzFile, BeatEntry};
 use crate::db::{MasterDb, now_db_string};
 use crate::format::{TrackFacts, origin, track_tags};
 use crate::paths;
+use crate::phaseit::audio::decode_to_mono_22k;
 use crate::phaseit::decoder::{DecodeMode, DecodedGrid};
-use crate::phaseit::model::PhaseItEngine;
+use crate::phaseit::model::{AnalysisOutput, PhaseItEngine};
+use crate::phaseit::waveform::{
+    MixerGain, compute_mixer_gain_from_mono, compute_waveform_from_mono,
+};
 use crate::presence;
 use crate::query::{Fields, Query, text_blob};
+
+/// Standard Rekordbox `djmdContent.Analysed` bits (`0x01` grid/preview, `0x08`
+/// `.EXT` color waveforms, `0x20` `.2EX` 3-band waveforms, `0x40` extended)
+/// matching tracks ready for Rekordbox USB export.
+pub const ANALYSED_COMPLETE_BITS: i64 = 0x69;
+
+/// True when any required Rekordbox analysis file or waveform section (`.DAT`
+/// `PWAV`/`PWV2`, `.EXT` `PWV3`/`PWV4`/`PWV5`, `.2EX` `PWV6`/`PWV7`) is missing.
+pub fn anlz_needs_waveforms(dat_path: &Path) -> bool {
+    let dat_ok = dat_path.exists() && AnlzFile::open(dat_path).is_ok_and(|a| a.has_dat_waveforms());
+    if !dat_ok {
+        return true;
+    }
+    let ext_path = dat_path.with_extension("EXT");
+    let ext_ok =
+        ext_path.exists() && AnlzFile::open(&ext_path).is_ok_and(|a| a.has_ext_waveforms());
+    if !ext_ok {
+        return true;
+    }
+    let two_ex_path = dat_path.with_extension("2EX");
+    let two_ex_ok =
+        two_ex_path.exists() && AnlzFile::open(&two_ex_path).is_ok_and(|a| a.has_2ex_waveforms());
+    !two_ex_ok
+}
+
+/// Run PhaseIt on `audio_path` and—whenever `.DAT`/`.EXT`/`.2EX` waveforms are
+/// missing—also compute 150 FPS 3-band waveforms and `djmdMixerParam` gain from
+/// the same decoded mono buffer so we never decode the audio file twice.
+pub fn analyze_for_anlz(
+    engine: &mut PhaseItEngine,
+    audio_path: &Path,
+    target_anlz_abs: &Path,
+    mode: DecodeMode,
+) -> Result<(AnalysisOutput, Option<Vec<u8>>, Option<MixerGain>)> {
+    if anlz_needs_waveforms(target_anlz_abs) {
+        let mono = decode_to_mono_22k(audio_path)?;
+        let out = engine.analyze_mono(&mono, mode)?;
+        let wf = compute_waveform_from_mono(&mono);
+        let gain = compute_mixer_gain_from_mono(&mono);
+        Ok((out, Some(wf.detail), Some(gain)))
+    } else {
+        let out = engine.analyze_file(audio_path, mode)?;
+        Ok((out, None, None))
+    }
+}
 
 /// Selection options for library-mode `rekord-ripper analyze`.
 pub struct SelectOpts {
@@ -72,6 +122,13 @@ pub struct TrackAnalysisPlan {
     pub pqtz_beats: Vec<BeatEntry>,
     #[serde(skip)]
     pub grid: DecodedGrid,
+    /// Precomputed 150 FPS 3-band waveform detail (`[low, mid, high]` bytes)
+    /// used to generate missing `.DAT`/`.EXT`/`.2EX` sections without re-decoding.
+    #[serde(skip)]
+    pub waveform_detail: Option<Vec<u8>>,
+    /// Precomputed Rekordbox auto-gain/peak values for `djmdMixerParam`.
+    #[serde(skip)]
+    pub mixer_gain: Option<MixerGain>,
 }
 
 struct DbTrackRow {
@@ -265,7 +322,15 @@ pub fn plan_track(
     mode: DecodeMode,
     lock: bool,
 ) -> Result<TrackAnalysisPlan> {
-    let out = engine.analyze_file(&track.audio_path, mode)?;
+    let target_anlz_rel = track
+        .old_anlz_rel
+        .clone()
+        .unwrap_or_else(|| derive_anlz_path(&track.uuid));
+    let target_anlz_abs = db.resolve_analysis_path(&target_anlz_rel);
+    let anlz_exists = target_anlz_abs.exists();
+
+    let (out, waveform_detail, mixer_gain) =
+        analyze_for_anlz(engine, &track.audio_path, &target_anlz_abs, mode)?;
     if out.grid.beats.is_empty() {
         bail!(
             "PhaseIt produced 0 beats for track {} ({})",
@@ -274,14 +339,7 @@ pub fn plan_track(
         );
     }
 
-    let target_anlz_rel = track
-        .old_anlz_rel
-        .clone()
-        .unwrap_or_else(|| derive_anlz_path(&track.uuid));
-    let target_anlz_abs = db.resolve_analysis_path(&target_anlz_rel);
-    let anlz_exists = target_anlz_abs.exists();
-
-    let mut new_analysed = track.old_analysed | 0x01;
+    let mut new_analysed = track.old_analysed | ANALYSED_COMPLETE_BITS;
     if lock {
         new_analysed |= 0x80;
     }
@@ -311,6 +369,8 @@ pub fn plan_track(
         db_folder_path: track.db_folder_path.clone(),
         pqtz_beats,
         grid: out.grid,
+        waveform_detail,
+        mixer_gain,
     })
 }
 
@@ -339,27 +399,106 @@ pub fn apply_plans_with_backup(
         bail!("no tracks to apply");
     }
 
-    // 1. Prepare all ANLZ containers in memory before mutating the database.
-    let mut prepared_anlz: Vec<(PathBuf, AnlzFile)> = Vec::with_capacity(plans.len() * 2);
+    // 1. Prepare all ANLZ containers (.DAT, .EXT, .2EX) in memory before mutating
+    // the database. If any required waveform section is missing (e.g. a track never
+    // analyzed by Rekordbox or previously written as a bare minimal .DAT), generate
+    // full Pioneer-compatible waveforms and auto-gain from the local audio file.
+    let mut prepared_anlz: Vec<(PathBuf, AnlzFile)> = Vec::with_capacity(plans.len() * 3);
+    let mut resolved_analysed: Vec<i64> = Vec::with_capacity(plans.len());
+    let mut resolved_mixer_gains: Vec<Option<MixerGain>> = Vec::with_capacity(plans.len());
+
     for plan in plans {
-        let anlz = if plan.target_anlz_abs.exists() {
+        let need_waveforms = anlz_needs_waveforms(&plan.target_anlz_abs);
+        let mut computed_detail: Option<Vec<u8>> = None;
+        let mut mixer_gain = plan.mixer_gain;
+
+        if need_waveforms && plan.waveform_detail.is_none() {
+            let audio_path = Path::new(&plan.audio_path);
+            if audio_path.is_file() {
+                let mono = decode_to_mono_22k(audio_path)?;
+                computed_detail = Some(compute_waveform_from_mono(&mono).detail);
+                if mixer_gain.is_none() {
+                    mixer_gain = Some(compute_mixer_gain_from_mono(&mono));
+                }
+            }
+        }
+        let detail = plan
+            .waveform_detail
+            .as_deref()
+            .or(computed_detail.as_deref());
+
+        let dat_anlz = if plan.target_anlz_abs.exists() {
             let mut existing = AnlzFile::open(&plan.target_anlz_abs)?;
             existing.replace_pqtz(&plan.pqtz_beats);
+            existing.ensure_ppth(&plan.db_folder_path);
+            if !existing.has_dat_waveforms()
+                && let Some(d) = detail
+            {
+                existing.ensure_dat_sections(&plan.db_folder_path, d);
+            }
             existing
+        } else if let Some(d) = detail {
+            AnlzFile::new_dat(&plan.db_folder_path, &plan.pqtz_beats, d)
         } else {
             AnlzFile::new_minimal(&plan.db_folder_path, &plan.pqtz_beats)
         };
-        prepared_anlz.push((plan.target_anlz_abs.clone(), anlz));
+        let has_dat_wf = dat_anlz.has_dat_waveforms();
+        prepared_anlz.push((plan.target_anlz_abs.clone(), dat_anlz));
 
         // Rekordbox 6/7 may read stale PQT2 from ANLZ0000.EXT over PQTZ in .DAT.
-        // Strip PQT2 from .EXT while keeping waveforms, cues, and phrases intact.
+        // Strip PQT2 while keeping existing cues/phrases/waveforms intact, and
+        // generate or backfill .EXT waveforms whenever they are missing.
         let ext_path = plan.target_anlz_abs.with_extension("EXT");
+        let mut has_ext_wf = false;
         if ext_path.exists()
             && let Ok(mut ext) = AnlzFile::open(&ext_path)
-            && ext.remove_section(b"PQT2")
         {
-            prepared_anlz.push((ext_path, ext));
+            let mut dirty = ext.remove_section(b"PQT2");
+            if !ext.has_ext_waveforms()
+                && let Some(d) = detail
+            {
+                ext.ensure_ext_sections(&plan.db_folder_path, d);
+                dirty = true;
+            }
+            has_ext_wf = ext.has_ext_waveforms();
+            if dirty {
+                prepared_anlz.push((ext_path, ext));
+            }
+        } else if let Some(d) = detail {
+            has_ext_wf = true;
+            prepared_anlz.push((ext_path, AnlzFile::new_ext(&plan.db_folder_path, d)));
         }
+
+        // Generate or backfill ANLZ0000.2EX (PWV7/PWV6/PWVC 3-band waveforms).
+        let two_ex_path = plan.target_anlz_abs.with_extension("2EX");
+        let mut has_2ex_wf = false;
+        if two_ex_path.exists()
+            && let Ok(mut two_ex) = AnlzFile::open(&two_ex_path)
+        {
+            if !two_ex.has_2ex_waveforms()
+                && let Some(d) = detail
+            {
+                two_ex.ensure_2ex_sections(&plan.db_folder_path, d);
+                has_2ex_wf = two_ex.has_2ex_waveforms();
+                prepared_anlz.push((two_ex_path, two_ex));
+            } else {
+                has_2ex_wf = two_ex.has_2ex_waveforms();
+            }
+        } else if let Some(d) = detail {
+            has_2ex_wf = true;
+            prepared_anlz.push((two_ex_path, AnlzFile::new_2ex(&plan.db_folder_path, d)));
+        }
+
+        let complete_anlz = has_dat_wf && has_ext_wf && has_2ex_wf;
+        let effective_analysed = if complete_anlz {
+            plan.new_analysed | ANALYSED_COMPLETE_BITS
+        } else {
+            // Never lock or claim full analysis when waveform files could not be
+            // generated; Rekordbox USB export stalls on locked waveform-less tracks.
+            (plan.old_analysed | 0x01) & !0x80
+        };
+        resolved_analysed.push(effective_analysed);
+        resolved_mixer_gains.push(mixer_gain);
     }
 
     // 2. Backup before any DB mutation when requested.
@@ -371,6 +510,11 @@ pub fn apply_plans_with_backup(
 
     // 3. Single atomic SQLite transaction for all tracks in the batch.
     let tx = db.conn.transaction()?;
+    let has_mixer_table: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='djmdMixerParam')",
+        [],
+        |r| r.get(0),
+    )?;
     let start_usn: i64 = tx.query_row(
         "SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'",
         [],
@@ -379,7 +523,7 @@ pub fn apply_plans_with_backup(
     let mut usn = start_usn;
     let now = now_db_string();
 
-    for plan in plans {
+    for (idx, plan) in plans.iter().enumerate() {
         let live: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE ID = ?1 AND UUID = ?2
                              AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL))",
@@ -392,6 +536,39 @@ pub fn apply_plans_with_backup(
                 plan.track_id,
                 plan.title
             );
+        }
+
+        if has_mixer_table && let Some(mp) = resolved_mixer_gains[idx] {
+            let has_row: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM djmdMixerParam
+                                WHERE ContentID = ?1
+                                  AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL))",
+                params![plan.track_id],
+                |r| r.get(0),
+            )?;
+            if !has_row {
+                usn += 1;
+                let id = Uuid::new_v4().to_string();
+                let uuid = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO djmdMixerParam
+                        (ID, ContentID, GainHigh, GainLow, PeakHigh, PeakLow, UUID,
+                         rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced,
+                         rb_local_usn, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 256, 0, 0, 0, ?8, ?9, ?9)",
+                    params![
+                        id,
+                        plan.track_id,
+                        mp.gain_high,
+                        mp.gain_low,
+                        mp.peak_high,
+                        mp.peak_low,
+                        uuid,
+                        usn,
+                        now,
+                    ],
+                )?;
+            }
         }
 
         usn += 1;
@@ -407,7 +584,7 @@ pub fn apply_plans_with_backup(
              WHERE ID = ?6",
             params![
                 plan.new_bpm_x100,
-                plan.new_analysed,
+                resolved_analysed[idx],
                 plan.target_anlz_rel,
                 usn,
                 now,
@@ -464,6 +641,7 @@ pub fn apply_manual_grid_with_backup(
         title: Option<String>,
         artist: Option<String>,
         folder_path: Option<String>,
+        org_folder_path: Option<String>,
         old_bpm: Option<i64>,
         old_analysed: Option<i64>,
         old_anlz_rel: Option<String>,
@@ -472,7 +650,8 @@ pub fn apply_manual_grid_with_backup(
     let row = db
         .conn
         .query_row(
-            "SELECT c.UUID, c.Title, a.Name, c.FolderPath, c.BPM, c.Analysed, c.AnalysisDataPath
+            "SELECT c.UUID, c.Title, a.Name, c.FolderPath, c.OrgFolderPath,
+                    c.BPM, c.Analysed, c.AnalysisDataPath
              FROM djmdContent c
              LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
              WHERE c.ID = ?1 AND (c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL)",
@@ -483,9 +662,10 @@ pub fn apply_manual_grid_with_backup(
                     title: r.get(1)?,
                     artist: r.get(2)?,
                     folder_path: r.get(3)?,
-                    old_bpm: r.get(4)?,
-                    old_analysed: r.get(5)?,
-                    old_anlz_rel: r.get(6)?,
+                    org_folder_path: r.get(4)?,
+                    old_bpm: r.get(5)?,
+                    old_analysed: r.get(6)?,
+                    old_anlz_rel: r.get(7)?,
                 })
             },
         )
@@ -496,6 +676,7 @@ pub fn apply_manual_grid_with_backup(
         title,
         artist,
         folder_path,
+        org_folder_path,
         old_bpm,
         old_analysed,
         old_anlz_rel,
@@ -506,14 +687,41 @@ pub fn apply_manual_grid_with_backup(
     let target_anlz_abs = db.resolve_analysis_path(&target_anlz_rel);
     let anlz_exists = target_anlz_abs.exists();
 
+    let mut cloud_roots = Vec::new();
+    if let Some(root) = paths::cloud_sync_root() {
+        cloud_roots.push(root);
+    }
+    let resolved_audio = [folder_path.as_deref(), org_folder_path.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(|p| {
+            if (p.starts_with('/') || p.contains(":\\") || p.contains(":/"))
+                && Path::new(p).exists()
+            {
+                return Some(p.to_owned());
+            }
+            for root in &cloud_roots {
+                let rel = p.trim_start_matches('/');
+                if !rel.is_empty() {
+                    let joined = root.join(rel);
+                    if joined.exists() {
+                        return Some(joined.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            None
+        })
+        .or_else(|| folder_path.clone())
+        .unwrap_or_default();
+
     let stats = crate::anlz::GridStats::from_beats(beats);
     let new_bpm = stats.median_bpm;
     let new_bpm_x100 = (new_bpm * 100.0).round() as i64;
     let old_a = old_analysed.unwrap_or(0);
     let new_analysed = match lock {
-        Some(true) => (old_a | 0x01) | 0x80,
-        Some(false) => (old_a | 0x01) & !0x80,
-        None => old_a | 0x01,
+        Some(true) => (old_a | ANALYSED_COMPLETE_BITS) | 0x80,
+        Some(false) => (old_a | ANALYSED_COMPLETE_BITS) & !0x80,
+        None => old_a | ANALYSED_COMPLETE_BITS,
     };
 
     let plan = TrackAnalysisPlan {
@@ -521,7 +729,7 @@ pub fn apply_manual_grid_with_backup(
         uuid,
         title: title.unwrap_or_else(|| "?".into()),
         artist: artist.unwrap_or_else(|| "?".into()),
-        audio_path: folder_path.clone().unwrap_or_default(),
+        audio_path: resolved_audio,
         old_bpm: old_bpm.map(|v| v as f64 / 100.0),
         new_bpm,
         new_bpm_x100,
@@ -549,6 +757,207 @@ pub fn apply_manual_grid_with_backup(
             phrase_offset_beats: 0,
             dominant_meter: 4,
         },
+        waveform_detail: None,
+        mixer_gain: None,
     };
     apply_plans_with_backup(db, &[plan], take_backup)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+    use std::fs;
+    use std::io::Write;
+
+    fn write_test_wav(path: &Path) {
+        let sr = 22050u32;
+        let samples = sr; // 1 second
+        let data_bytes = samples * 2;
+        let mut f = fs::File::create(path).unwrap();
+        f.write_all(b"RIFF").unwrap();
+        f.write_all(&(36 + data_bytes).to_le_bytes()).unwrap();
+        f.write_all(b"WAVEfmt ").unwrap();
+        f.write_all(&16u32.to_le_bytes()).unwrap();
+        f.write_all(&1u16.to_le_bytes()).unwrap(); // PCM
+        f.write_all(&1u16.to_le_bytes()).unwrap(); // mono
+        f.write_all(&sr.to_le_bytes()).unwrap();
+        f.write_all(&(sr * 2).to_le_bytes()).unwrap();
+        f.write_all(&2u16.to_le_bytes()).unwrap();
+        f.write_all(&16u16.to_le_bytes()).unwrap();
+        f.write_all(b"data").unwrap();
+        f.write_all(&data_bytes.to_le_bytes()).unwrap();
+        for i in 0..samples {
+            let t = i as f32 / sr as f32;
+            let v = (0.6 * (2.0 * std::f32::consts::PI * 120.0 * t).sin() * 32767.0) as i16;
+            f.write_all(&v.to_le_bytes()).unwrap();
+        }
+    }
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "rr_writeback_{label}_{}_{}",
+                std::process::id(),
+                Uuid::new_v4()
+            ));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_test_db(
+        root: &Path,
+        audio_path: &Path,
+        analysed: i64,
+        anlz_rel: Option<&str>,
+    ) -> MasterDb {
+        let db_path = root.join("master.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE djmdArtist (ID TEXT PRIMARY KEY, Name TEXT);
+             CREATE TABLE djmdContent (
+                 ID TEXT PRIMARY KEY, UUID TEXT, Title TEXT, ArtistID TEXT,
+                 FolderPath TEXT, OrgFolderPath TEXT, BPM INTEGER, Analysed INTEGER,
+                 AnalysisDataPath TEXT, AnalysisUpdated TEXT,
+                 rb_local_deleted INTEGER, rb_local_usn INTEGER,
+                 rb_local_synced INTEGER, updated_at TEXT
+             );
+             CREATE TABLE djmdMixerParam (
+                 ID TEXT PRIMARY KEY, ContentID TEXT,
+                 GainHigh INTEGER, GainLow INTEGER, PeakHigh INTEGER, PeakLow INTEGER,
+                 UUID TEXT, rb_data_status INTEGER, rb_local_data_status INTEGER,
+                 rb_local_deleted INTEGER, rb_local_synced INTEGER,
+                 rb_local_usn INTEGER, created_at TEXT, updated_at TEXT
+             );
+             CREATE TABLE agentRegistry (
+                 registry_id TEXT PRIMARY KEY, int_1 INTEGER, updated_at TEXT
+             );
+             INSERT INTO agentRegistry VALUES ('localUpdateCount', 10, '');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO djmdContent
+                (ID, UUID, Title, FolderPath, BPM, Analysed, AnalysisDataPath, rb_local_deleted)
+             VALUES ('42', '8ee071a4-c5ed-4112-a267-c395731d6778', 'teenage homeswitcher', ?1, 0, ?2, ?3, 0)",
+            params![audio_path.to_str().unwrap(), analysed, anlz_rel],
+        )
+        .unwrap();
+        MasterDb {
+            conn,
+            app_dir: root.to_path_buf(),
+        }
+    }
+
+    fn sample_beats() -> Vec<BeatEntry> {
+        vec![
+            BeatEntry {
+                beat_number: 1,
+                tempo_x100: 16000,
+                time_ms: 95,
+            },
+            BeatEntry {
+                beat_number: 2,
+                tempo_x100: 16000,
+                time_ms: 470,
+            },
+        ]
+    }
+
+    #[test]
+    fn apply_manual_grid_generates_complete_anlz_and_mixer_param_for_unanalyzed_track() {
+        let dir = TempDir::new("unanalyzed");
+        let audio = dir.path().join("track.wav");
+        write_test_wav(&audio);
+        let mut db = make_test_db(dir.path(), &audio, 0, None);
+
+        apply_manual_grid_with_backup(&mut db, "42", &sample_beats(), Some(true), false).unwrap();
+
+        let (analysed, anlz_rel): (i64, String) = db
+            .conn
+            .query_row(
+                "SELECT Analysed, AnalysisDataPath FROM djmdContent WHERE ID='42'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(analysed, ANALYSED_COMPLETE_BITS | 0x80);
+
+        let dat_path = db.resolve_analysis_path(&anlz_rel);
+        assert!(!anlz_needs_waveforms(&dat_path));
+        assert!(AnlzFile::open(&dat_path).unwrap().has_dat_waveforms());
+        assert!(
+            AnlzFile::open(&dat_path.with_extension("EXT"))
+                .unwrap()
+                .has_ext_waveforms()
+        );
+        assert!(
+            AnlzFile::open(&dat_path.with_extension("2EX"))
+                .unwrap()
+                .has_2ex_waveforms()
+        );
+
+        let mp_count: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM djmdMixerParam WHERE ContentID='42'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mp_count, 1);
+    }
+
+    #[test]
+    fn apply_manual_grid_heals_bare_minimal_dat_and_missing_ext_2ex() {
+        let dir = TempDir::new("heal");
+        let audio = dir.path().join("moved.wav");
+        write_test_wav(&audio);
+        let rel = derive_anlz_path("8ee071a4-c5ed-4112-a267-c395731d6778");
+        let mut db = make_test_db(dir.path(), &audio, 233, Some(&rel));
+
+        // Reproduce the old bare new_minimal .DAT with a stale PPTH and no .EXT/.2EX.
+        let dat_path = db.resolve_analysis_path(&rel);
+        AnlzFile::new_minimal("/old/Downloads/track.wav", &sample_beats())
+            .write_atomic(&dat_path)
+            .unwrap();
+        assert!(anlz_needs_waveforms(&dat_path));
+
+        apply_manual_grid_with_backup(&mut db, "42", &sample_beats(), Some(true), false).unwrap();
+
+        assert!(!anlz_needs_waveforms(&dat_path));
+        let dat = AnlzFile::open(&dat_path).unwrap();
+        assert!(dat.has_dat_waveforms());
+        assert!(dat.has_section(b"PVBR"));
+        assert!(dat.has_section(b"PCOB"));
+        assert!(dat_path.with_extension("EXT").exists());
+        assert!(dat_path.with_extension("2EX").exists());
+    }
+
+    #[test]
+    fn apply_manual_grid_does_not_lock_when_audio_missing_and_waveforms_absent() {
+        let dir = TempDir::new("missing");
+        let missing = dir.path().join("gone.wav");
+        let mut db = make_test_db(dir.path(), &missing, 0, None);
+
+        apply_manual_grid_with_backup(&mut db, "42", &sample_beats(), Some(true), false).unwrap();
+
+        let analysed: i64 = db
+            .conn
+            .query_row("SELECT Analysed FROM djmdContent WHERE ID='42'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(analysed & 0x80, 0, "must not lock waveform-less track");
+        assert_eq!(analysed, 0x01);
+    }
 }

@@ -515,7 +515,8 @@ pub(super) fn test_session_with_playlist_rows() -> Session {
          );
          CREATE TABLE djmdSongPlaylist (
              ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT, TrackNo INTEGER,
-             rb_local_deleted INTEGER
+             rb_data_status INTEGER, rb_local_deleted INTEGER, rb_local_synced INTEGER,
+             rb_local_usn INTEGER, updated_at TEXT
          );
          INSERT INTO djmdPlaylist VALUES ('pl-1', 'MASTER 2', 'root', 0, NULL, 1, 0);
          INSERT INTO djmdContent VALUES
@@ -523,8 +524,8 @@ pub(super) fn test_session_with_playlist_rows() -> Session {
              ('t2', 'u2', 'Deleted', '', NULL, 12000, 180, 0, 5, NULL, NULL, '/b.flac', '/b.flac', 0, 0, 1, 2, ''),
              ('t3', 'u3', 'TEK.FLUID', '', NULL, 9400, 176, 0, 5, NULL, NULL, '/c.flac', '/c.flac', 0, 0, 1, 3, '');
          INSERT INTO djmdSongPlaylist VALUES
-             ('e1', 'pl-1', 't1', 1, 0),
-             ('e2', 'pl-1', 't2', 2, 0);",
+             ('e1', 'pl-1', 't1', 1, 256, 0, 1, 1, ''),
+             ('e2', 'pl-1', 't2', 2, 256, 0, 1, 2, '');",
     )
     .unwrap();
     let db = MasterDb {

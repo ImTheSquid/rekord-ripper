@@ -188,11 +188,11 @@ pub fn fingerprint_file(path: &Path, window_secs: u32) -> Result<Fingerprint> {
                 samples.push(i16::from_le_bytes([hi, *first]));
                 bytes = rest;
             }
-            let mut chunks = bytes.chunks_exact(2);
-            for c in &mut chunks {
-                samples.push(i16::from_le_bytes([c[0], c[1]]));
+            let (chunks, remainder) = bytes.as_chunks::<2>();
+            for &c in chunks {
+                samples.push(i16::from_le_bytes(c));
             }
-            if let [last] = chunks.remainder() {
+            if let [last] = remainder {
                 carry = Some(*last);
             }
 

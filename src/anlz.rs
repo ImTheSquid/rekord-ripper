@@ -27,9 +27,24 @@ use crate::query::{Fields, Query, text_blob};
 
 const PMAI_MAGIC: &[u8; 4] = b"PMAI";
 const PPTH_FOURCC: &[u8; 4] = b"PPTH";
+const PVBR_FOURCC: &[u8; 4] = b"PVBR";
 const PQTZ_FOURCC: &[u8; 4] = b"PQTZ";
+const PWAV_FOURCC: &[u8; 4] = b"PWAV";
+const PWV2_FOURCC: &[u8; 4] = b"PWV2";
+const PWV3_FOURCC: &[u8; 4] = b"PWV3";
+const PWV4_FOURCC: &[u8; 4] = b"PWV4";
+const PWV5_FOURCC: &[u8; 4] = b"PWV5";
+const PWV6_FOURCC: &[u8; 4] = b"PWV6";
+const PWV7_FOURCC: &[u8; 4] = b"PWV7";
+const PWVC_FOURCC: &[u8; 4] = b"PWVC";
+const PCOB_FOURCC: &[u8; 4] = b"PCOB";
+const PCO2_FOURCC: &[u8; 4] = b"PCO2";
 const PQTZ_HEADER_LEN: u32 = 24;
 const PQTZ_UNKNOWN2_DEFAULT: u32 = 0x0008_0000;
+const PWAV_COLS: usize = 400;
+const PWV2_COLS: usize = 100;
+const OVERVIEW_1200_COLS: usize = 1200;
+const DETAIL_FPS_U16: u16 = 150;
 /// Standard 28-byte Rekordbox `PMAI` file header (`len_file` patched on serialize).
 const PMAI_DEFAULT_HEADER: [u8; 28] = [
     b'P', b'M', b'A', b'I', 0x00, 0x00, 0x00, 0x1c, // len_header = 28
@@ -153,12 +168,159 @@ impl AnlzFile {
         }
     }
 
+    /// Check whether this container has at least one section with `fourcc`.
+    pub fn has_section(&self, fourcc: &[u8; 4]) -> bool {
+        self.sections.iter().any(|s| &s.fourcc == fourcc)
+    }
+
+    /// Replace (or prepend) `PPTH` when `audio_path` is non-empty so relocated
+    /// tracks do not retain stale file paths inside ANLZ headers.
+    pub fn ensure_ppth(&mut self, audio_path: &str) {
+        if audio_path.is_empty() {
+            return;
+        }
+        let sec = AnlzSection {
+            fourcc: *PPTH_FOURCC,
+            raw: serialize_ppth_section(audio_path),
+        };
+        if let Some(existing) = self.sections.iter_mut().find(|s| &s.fourcc == PPTH_FOURCC) {
+            *existing = sec;
+        } else {
+            self.sections.insert(0, sec);
+        }
+    }
+
     /// Remove every section matching `fourcc` (e.g. `b"PQT2"` from `.EXT`).
     /// Returns true if at least one section was removed.
     pub fn remove_section(&mut self, fourcc: &[u8; 4]) -> bool {
         let before = self.sections.len();
         self.sections.retain(|s| &s.fourcc != fourcc);
         self.sections.len() != before
+    }
+
+    /// True if this `ANLZ0000.DAT` contains the preview waveforms (`PWAV` and
+    /// `PWV2`) Rekordbox and Pioneer CDJ/XDJ players expect for USB export.
+    pub fn has_dat_waveforms(&self) -> bool {
+        self.has_section(PWAV_FOURCC) && self.has_section(PWV2_FOURCC)
+    }
+
+    /// True if this `ANLZ0000.EXT` contains color/detail waveforms (`PWV3`,
+    /// `PWV4`, and `PWV5`).
+    pub fn has_ext_waveforms(&self) -> bool {
+        self.has_section(PWV3_FOURCC)
+            && self.has_section(PWV4_FOURCC)
+            && self.has_section(PWV5_FOURCC)
+    }
+
+    /// True if this `ANLZ0000.2EX` contains 3-band waveforms (`PWV6` and `PWV7`).
+    pub fn has_2ex_waveforms(&self) -> bool {
+        self.has_section(PWV6_FOURCC) && self.has_section(PWV7_FOURCC)
+    }
+
+    /// Backfill any missing standard `.DAT` sections (`PVBR`, `PWAV`, `PWV2`,
+    /// empty `PCOB` hot/memory lists) while preserving existing sections.
+    pub fn ensure_dat_sections(&mut self, audio_path: &str, detail_3band: &[u8]) {
+        self.ensure_ppth(audio_path);
+        if !self.has_section(PVBR_FOURCC) {
+            let insert_at = usize::from(self.has_section(PPTH_FOURCC));
+            self.sections.insert(
+                insert_at,
+                AnlzSection {
+                    fourcc: *PVBR_FOURCC,
+                    raw: serialize_pvbr_section(),
+                },
+            );
+        }
+        if !self.has_section(PWAV_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWAV_FOURCC,
+                raw: serialize_pwav_section(detail_3band),
+            });
+        }
+        if !self.has_section(PWV2_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWV2_FOURCC,
+                raw: serialize_pwv2_section(detail_3band),
+            });
+        }
+        if !self.has_section(PCOB_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PCOB_FOURCC,
+                raw: serialize_empty_pcob_section(1),
+            });
+            self.sections.push(AnlzSection {
+                fourcc: *PCOB_FOURCC,
+                raw: serialize_empty_pcob_section(0),
+            });
+        }
+    }
+
+    /// Backfill any missing standard `.EXT` sections (`PWV3`, `PCOB`, `PCO2`,
+    /// `PWV5`, `PWV4`) while preserving existing cues/phrases/waveforms.
+    pub fn ensure_ext_sections(&mut self, audio_path: &str, detail_3band: &[u8]) {
+        self.ensure_ppth(audio_path);
+        if !self.has_section(PWV3_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWV3_FOURCC,
+                raw: serialize_pwv3_section(detail_3band),
+            });
+        }
+        if !self.has_section(PCOB_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PCOB_FOURCC,
+                raw: serialize_empty_pcob_section(1),
+            });
+            self.sections.push(AnlzSection {
+                fourcc: *PCOB_FOURCC,
+                raw: serialize_empty_pcob_section(0),
+            });
+        }
+        if !self.has_section(PCO2_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PCO2_FOURCC,
+                raw: serialize_empty_pco2_section(1),
+            });
+            self.sections.push(AnlzSection {
+                fourcc: *PCO2_FOURCC,
+                raw: serialize_empty_pco2_section(0),
+            });
+        }
+        if !self.has_section(PWV5_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWV5_FOURCC,
+                raw: serialize_pwv5_section(detail_3band),
+            });
+        }
+        if !self.has_section(PWV4_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWV4_FOURCC,
+                raw: serialize_pwv4_section(detail_3band),
+            });
+        }
+    }
+
+    /// Backfill any missing standard `.2EX` sections (`PWV7`, `PWV6`, `PWVC`)
+    /// while preserving any existing sections (such as `PVDI`).
+    pub fn ensure_2ex_sections(&mut self, audio_path: &str, detail_3band: &[u8]) {
+        self.ensure_ppth(audio_path);
+        if !self.has_section(PWV7_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWV7_FOURCC,
+                raw: serialize_pwv7_section(detail_3band),
+            });
+        }
+        if !self.has_section(PWV6_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWV6_FOURCC,
+                raw: serialize_pwv6_section(detail_3band),
+            });
+        }
+        if !self.has_section(PWVC_FOURCC) {
+            self.sections.push(AnlzSection {
+                fourcc: *PWVC_FOURCC,
+                raw: serialize_pwvc_section(),
+            });
+        }
     }
 
     /// Parse Rekordbox `PWV7` 3-band detail waveform (`ANLZ0000.2EX`).
@@ -291,8 +453,115 @@ impl AnlzFile {
         Some(out)
     }
 
+    /// Construct a complete Rekordbox `ANLZ0000.DAT` (`PPTH`, `PVBR`, `PQTZ`,
+    /// `PWAV`, `PWV2`, and empty hot/memory `PCOB` sections).
+    pub fn new_dat(audio_path: &str, beats: &[BeatEntry], detail_3band: &[u8]) -> Self {
+        Self {
+            header: PMAI_DEFAULT_HEADER.to_vec(),
+            sections: vec![
+                AnlzSection {
+                    fourcc: *PPTH_FOURCC,
+                    raw: serialize_ppth_section(audio_path),
+                },
+                AnlzSection {
+                    fourcc: *PVBR_FOURCC,
+                    raw: serialize_pvbr_section(),
+                },
+                AnlzSection {
+                    fourcc: *PQTZ_FOURCC,
+                    raw: serialize_pqtz_section(beats),
+                },
+                AnlzSection {
+                    fourcc: *PWAV_FOURCC,
+                    raw: serialize_pwav_section(detail_3band),
+                },
+                AnlzSection {
+                    fourcc: *PWV2_FOURCC,
+                    raw: serialize_pwv2_section(detail_3band),
+                },
+                AnlzSection {
+                    fourcc: *PCOB_FOURCC,
+                    raw: serialize_empty_pcob_section(1),
+                },
+                AnlzSection {
+                    fourcc: *PCOB_FOURCC,
+                    raw: serialize_empty_pcob_section(0),
+                },
+            ],
+        }
+    }
+
+    /// Construct a complete Rekordbox `ANLZ0000.EXT` (`PPTH`, `PWV3`, empty
+    /// `PCOB`/`PCO2` cue lists, `PWV5` color detail, and `PWV4` color overview).
+    pub fn new_ext(audio_path: &str, detail_3band: &[u8]) -> Self {
+        Self {
+            header: PMAI_DEFAULT_HEADER.to_vec(),
+            sections: vec![
+                AnlzSection {
+                    fourcc: *PPTH_FOURCC,
+                    raw: serialize_ppth_section(audio_path),
+                },
+                AnlzSection {
+                    fourcc: *PWV3_FOURCC,
+                    raw: serialize_pwv3_section(detail_3band),
+                },
+                AnlzSection {
+                    fourcc: *PCOB_FOURCC,
+                    raw: serialize_empty_pcob_section(1),
+                },
+                AnlzSection {
+                    fourcc: *PCOB_FOURCC,
+                    raw: serialize_empty_pcob_section(0),
+                },
+                AnlzSection {
+                    fourcc: *PCO2_FOURCC,
+                    raw: serialize_empty_pco2_section(1),
+                },
+                AnlzSection {
+                    fourcc: *PCO2_FOURCC,
+                    raw: serialize_empty_pco2_section(0),
+                },
+                AnlzSection {
+                    fourcc: *PWV5_FOURCC,
+                    raw: serialize_pwv5_section(detail_3band),
+                },
+                AnlzSection {
+                    fourcc: *PWV4_FOURCC,
+                    raw: serialize_pwv4_section(detail_3band),
+                },
+            ],
+        }
+    }
+
+    /// Construct a complete Rekordbox `ANLZ0000.2EX` (`PPTH`, `PWV7` 3-band
+    /// detail, `PWV6` 3-band overview, and `PWVC` scaling header).
+    pub fn new_2ex(audio_path: &str, detail_3band: &[u8]) -> Self {
+        Self {
+            header: PMAI_DEFAULT_HEADER.to_vec(),
+            sections: vec![
+                AnlzSection {
+                    fourcc: *PPTH_FOURCC,
+                    raw: serialize_ppth_section(audio_path),
+                },
+                AnlzSection {
+                    fourcc: *PWV7_FOURCC,
+                    raw: serialize_pwv7_section(detail_3band),
+                },
+                AnlzSection {
+                    fourcc: *PWV6_FOURCC,
+                    raw: serialize_pwv6_section(detail_3band),
+                },
+                AnlzSection {
+                    fourcc: *PWVC_FOURCC,
+                    raw: serialize_pwvc_section(),
+                },
+            ],
+        }
+    }
+
     /// Construct a minimal valid Rekordbox `ANLZ0000.DAT` containing `PPTH` and
-    /// `PQTZ` sections, for tracks that do not have an ANLZ file on disk yet.
+    /// `PQTZ` sections (fallback only when local audio is unavailable to build
+    /// waveform sections).
     pub fn new_minimal(audio_path: &str, beats: &[BeatEntry]) -> Self {
         let ppth = AnlzSection {
             fourcc: *PPTH_FOURCC,
@@ -430,6 +699,250 @@ pub fn serialize_pqtz_section(beats: &[BeatEntry]) -> Vec<u8> {
         buf.extend_from_slice(&b.beat_number.to_be_bytes());
         buf.extend_from_slice(&b.tempo_x100.to_be_bytes());
         buf.extend_from_slice(&b.time_ms.to_be_bytes());
+    }
+    buf
+}
+
+/// Resample interleaved `[low, mid, high]` (`0..=255`) 150 FPS detail columns to
+/// an exact fixed width (`400`, `100`, or `1200`), max-pooling when shrinking
+/// and nearest-neighbor stretching for very short tracks.
+fn resample_3band_columns(detail: &[u8], target_cols: usize) -> Vec<[u8; 3]> {
+    let cols = detail.len() / 3;
+    if cols == 0 || target_cols == 0 {
+        return vec![[0, 0, 0]; target_cols];
+    }
+    let mut out = Vec::with_capacity(target_cols);
+    if cols <= target_cols {
+        for i in 0..target_cols {
+            let src = (i * cols) / target_cols;
+            let off = src * 3;
+            out.push([detail[off], detail[off + 1], detail[off + 2]]);
+        }
+        return out;
+    }
+    for i in 0..target_cols {
+        let start = (i * cols) / target_cols;
+        let end = (((i + 1) * cols) / target_cols).max(start + 1).min(cols);
+        let (mut l, mut m, mut h) = (0u8, 0u8, 0u8);
+        for c in start..end {
+            let off = c * 3;
+            l = l.max(detail[off]);
+            m = m.max(detail[off + 1]);
+            h = h.max(detail[off + 2]);
+        }
+        out.push([l, m, h]);
+    }
+    out
+}
+
+#[inline]
+fn encode_mono_blue_column(low: u8, mid: u8, high: u8) -> u8 {
+    let amp = low.max(mid).max(high);
+    let height = ((amp as u16 * 31 + 127) / 255).min(31) as u8;
+    let total = low as u32 + mid as u32 + high as u32;
+    let whiteness = if total == 0 {
+        7
+    } else {
+        (((mid as u32 + 2 * high as u32) * 7) / (2 * total)).min(7) as u8
+    };
+    (whiteness << 5) | (height & 0x1f)
+}
+
+/// Serialize a Rekordbox `PVBR` VBR index tag (all zeros for lossless/CBR).
+pub fn serialize_pvbr_section() -> Vec<u8> {
+    let len_header = 16u32;
+    let len_tag = 1620u32;
+    let mut buf = vec![0u8; len_tag as usize];
+    buf[0..4].copy_from_slice(PVBR_FOURCC);
+    buf[4..8].copy_from_slice(&len_header.to_be_bytes());
+    buf[8..12].copy_from_slice(&len_tag.to_be_bytes());
+    buf
+}
+
+/// Serialize a Rekordbox `PWAV` 400-column monochrome preview waveform (`.DAT`).
+pub fn serialize_pwav_section(detail_3band: &[u8]) -> Vec<u8> {
+    let cols = resample_3band_columns(detail_3band, PWAV_COLS);
+    let len_header = 20u32;
+    let len_tag = len_header + PWAV_COLS as u32;
+    let mut buf = Vec::with_capacity(len_tag as usize);
+    buf.extend_from_slice(PWAV_FOURCC);
+    buf.extend_from_slice(&len_header.to_be_bytes());
+    buf.extend_from_slice(&len_tag.to_be_bytes());
+    buf.extend_from_slice(&(PWAV_COLS as u32).to_be_bytes());
+    buf.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    for [l, m, h] in cols {
+        buf.push(encode_mono_blue_column(l, m, h));
+    }
+    buf
+}
+
+/// Serialize a Rekordbox `PWV2` 100-column tiny preview waveform (`.DAT`).
+pub fn serialize_pwv2_section(detail_3band: &[u8]) -> Vec<u8> {
+    let cols = resample_3band_columns(detail_3band, PWV2_COLS);
+    let len_header = 20u32;
+    let len_tag = len_header + PWV2_COLS as u32;
+    let mut buf = Vec::with_capacity(len_tag as usize);
+    buf.extend_from_slice(PWV2_FOURCC);
+    buf.extend_from_slice(&len_header.to_be_bytes());
+    buf.extend_from_slice(&len_tag.to_be_bytes());
+    buf.extend_from_slice(&(PWV2_COLS as u32).to_be_bytes());
+    buf.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    for [l, m, h] in cols {
+        let amp = l.max(m).max(h);
+        buf.push(((amp as u16 * 15 + 127) / 255).min(15) as u8);
+    }
+    buf
+}
+
+/// Serialize an empty Rekordbox `PCOB` cue list (`cue_type`: `1` = hot, `0` = memory).
+pub fn serialize_empty_pcob_section(cue_type: u32) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(24);
+    buf.extend_from_slice(PCOB_FOURCC);
+    buf.extend_from_slice(&24u32.to_be_bytes());
+    buf.extend_from_slice(&24u32.to_be_bytes());
+    buf.extend_from_slice(&cue_type.to_be_bytes());
+    buf.extend_from_slice(&0u32.to_be_bytes());
+    buf.extend_from_slice(&0xffff_ffffu32.to_be_bytes());
+    buf
+}
+
+/// Serialize an empty Rekordbox `PCO2` extended cue list (`cue_type`: `1` = hot, `0` = memory).
+pub fn serialize_empty_pco2_section(cue_type: u32) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(20);
+    buf.extend_from_slice(PCO2_FOURCC);
+    buf.extend_from_slice(&20u32.to_be_bytes());
+    buf.extend_from_slice(&20u32.to_be_bytes());
+    buf.extend_from_slice(&cue_type.to_be_bytes());
+    buf.extend_from_slice(&0u32.to_be_bytes());
+    buf
+}
+
+/// Serialize a Rekordbox `PWV3` 150 FPS monochrome detail waveform (`.EXT`).
+pub fn serialize_pwv3_section(detail_3band: &[u8]) -> Vec<u8> {
+    let n = detail_3band.len() / 3;
+    let len_header = 24u32;
+    let len_tag = len_header + n as u32;
+    let mut buf = Vec::with_capacity(len_tag as usize);
+    buf.extend_from_slice(PWV3_FOURCC);
+    buf.extend_from_slice(&len_header.to_be_bytes());
+    buf.extend_from_slice(&len_tag.to_be_bytes());
+    buf.extend_from_slice(&1u32.to_be_bytes());
+    buf.extend_from_slice(&(n as u32).to_be_bytes());
+    buf.extend_from_slice(&DETAIL_FPS_U16.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    for &[l, m, h] in detail_3band.as_chunks::<3>().0 {
+        buf.push(encode_mono_blue_column(l, m, h));
+    }
+    buf
+}
+
+/// Serialize a Rekordbox `PWV5` 150 FPS RGB color detail waveform (`.EXT`).
+pub fn serialize_pwv5_section(detail_3band: &[u8]) -> Vec<u8> {
+    let n = detail_3band.len() / 3;
+    let len_header = 24u32;
+    let len_tag = len_header + (n * 2) as u32;
+    let mut buf = Vec::with_capacity(len_tag as usize);
+    buf.extend_from_slice(PWV5_FOURCC);
+    buf.extend_from_slice(&len_header.to_be_bytes());
+    buf.extend_from_slice(&len_tag.to_be_bytes());
+    buf.extend_from_slice(&2u32.to_be_bytes());
+    buf.extend_from_slice(&(n as u32).to_be_bytes());
+    buf.extend_from_slice(&DETAIL_FPS_U16.to_be_bytes());
+    // Standard Rekordbox PWV5 trailing header flags observed across formats.
+    buf.extend_from_slice(&0x0305u16.to_be_bytes());
+    for &[l, m, h] in detail_3band.as_chunks::<3>().0 {
+        let max_b = l.max(m).max(h);
+        let packed = if max_b == 0 {
+            // Exact Rekordbox silence sentinel: r=0, g=0, b=7, height=0.
+            0x0380u16
+        } else {
+            let height = ((max_b as u16 * 31 + 127) / 255).min(31);
+            let max_u = max_b as u16;
+            let r = ((l as u16 * 7 + max_u / 2) / max_u).min(7);
+            let g = ((m as u16 * 7 + max_u / 2) / max_u).min(7);
+            let b = ((h as u16 * 7 + max_u / 2) / max_u).min(7);
+            (r << 13) | (g << 10) | (b << 7) | (height << 2)
+        };
+        buf.extend_from_slice(&packed.to_be_bytes());
+    }
+    buf
+}
+
+/// Serialize a Rekordbox `PWV4` 1,200-column RGB color preview waveform (`.EXT`).
+pub fn serialize_pwv4_section(detail_3band: &[u8]) -> Vec<u8> {
+    let cols = resample_3band_columns(detail_3band, OVERVIEW_1200_COLS);
+    let len_header = 24u32;
+    let len_tag = len_header + (OVERVIEW_1200_COLS * 6) as u32;
+    let mut buf = Vec::with_capacity(len_tag as usize);
+    buf.extend_from_slice(PWV4_FOURCC);
+    buf.extend_from_slice(&len_header.to_be_bytes());
+    buf.extend_from_slice(&len_tag.to_be_bytes());
+    buf.extend_from_slice(&6u32.to_be_bytes());
+    buf.extend_from_slice(&(OVERVIEW_1200_COLS as u32).to_be_bytes());
+    buf.extend_from_slice(&0u32.to_be_bytes());
+    for [l, m, h] in cols {
+        let l7 = ((l as u16 * 127 + 127) / 255).min(127) as u8;
+        let m7 = ((m as u16 * 127 + 127) / 255).min(127) as u8;
+        let h7 = ((h as u16 * 127 + 127) / 255).min(127) as u8;
+        let d0 = l7.max(m7).max(h7);
+        let d1 = if d0 == 0 { 0 } else { 255 - d0 };
+        let d2 = l7.max(m7);
+        buf.extend_from_slice(&[d0, d1, d2, l7, m7, h7]);
+    }
+    buf
+}
+
+/// Serialize a Rekordbox `PWV7` 150 FPS 3-band detail waveform (`.2EX`).
+pub fn serialize_pwv7_section(detail_3band: &[u8]) -> Vec<u8> {
+    let n = detail_3band.len() / 3;
+    let len_header = 24u32;
+    let len_tag = len_header + (n * 3) as u32;
+    let mut buf = Vec::with_capacity(len_tag as usize);
+    buf.extend_from_slice(PWV7_FOURCC);
+    buf.extend_from_slice(&len_header.to_be_bytes());
+    buf.extend_from_slice(&len_tag.to_be_bytes());
+    buf.extend_from_slice(&3u32.to_be_bytes());
+    buf.extend_from_slice(&(n as u32).to_be_bytes());
+    buf.extend_from_slice(&DETAIL_FPS_U16.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    for &[l, m, h] in detail_3band.as_chunks::<3>().0 {
+        buf.push(((l as u16 * 127 + 127) / 255).min(127) as u8);
+        buf.push(((m as u16 * 127 + 127) / 255).min(127) as u8);
+        buf.push(((h as u16 * 127 + 127) / 255).min(127) as u8);
+    }
+    buf
+}
+
+/// Serialize a Rekordbox `PWV6` 1,200-column 3-band overview waveform (`.2EX`).
+pub fn serialize_pwv6_section(detail_3band: &[u8]) -> Vec<u8> {
+    let cols = resample_3band_columns(detail_3band, OVERVIEW_1200_COLS);
+    let len_header = 20u32;
+    let len_tag = len_header + (OVERVIEW_1200_COLS * 3) as u32;
+    let mut buf = Vec::with_capacity(len_tag as usize);
+    buf.extend_from_slice(PWV6_FOURCC);
+    buf.extend_from_slice(&len_header.to_be_bytes());
+    buf.extend_from_slice(&len_tag.to_be_bytes());
+    buf.extend_from_slice(&3u32.to_be_bytes());
+    buf.extend_from_slice(&(OVERVIEW_1200_COLS as u32).to_be_bytes());
+    // Match Rekordbox's typical PWV6 7-bit overview dynamic range (~0..=80)
+    // so CDJ-3000 and Rekordbox overview strips are not over-saturated.
+    for [l, m, h] in cols {
+        buf.push(((l as u16 * 80 + 127) / 255).min(127) as u8);
+        buf.push(((m as u16 * 80 + 127) / 255).min(127) as u8);
+        buf.push(((h as u16 * 80 + 127) / 255).min(127) as u8);
+    }
+    buf
+}
+
+/// Serialize a Rekordbox `PWVC` 3-band scaling tag (`.2EX`).
+pub fn serialize_pwvc_section() -> Vec<u8> {
+    let mut buf = Vec::with_capacity(20);
+    buf.extend_from_slice(PWVC_FOURCC);
+    buf.extend_from_slice(&14u32.to_be_bytes());
+    buf.extend_from_slice(&20u32.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    for scale in [100u16, 100u16, 100u16] {
+        buf.extend_from_slice(&scale.to_be_bytes());
     }
     buf
 }
@@ -1036,5 +1549,98 @@ mod tests {
         bad.extend_from_slice(&0u32.to_be_bytes());
         bad.extend_from_slice(&10u32.to_be_bytes());
         assert!(parse_pqtz_section(&bad).is_err());
+    }
+
+    #[test]
+    fn generates_complete_dat_ext_2ex_and_round_trips_waveforms() {
+        let beats = vec![
+            BeatEntry {
+                beat_number: 1,
+                tempo_x100: 16000,
+                time_ms: 95,
+            },
+            BeatEntry {
+                beat_number: 2,
+                tempo_x100: 16000,
+                time_ms: 470,
+            },
+        ];
+        // Test both normal (>1200 frames) and very short (<100 frames) tracks.
+        for n_frames in [1500usize, 45usize] {
+            let mut detail = Vec::with_capacity(n_frames * 3);
+            for i in 0..n_frames {
+                if i == 0 {
+                    detail.extend_from_slice(&[0, 0, 0]);
+                } else {
+                    detail.extend_from_slice(&[
+                        ((i * 13) % 256) as u8,
+                        ((i * 7) % 256) as u8,
+                        ((i * 3) % 256) as u8,
+                    ]);
+                }
+            }
+
+            let dat = AnlzFile::parse(
+                &AnlzFile::new_dat("/Users/dj/Music/track.flac", &beats, &detail).to_bytes(),
+            )
+            .unwrap();
+            let dat_fourccs: Vec<&[u8; 4]> = dat.sections.iter().map(|s| &s.fourcc).collect();
+            assert_eq!(
+                dat_fourccs,
+                vec![
+                    b"PPTH", b"PVBR", b"PQTZ", b"PWAV", b"PWV2", b"PCOB", b"PCOB"
+                ]
+            );
+            assert!(dat.has_dat_waveforms());
+            assert_eq!(dat.sections[1].raw.len(), 1620);
+            assert_eq!(dat.sections[3].raw.len(), 420);
+            assert_eq!(dat.sections[4].raw.len(), 120);
+            assert_eq!(dat.beat_grid().unwrap().unwrap(), beats);
+
+            let ext = AnlzFile::parse(
+                &AnlzFile::new_ext("/Users/dj/Music/track.flac", &detail).to_bytes(),
+            )
+            .unwrap();
+            let ext_fourccs: Vec<&[u8; 4]> = ext.sections.iter().map(|s| &s.fourcc).collect();
+            assert_eq!(
+                ext_fourccs,
+                vec![
+                    b"PPTH", b"PWV3", b"PCOB", b"PCOB", b"PCO2", b"PCO2", b"PWV5", b"PWV4"
+                ]
+            );
+            assert!(ext.has_ext_waveforms());
+            assert_eq!(ext.sections[1].raw.len(), 24 + n_frames);
+            assert_eq!(ext.sections[6].raw.len(), 24 + n_frames * 2);
+            assert_eq!(ext.sections[7].raw.len(), 7224);
+            let (fps5, wf5) = ext.pwv5_detail_color().unwrap();
+            assert_eq!(fps5, 150.0);
+            assert_eq!(wf5.len(), n_frames * 3);
+            assert_eq!(ext.pwv4_overview_color().unwrap().len(), 1200 * 3);
+
+            let two_ex = AnlzFile::parse(
+                &AnlzFile::new_2ex("/Users/dj/Music/track.flac", &detail).to_bytes(),
+            )
+            .unwrap();
+            let two_ex_fourccs: Vec<&[u8; 4]> = two_ex.sections.iter().map(|s| &s.fourcc).collect();
+            assert_eq!(two_ex_fourccs, vec![b"PPTH", b"PWV7", b"PWV6", b"PWVC"]);
+            assert!(two_ex.has_2ex_waveforms());
+            assert_eq!(two_ex.sections[1].raw.len(), 24 + n_frames * 3);
+            assert_eq!(two_ex.sections[2].raw.len(), 3620);
+            assert_eq!(two_ex.sections[3].raw.len(), 20);
+            let (fps7, wf7) = two_ex.pwv7_detail_3band().unwrap();
+            assert_eq!(fps7, 150.0);
+            assert_eq!(wf7.len(), n_frames * 3);
+            assert_eq!(two_ex.pwv6_overview_3band().unwrap().len(), 1200 * 3);
+        }
+
+        // Healing a bare new_minimal .DAT adds missing sections and refreshes PPTH.
+        let mut minimal = AnlzFile::new_minimal("/old/Downloads/song.flac", &beats);
+        assert!(!minimal.has_dat_waveforms());
+        minimal.ensure_dat_sections("/Users/dj/Music/song.flac", &[120, 80, 40]);
+        let healed = AnlzFile::parse(&minimal.to_bytes()).unwrap();
+        assert!(healed.has_dat_waveforms());
+        assert!(healed.has_section(b"PVBR"));
+        assert!(healed.has_section(b"PCOB"));
+        assert_eq!(healed.beat_grid().unwrap().unwrap(), beats);
     }
 }

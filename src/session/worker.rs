@@ -1209,13 +1209,16 @@ fn run_phaseit_worker(rx: Receiver<PhaseItJob>, up_tx: Sender<Update>) {
                 };
 
                 let build_plan = |spec: &BatchTrackSpec,
-                                  out: crate::phaseit::model::AnalysisOutput|
+                                  out: crate::phaseit::model::AnalysisOutput,
+                                  waveform_detail: Option<Vec<u8>>,
+                                  mixer_gain: Option<crate::phaseit::waveform::MixerGain>|
                  -> Result<TrackAnalysisPlan, String> {
                     if out.grid.beats.is_empty() {
                         return Err("PhaseIt produced 0 beats".into());
                     }
                     let anlz_exists = spec.target_anlz_abs.exists();
-                    let mut new_analysed = spec.old_analysed | 0x01;
+                    let mut new_analysed =
+                        spec.old_analysed | crate::phaseit::writeback::ANALYSED_COMPLETE_BITS;
                     if lock {
                         new_analysed |= 0x80;
                     }
@@ -1243,6 +1246,8 @@ fn run_phaseit_worker(rx: Receiver<PhaseItJob>, up_tx: Sender<Update>) {
                         db_folder_path: spec.db_folder_path.clone(),
                         pqtz_beats,
                         grid: out.grid,
+                        waveform_detail,
+                        mixer_gain,
                     })
                 };
 
@@ -1282,11 +1287,15 @@ fn run_phaseit_worker(rx: Receiver<PhaseItJob>, up_tx: Sender<Update>) {
                             label: format!("{} — {}", spec.artist, spec.title),
                             downloading: false,
                         });
-                        let res = engine
-                            .analyze_file(&spec.audio_path, mode)
-                            .map_err(|e| e.to_string())
-                            .and_then(|o| build_plan(spec, o))
-                            .map_err(|e| (spec.id.clone(), e));
+                        let res = crate::phaseit::writeback::analyze_for_anlz(
+                            engine,
+                            &spec.audio_path,
+                            &spec.target_anlz_abs,
+                            mode,
+                        )
+                        .map_err(|e| e.to_string())
+                        .and_then(|(o, wf, gain)| build_plan(spec, o, wf, gain))
+                        .map_err(|e| (spec.id.clone(), e));
                         slots[idx] = Some(res);
                     }
                 } else {
@@ -1334,11 +1343,15 @@ fn run_phaseit_worker(rx: Receiver<PhaseItJob>, up_tx: Sender<Update>) {
                                         cur
                                     };
                                     let spec = &tracks_ref[idx];
-                                    let res = engine
-                                        .analyze_file(&spec.audio_path, mode)
-                                        .map_err(|e| e.to_string())
-                                        .and_then(|o| build_plan(spec, o))
-                                        .map_err(|e| (spec.id.clone(), e));
+                                    let res = crate::phaseit::writeback::analyze_for_anlz(
+                                        &mut engine,
+                                        &spec.audio_path,
+                                        &spec.target_anlz_abs,
+                                        mode,
+                                    )
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|(o, wf, gain)| build_plan(spec, o, wf, gain))
+                                    .map_err(|e| (spec.id.clone(), e));
                                     results.lock().unwrap()[idx] = Some(res);
                                     let done_now = {
                                         let mut c = completed.lock().unwrap();

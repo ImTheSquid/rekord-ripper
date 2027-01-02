@@ -891,9 +891,15 @@ pub fn tombstone_tracks(db: &MasterDb, tracks: &[(&str, Option<&str>)]) -> Resul
         return Ok(0);
     }
     let tx = db.conn.unchecked_transaction()?;
+    let has_playlist_entries: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='djmdSongPlaylist')",
+        [],
+        |r| r.get(0),
+    )?;
     let mut usn = db.read_local_usn()?;
     let now = now_db_string();
     let mut count = 0;
+    let mut affected_playlists: Vec<String> = Vec::new();
     for &(id, expected) in tracks {
         let found: Option<(Option<String>, Option<i64>)> = tx
             .query_row(
@@ -921,7 +927,57 @@ pub fn tombstone_tracks(db: &MasterDb, tracks: &[(&str, Option<&str>)]) -> Resul
         if n != 1 {
             bail!("expected to update 1 row for track {id}, updated {n}");
         }
+        // Also tombstone any playlist memberships referencing this track so
+        // Rekordbox USB export never hits a blank ghost entry.
+        if has_playlist_entries {
+            let entry_rows: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT ID, PlaylistID FROM djmdSongPlaylist
+                     WHERE ContentID = ?1 AND COALESCE(rb_local_deleted, 0) = 0",
+                )?;
+                stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            for (sp_id, playlist_id) in entry_rows {
+                usn += 1;
+                tx.execute(
+                    "UPDATE djmdSongPlaylist
+                     SET rb_local_deleted = 1, rb_data_status = 258, rb_local_synced = 0,
+                         rb_local_usn = ?2, updated_at = ?3
+                     WHERE ID = ?1 AND COALESCE(rb_local_deleted, 0) = 0",
+                    params![sp_id, usn, now],
+                )?;
+                if !affected_playlists.contains(&playlist_id) {
+                    affected_playlists.push(playlist_id);
+                }
+            }
+        }
         count += 1;
+    }
+    for playlist_id in affected_playlists {
+        let remaining: Vec<(String, Option<i64>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT ID, TrackNo FROM djmdSongPlaylist
+                 WHERE PlaylistID = ?1 AND COALESCE(rb_local_deleted, 0) = 0
+                 ORDER BY TrackNo ASC, ID ASC",
+            )?;
+            stmt.query_map([&playlist_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (idx, (sp_id, old_no)) in remaining.into_iter().enumerate() {
+            let new_no = (idx + 1) as i64;
+            if old_no != Some(new_no) {
+                usn += 1;
+                tx.execute(
+                    "UPDATE djmdSongPlaylist
+                     SET TrackNo = ?2,
+                         rb_data_status = CASE rb_data_status WHEN 256 THEN 257 ELSE rb_data_status END,
+                         rb_local_synced = 0, rb_local_usn = ?3, updated_at = ?4
+                     WHERE ID = ?1 AND COALESCE(rb_local_deleted, 0) = 0",
+                    params![sp_id, new_no, usn, now],
+                )?;
+            }
+        }
     }
     if count > 0 {
         db.write_local_usn(usn)?;
@@ -1369,6 +1425,63 @@ mod tests {
         assert_eq!(live_count(), 0);
         assert_eq!(tombstone_tracks(&db, &tracks).unwrap(), 0);
         assert_eq!(db.read_local_usn().unwrap(), 12);
+    }
+
+    #[test]
+    fn tombstone_tracks_drops_playlist_entries_and_renumbers() {
+        let db = MasterDb {
+            conn: rusqlite::Connection::open_in_memory().unwrap(),
+            app_dir: ".".into(),
+        };
+        db.conn
+            .execute_batch(
+                "CREATE TABLE agentRegistry (registry_id TEXT, int_1 INTEGER, updated_at TEXT);
+                 INSERT INTO agentRegistry VALUES ('localUpdateCount', 10, NULL);
+                 CREATE TABLE djmdContent (
+                     ID TEXT, UUID TEXT, rb_local_deleted INTEGER, rb_local_synced INTEGER,
+                     rb_local_usn INTEGER, updated_at TEXT
+                 );
+                 CREATE TABLE djmdSongPlaylist (
+                     ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT, TrackNo INTEGER,
+                     rb_data_status INTEGER, rb_local_deleted INTEGER, rb_local_synced INTEGER,
+                     rb_local_usn INTEGER, updated_at TEXT
+                 );
+                 INSERT INTO djmdContent VALUES
+                     ('1', 'u1', 0, 1, 1, NULL),
+                     ('2', 'u2', 0, 1, 2, NULL),
+                     ('3', 'u3', 0, 1, 3, NULL);
+                 INSERT INTO djmdSongPlaylist VALUES
+                     ('sp1', 'pl1', '1', 1, 256, 0, 1, 1, NULL),
+                     ('sp2', 'pl1', '2', 2, 256, 0, 1, 2, NULL),
+                     ('sp3', 'pl1', '3', 3, 256, 0, 1, 3, NULL);",
+            )
+            .unwrap();
+
+        assert_eq!(tombstone_tracks(&db, &[("2", Some("u2"))]).unwrap(), 1);
+
+        let sp2_del: i64 = db
+            .conn
+            .query_row(
+                "SELECT rb_local_deleted FROM djmdSongPlaylist WHERE ID='sp2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sp2_del, 1);
+
+        let live: Vec<(String, i64)> = db
+            .conn
+            .prepare(
+                "SELECT ID, TrackNo FROM djmdSongPlaylist
+                 WHERE PlaylistID='pl1' AND COALESCE(rb_local_deleted, 0) = 0
+                 ORDER BY TrackNo",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(live, vec![("sp1".into(), 1), ("sp3".into(), 2)]);
     }
     use crate::audio::AudioInfo;
 

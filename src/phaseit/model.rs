@@ -266,6 +266,13 @@ impl PhaseItEngine {
         self.analyze_mel(&mel, mode)
     }
 
+    /// Run PhaseIt inference + decoding from already-decoded 22,050 Hz mono PCM
+    /// so callers can compute ANLZ waveforms and loudness without decoding twice.
+    pub fn analyze_mono(&mut self, mono: &[f32], mode: DecodeMode) -> Result<AnalysisOutput> {
+        let mel = audio::extract_multires_mel_from_mono(mono);
+        self.analyze_mel(&mel, mode)
+    }
+
     /// Run PhaseIt inference + decoding on an already-extracted spectrogram.
     pub fn analyze_mel(
         &mut self,

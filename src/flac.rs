@@ -102,7 +102,7 @@ impl Metadata {
         self.blocks
             .iter()
             .filter(|b| b.kind == SEEKTABLE)
-            .flat_map(|b| b.data.chunks_exact(SEEK_POINT_LEN))
+            .flat_map(|b| b.data.as_chunks::<SEEK_POINT_LEN>().0.iter())
             .any(|p| u64::from_be_bytes(p[..8].try_into().expect("8 bytes")) != PLACEHOLDER)
     }
 
@@ -850,7 +850,9 @@ mod tests {
         let t = seek_table(&frames, &info()).unwrap();
         let points: Vec<(u64, u64)> = t
             .data
-            .chunks_exact(SEEK_POINT_LEN)
+            .as_chunks::<SEEK_POINT_LEN>()
+            .0
+            .iter()
             .map(|p| {
                 (
                     u64::from_be_bytes(p[..8].try_into().unwrap()),

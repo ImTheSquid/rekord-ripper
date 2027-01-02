@@ -17,6 +17,64 @@ use crate::phaseit::audio::{SAMPLE_RATE, decode_to_mono_22k};
 pub const DETAIL_FPS: f32 = 150.0;
 pub const OVERVIEW_COLS: usize = 4096;
 
+/// Auto-gain and peak values matching Rekordbox's `djmdMixerParam` table,
+/// where each IEEE-754 `f32` is stored split across high/low `u16` columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixerGain {
+    pub gain_high: i64,
+    pub gain_low: i64,
+    pub peak_high: i64,
+    pub peak_low: i64,
+}
+
+impl MixerGain {
+    fn split_f32(v: f32) -> (i64, i64) {
+        let bits = v.to_bits();
+        (((bits >> 16) & 0xffff) as i64, (bits & 0xffff) as i64)
+    }
+
+    pub fn from_linear(gain: f32, peak: f32) -> Self {
+        let (gain_high, gain_low) = Self::split_f32(gain);
+        let (peak_high, peak_low) = Self::split_f32(peak);
+        Self {
+            gain_high,
+            gain_low,
+            peak_high,
+            peak_low,
+        }
+    }
+}
+
+/// Compute Rekordbox-compatible auto-gain and peak amplitude from decoded mono PCM.
+pub fn compute_mixer_gain_from_mono(mono: &[f32]) -> MixerGain {
+    if mono.is_empty() {
+        return MixerGain::from_linear(1.0, 1.0);
+    }
+    let peak = mono
+        .iter()
+        .fold(0.0f32, |acc, &x| acc.max(x.abs()))
+        .clamp(1e-6, 1.0);
+    // Gate out silence (>45 dB below peak) before measuring active RMS, targeting
+    // -14 dBFS RMS to stay in Rekordbox's typical auto-gain range (~0.4..2.0).
+    let thresh = peak * 10.0f32.powf(-45.0 / 20.0);
+    let mut sq_sum = 0.0f64;
+    let mut active = 0usize;
+    for &x in mono {
+        if x.abs() >= thresh {
+            sq_sum += (x as f64) * (x as f64);
+            active += 1;
+        }
+    }
+    let rms = if active > 0 {
+        (sq_sum / active as f64).sqrt()
+    } else {
+        peak as f64
+    };
+    let target_rms = 10.0f64.powf(-14.0 / 20.0);
+    let gain = (target_rms / rms.max(1e-6)).clamp(0.125, 4.0) as f32;
+    MixerGain::from_linear(gain, peak)
+}
+
 /// 3-band RGB waveform data ready for SwiftUI/CoreGraphics rendering.
 #[derive(Debug, Clone)]
 pub struct Waveform3Band {
@@ -226,5 +284,25 @@ mod tests {
         assert!(wf.detail[30 * 3] > 180, "expected strong low band");
         assert!(wf.detail[30 * 3 + 2] > 150, "expected strong high band");
         assert!(wf.overview.len() <= OVERVIEW_COLS * 3);
+    }
+
+    #[test]
+    fn computes_rekordbox_mixer_gain_u16_pairs() {
+        // Exact 1.0f32 peak encodes as 0x3F80_0000 -> (16256, 0), matching Rekordbox.
+        let unit = MixerGain::from_linear(1.0, 1.0);
+        assert_eq!((unit.peak_high, unit.peak_low), (16256, 0));
+
+        let n = SAMPLE_RATE;
+        let mono: Vec<f32> = (0..n)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / SAMPLE_RATE as f32).sin())
+            .collect();
+        let mp = compute_mixer_gain_from_mono(&mono);
+        let peak = f32::from_bits(((mp.peak_high as u32) << 16) | (mp.peak_low as u32));
+        assert!((peak - 1.0).abs() < 1e-3, "expected ~1.0 peak, got {peak}");
+        let gain = f32::from_bits(((mp.gain_high as u32) << 16) | (mp.gain_low as u32));
+        assert!(
+            (0.25..=0.35).contains(&gain),
+            "expected ~0.28 gain for 0 dBFS sine targeting -14 dBFS, got {gain}"
+        );
     }
 }
