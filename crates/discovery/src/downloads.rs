@@ -243,10 +243,14 @@ impl Downloads {
                 db.0.query_row(
                     "SELECT stamp FROM copied WHERE source=?1",
                     [p.to_str()],
-                    |r| r.get::<_, String>(0),
+                    |r| r.get::<_, Option<String>>(0),
                 )
-                .optional()?;
-            if copied.as_ref() == Some(&sig) {
+                .optional()?
+                .flatten();
+            if copied
+                .as_deref()
+                .is_some_and(|old| crate::platform::file_stamp_matches(old, &sig))
+            {
                 continue;
             }
             let k = (p, sig);

@@ -24,7 +24,7 @@ pub(crate) fn user_home() -> Result<PathBuf> {
     Ok(canonicalize_clean(Path::new(&raw))?)
 }
 
-/// Stable `(volume/device, inode/file-index)` identity for a regular file.
+/// `(volume/device, inode/file-index)` identity within the current mount session.
 pub(crate) fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
     #[cfg(unix)]
     {
@@ -48,9 +48,13 @@ pub(crate) fn file_stamp(path: &Path) -> Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        #[cfg(target_os = "macos")]
+        let volume = volume_uuid(path).unwrap_or_else(|| m.dev().to_string());
+        #[cfg(not(target_os = "macos"))]
+        let volume = m.dev().to_string();
         Ok(format!(
             "{}:{}:{}:{}:{}",
-            m.dev(),
+            volume,
             m.ino(),
             m.len(),
             m.mtime(),
@@ -68,6 +72,46 @@ pub(crate) fn file_stamp(path: &Path) -> Result<String> {
             "{}:{}:{}:{}",
             info.dwVolumeSerialNumber, index, size, mtime
         ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn volume_uuid(path: &Path) -> Option<String> {
+    use objc2_foundation::{NSString, NSURL, NSURLVolumeUUIDStringKey};
+
+    // st_dev can change after a reboot. Filesystems without UUIDs retain the
+    // stricter device-number check instead of sharing a placeholder identity.
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path.to_str()?), false);
+        let mut value = None;
+        unsafe { url.getResourceValue_forKey_error(&mut value, NSURLVolumeUUIDStringKey) }.ok()?;
+        let value = value?.downcast::<NSString>().ok()?;
+        let uuid = uuid::Uuid::parse_str(&value.to_string()).ok()?;
+        (!uuid.is_nil()).then(|| uuid.to_string())
+    })
+}
+
+pub(crate) fn file_stamp_matches(old: &str, current: &str) -> bool {
+    old == current || legacy_file_stamp_matches(old, current)
+}
+
+pub(crate) fn legacy_file_stamp_matches(old: &str, current: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Some((device, old_file)) = old.split_once(':') else {
+            return false;
+        };
+        let Some((volume, current_file)) = current.split_once(':') else {
+            return false;
+        };
+        device.parse::<u64>().is_ok()
+            && uuid::Uuid::parse_str(volume).is_ok_and(|id| !id.is_nil())
+            && old_file == current_file
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (old, current);
+        false
     }
 }
 
@@ -259,6 +303,51 @@ fn macos_trash(path: &Path) -> Result<Option<objc2::rc::Retained<objc2_foundatio
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
     use super::*;
+
+    #[test]
+    fn file_stamp_uses_volume_uuid_and_detects_replacement() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let original = dir.path().join("音楽.flac");
+        let renamed = dir.path().join("renamed.flac");
+        fs::write(&original, b"audio")?;
+        let modified = fs::metadata(&original)?.modified()?;
+        let stamp = file_stamp(&original)?;
+        let (volume, _) = stamp.split_once(':').unwrap();
+        assert!(!uuid::Uuid::parse_str(volume)?.is_nil());
+
+        fs::rename(&original, &renamed)?;
+        assert_eq!(file_stamp(&renamed)?, stamp);
+
+        fs::write(&original, b"audio")?;
+        File::open(&original)?.set_modified(modified)?;
+        fs::rename(&original, &renamed)?;
+        assert_ne!(file_stamp(&renamed)?, stamp);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_stamp_upgrade_requires_uuid_and_exact_file_metadata() {
+        let current = "aabbccdd-0000-4000-8000-000000000001:42:100:200:300";
+        assert!(legacy_file_stamp_matches(
+            "16777229:42:100:200:300",
+            current
+        ));
+        for old in [
+            "16777229:43:100:200:300",
+            "16777229:42:101:200:300",
+            "16777229:42:100:201:300",
+            "16777229:42:100:200:301",
+            "aabbccdd-0000-4000-8000-000000000002:42:100:200:300",
+            "invalid:42:100:200:300",
+            "invalid",
+        ] {
+            assert!(!legacy_file_stamp_matches(old, current), "{old}");
+        }
+        assert!(!legacy_file_stamp_matches(
+            "16777229:42:100:200:300",
+            "16777233:42:100:200:300"
+        ));
+    }
 
     #[test]
     #[ignore = "moves a disposable file through the real macOS Trash"]
